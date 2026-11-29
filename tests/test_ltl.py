@@ -1362,9 +1362,9 @@ def test_geo_duplicates_same_map_point():
     assert dup == {0: "B", 3: "B"}                                                # zostaje droższa oferta B (LDM bez znaczenia)
     assert find_geo_duplicates(df, prio, DupParams(geo_radius_km=0.0)) == {}      # wyłączone
     far = df.copy(); far.loc[1, ["start_lat", "start_lon"]] = [49.5, 2.3]         # >3 km od A
-    assert find_geo_duplicates(far, prio, DupParams(geo_radius_km=3.0)) == {}
+    assert find_geo_duplicates(far, prio, DupParams(geo_radius_km=3.0)) == {3: "A"}   # B daleko; zostaje para A~D
     other_date = df.copy(); other_date.loc[1, "load_date"] = "2026-12-05"
-    assert find_geo_duplicates(other_date, prio, DupParams(geo_radius_km=3.0)) == {}
+    assert find_geo_duplicates(other_date, prio, DupParams(geo_radius_km=3.0)) == {3: "A"}
 
 
 # ------------------------------------------------------------ geokodowanie kodów pocztowych (odporność)
