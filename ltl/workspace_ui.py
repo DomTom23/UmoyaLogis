@@ -57,6 +57,11 @@ def _sync_user_param() -> None:
         del st.query_params["u"]
 
 
+def _sync_mode_param() -> None:
+    """Tryb pracy w adresie strony (?m=g / ?m=o) - po odświeżeniu strony wraca ten sam tryb."""
+    st.query_params["m"] = "g" if MODES.get(st.session_state.get("ws_mode")) == "group" else "o"
+
+
 def init_identity() -> None:
     """Imię z adresu strony (?u=...) - dzięki temu zakładka z linkiem „zapamiętuje” użytkownika."""
     if "ws_user_input" not in st.session_state:
@@ -246,16 +251,17 @@ def _new_route(ctx: WsContext, scope: str, owner: str, vid: int, user: str) -> N
     _flash("success", "Utworzono nową trasę. Dodaj do niej zlecenia.")
 
 
-def _new_variant(ctx: WsContext, rid: int, user: str) -> None:
-    cur = ctx.store.get_variant(st.session_state.get(f"ws_variant_{rid}", 0))
+def _new_variant(ctx: WsContext, rid: int, user: str, current_variant: int) -> None:
+    # wybrany wariant dostajemy jako argument: w callbacku stan radia bywa tekstem etykiety, nie numerem wariantu
+    cur = ctx.store.get_variant(current_variant)
     data = copy.deepcopy(cur["data"]) if cur else None
     var = ctx.store.add_variant(rid, data, by=user)
     st.session_state[f"ws_variant_{rid}"] = var
     _flash("success", "Dodano wariant (kopia poprzedniego). Zmieniaj go swobodnie - oryginał zostaje bez zmian.")
 
 
-def _activate_variant(ctx: WsContext, rid: int) -> None:
-    ctx.store.set_active_variant(rid, st.session_state.get(f"ws_variant_{rid}", 0))
+def _activate_variant(ctx: WsContext, rid: int, variant_id: int) -> None:
+    ctx.store.set_active_variant(rid, variant_id)
     _flash("success", "Ten wariant jest teraz aktywny (liczy się w arkuszu całego pojazdu).")
 
 
@@ -266,8 +272,9 @@ def render_workspace_tab(ctx: WsContext) -> None:
          "Każda zmiana zapisuje się od razu. Praca osobista jest widoczna tylko dla Ciebie (po imieniu), grupowa - dla całej firmy.")
     _show_flash()
     c1, c2 = st.columns([3, 2])
-    st.session_state.setdefault("ws_mode", list(MODES)[0])
-    mode_label = c1.segmented_control("Tryb pracy", list(MODES), key="ws_mode",
+    if st.session_state.get("ws_mode") not in MODES:
+        st.session_state["ws_mode"] = list(MODES)[1 if st.query_params.get("m") == "g" else 0]
+    mode_label = c1.segmented_control("Tryb pracy", list(MODES), key="ws_mode", on_change=_sync_mode_param,
                                       help="Osobista: własne trasy, których nie widzą inni. Grupowa: wspólne trasy, "
                                            "które może edytować każdy pracownik.") or list(MODES)[0]
     scope = MODES[mode_label]
@@ -336,9 +343,9 @@ def render_workspace_tab(ctx: WsContext) -> None:
     v1, v2, v3, v4 = st.columns([5, 1.8, 1.7, 1.2])
     selected = v1.radio("Wariant", vids, key=vkey, format_func=vlabels.get, horizontal=True,
                         help="⭐ = wariant aktywny (liczony w arkuszu całego auta). W nawiasie liczba zleceń.")
-    v2.button("➕ Nowy wariant", key=f"ws_new_var_{rid}", on_click=_new_variant, args=(ctx, rid, user or "—"),
+    v2.button("➕ Nowy wariant", key=f"ws_new_var_{rid}", on_click=_new_variant, args=(ctx, rid, user or "—", selected),
               help="Kopia wybranego wariantu - do przetestowania innego ułożenia.")
-    v3.button("⭐ Ustaw aktywny", key=f"ws_act_var_{rid}", on_click=_activate_variant, args=(ctx, rid),
+    v3.button("⭐ Ustaw aktywny", key=f"ws_act_var_{rid}", on_click=_activate_variant, args=(ctx, rid, selected),
               disabled=selected == route["active_variant_id"])
     with v4.popover("🗑 Usuń", help="Usuń wybrany wariant"):
         if len(vids) < 2:

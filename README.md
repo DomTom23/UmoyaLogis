@@ -113,23 +113,30 @@ wczytuje i usuwa się w kroku 1 („Zapisane tabele zleceń”), rankingi ogląd
   (pojazd rusza tak, by zdążyć na początek pierwszego okna) albo z podanej daty i godziny. Tabela „krok po kroku” pokazuje
   przyjazd, okno, status (czeka / spóźnienie / odpoczynek), a ranking kolumny „Harmonogram” i „Zakończenie”. Okna można
   poprawić w tabeli zleceń (przełącznik „Pokaż szczegóły ofert”). Tolerancja spóźnienia i wyłączenie okien: w ustawieniach.
-* **Duplikaty ofert** (panel boczny „Duplikaty ofert”): dwie oferty to duplikat, gdy mają taką samą (lub bardzo zbliżoną,
-  domyślnie ±5%) wagę i LDM, niewykluczające się daty załadunku oraz: ten sam kod pocztowy odbioru i zrzutu (nazwa
+* **Duplikaty ofert** (panel boczny „Duplikaty ofert”): dwie oferty z **tymi samymi punktami** to duplikat **niezależnie od
+  wagi i LDM** - gdy mają niewykluczające się daty załadunku oraz: ten sam kod pocztowy odbioru i zrzutu (nazwa
   miejscowości nie ma znaczenia) ALBO jeden koniec identyczny, a drugi z podobnym kodem (ten sam kraj, wspólne 3 pierwsze
-  znaki; w GB część przed spacją). Z grupy zostaje oferta pasująca do zestawu i najlepiej płatna, pozostałe mają w
-  tabeli powód „duplikat Tn” i nie wchodzą do wariantów.
+  znaki; w GB część przed spacją) ALBO załadunek i rozładunek wypadają w tych samych punktach na mapie (promień w
+  ustawieniach). Z grupy zostaje oferta pasująca do zestawu i najlepiej płatna, pozostałe mają w tabeli powód
+  „duplikat Tn” i nie wchodzą do wariantów.
 * Ten sam ładunek ofertowany kilka razy (np. z różnymi stawkami) nigdy nie trafia do jednego wariantu dwa razy.
 * Stratne warianty (zysk ≤ 0) są ukrywane.
 
-## Interfejs (zakładki etapów)
+## Interfejs (dwie strony: Kalkulator i Workspace)
 
-Aplikacja jest podzielona na pięć zakładek: **1 · Dane**, **2 · Zlecenia**, **3 · Start i punkty**, **4 · Warianty**, **5 · Trasa**.
+Aplikacja ma dwie osobne strony (pasek u góry): **🧮 Kalkulator** (wyszukiwanie doładunków, adres `/`) i **🧰 Workspace**
+(auta, trasy, warianty, adres `/workspace`). Workspace można otworzyć w osobnej karcie przeglądarki; jego przebiegi nie
+uruchamiają obliczeń Kalkulatora. Wpisane w Kalkulatorze dane (oferty, filtry, wybrany format) zostają po wizycie w
+Workspace i po powrocie. Workspace bierze koszty i silnik tras z wybranego formatu ustawień (zmienisz je w panelu
+„Ustawienia” Kalkulatora), a zlecenia do dodawania - z ostatniego wyszukiwania w Kalkulatorze.
+
+Kalkulator jest podzielony na pięć zakładek: **1 · Dane**, **2 · Zlecenia**, **3 · Start i punkty**, **4 · Warianty**, **5 · Trasa**.
 Po „Szukaj doładunków” widok sam przechodzi do zakładki Zlecenia, a przyciski „Dalej →” prowadzą do kolejnych etapów.
 Wygląd (kolory, czcionka Inter) ustawia `.streamlit/config.toml` oraz `ltl/ui.py`. Wymaga Streamlit ≥ 1.67.
 
 ## Workspace i pojazdy
 
-Zakładki **🧰 Workspace** i **🚛 Pojazdy** (po pięciu etapach wyszukiwania) służą do ręcznego układania i poprawiania tras.
+Strona **🧰 Workspace** (zakładki „Trasy i warianty” oraz „Pojazdy”) służy do ręcznego układania i poprawiania tras.
 
 * **Pojazdy** - lista pojazdów firmy (nazwa/numer, nadwozie, maks. LDM i ładowność, miejsce startu). Wspólna dla wszystkich.
 * **Auta → trasy → warianty → tabela.** W Workspace wybierasz auto, potem jego trasę (numer `TR-RRRR/MM-NNNN`, kolejność
@@ -150,7 +157,7 @@ Zakładki **🧰 Workspace** i **🚛 Pojazdy** (po pięciu etapach wyszukiwania
   (SQLite: `vehicles`, `routes`, `variants`; kopia zapasowa obejmuje je razem z resztą). Dotychczasowe plany pojazdów
   zamieniają się automatycznie w trasy z jednym wariantem. Gdy dwie osoby edytują ten sam wariant, druga dostaje
   ostrzeżenie i najnowszą wersję zamiast po cichu nadpisanych danych.
-* Wariant z zakładki „5 · Trasa” wyślesz do workspace jako nową trasę auta albo nowy wariant istniejącej trasy.
+* Wariant z zakładki „5 · Trasa” Kalkulatora wyślesz do Workspace jako nową trasę auta albo nowy wariant istniejącej trasy.
 
 ## Ustalanie położenia kodów pocztowych
 
