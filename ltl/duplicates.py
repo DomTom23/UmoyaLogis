@@ -1,16 +1,16 @@
 """Duplikaty ofert: to samo zlecenie wystawione kilka razy (przez różnych spedytorów, z różnymi nazwami miejscowości).
 
 Dwie oferty to duplikat, gdy jednocześnie:
-* waga i LDM są identyczne lub bardzo zbliżone (tolerancja procentowa, z małym minimum bezwzględnym),
 * daty załadunku się nie wykluczają (równe albo brak daty w którejś z ofert),
 * odbiór i zrzut pasują do siebie: kod pocztowy (z krajem) odbioru jest taki sam jak w drugiej ofercie - nazwa
   miejscowości nie ma znaczenia - i kod zrzutu jest taki sam, ALBO jeden z końców jest taki sam, a drugi ma
   PODOBNY kod pocztowy (ten sam kraj i wspólny początek kodu).
-Z grupy duplikatów zostaje oferta najlepsza: najpierw kwalifikująca się do naszego zestawu, potem z najwyższą ceną.
+Waga i LDM NIE mają znaczenia: te same punkty (odbiór i zrzut) to ten sam ładunek, nawet jeśli oferty podają różne
+wagi lub LDM. Z grupy duplikatów zostaje oferta najlepsza: najpierw kwalifikująca się do naszego zestawu, potem z najwyższą ceną.
 
 Drugi etap (po ustaleniu położenia kodów pocztowych, ``find_geo_duplicates``): oferty, których załadunek wypada w tym
 samym punkcie na mapie (w promieniu ``geo_radius_km``, nawet gdy kody lub nazwy miejscowości są różne) i rozładunek też,
-przy podobnej wadze i LDM oraz zgodnych datach. Punkty „na środku kraju” i przybliżone z podobnych kodów (kod, którego nie udało się zlokalizować) są
+przy zgodnych datach (waga i LDM bez znaczenia). Punkty „na środku kraju” i przybliżone z podobnych kodów (kod, którego nie udało się zlokalizować) są
 pomijane - inaczej wszystkie takie oferty wyglądałyby na jedno miejsce.
 """
 from __future__ import annotations
@@ -26,10 +26,7 @@ from .geo import haversine_km
 @dataclass(frozen=True)
 class DupParams:
     enabled: bool = True
-    tolerance_pct: float = 5.0      # waga i LDM mogą się różnić o tyle procent (większej z wartości)
     prefix_len: int = 3             # „podobny kod” = ten sam kraj i tyle samo pierwszych znaków kodu
-    ldm_abs: float = 0.2            # minimalna dopuszczalna różnica LDM (żeby małe ładunki nie były zbyt ostre)
-    weight_abs_t: float = 0.1       # minimalna dopuszczalna różnica wagi w tonach
     geo_radius_km: float = 3.0      # „ten sam punkt na mapie”: odległość między miejscami załadunku (i rozładunku); 0 = wyłączone
 
 
@@ -69,13 +66,6 @@ def similar_place(c1, p1, c2, p2, n: int) -> bool:
     return a[:n] == b[:n]
 
 
-def _close(a, b, tol_pct: float, abs_tol: float) -> bool:
-    if pd.isna(a) or pd.isna(b):
-        return False
-    a, b = float(a), float(b)
-    return abs(a - b) <= max(abs_tol, tol_pct / 100.0 * max(abs(a), abs(b)))
-
-
 def _dates_compatible(a, b) -> bool:
     if a is None or b is None or pd.isna(a) or pd.isna(b):
         return True
@@ -83,10 +73,7 @@ def _dates_compatible(a, b) -> bool:
 
 
 def is_duplicate(a, b, p: DupParams = DupParams()) -> bool:
-    """a, b: wiersze (Series/dict) z kolumnami start_/end_ country i postal, weight_t, ldm, load_date."""
-    if not (_close(a["weight_t"], b["weight_t"], p.tolerance_pct, p.weight_abs_t)
-            and _close(a["ldm"], b["ldm"], p.tolerance_pct, p.ldm_abs)):
-        return False
+    """a, b: wiersze (Series/dict) z kolumnami start_/end_ country i postal oraz load_date (waga i LDM nie są porównywane)."""
     if not _dates_compatible(a.get("load_date"), b.get("load_date")):
         return False
     s_same = same_place(a["start_country"], a["start_postal"], b["start_country"], b["start_postal"])
@@ -150,14 +137,11 @@ def find_geo_duplicates(df: pd.DataFrame, priority: pd.Series, p: DupParams = Du
     cand = np.argwhere(np.triu(near_s & near_e, k=1))
     if len(cand) == 0:
         return {}
-    weights, ldms = sub["weight_t"].tolist(), sub["ldm"].tolist()
     dates = sub["load_date"].tolist() if "load_date" in sub.columns else [None] * len(sub)
     ids = sub["id"].tolist()
     related: dict[int, set] = {}
     for a, b in cand.tolist():
-        if _close(weights[a], weights[b], p.tolerance_pct, p.weight_abs_t) \
-                and _close(ldms[a], ldms[b], p.tolerance_pct, p.ldm_abs) \
-                and _dates_compatible(dates[a], dates[b]):
+        if _dates_compatible(dates[a], dates[b]):
             related.setdefault(a, set()).add(b)
             related.setdefault(b, set()).add(a)
     if not related:
