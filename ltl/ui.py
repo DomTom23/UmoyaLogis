@@ -7,8 +7,6 @@ import streamlit as st
 
 # etapy wyboru wariantu = zakładki u góry strony (kolejność = kolejność pracy)
 STAGES = ["📥 1 · Dane", "📝 2 · Zlecenia", "🏁 3 · Start i punkty", "🏆 4 · Warianty", "🗺️ 5 · Trasa"]
-WORK_TABS = ["🧰 Workspace", "🚛 Pojazdy"]       # poza etapami wyszukiwania: ręczne plany tras i lista pojazdów
-ALL_TABS = STAGES + WORK_TABS
 STAGE_KEY = "stage"
 
 CSS = """
@@ -16,7 +14,7 @@ CSS = """
   :root { --brand:#2563eb; --brand-2:#6366f1; --ink:#0f172a; --muted:#64748b; --line:#dbe2ee; --card:#ffffff;
           --soft:#f1f5fb; --ok:#16a34a; --bad:#dc2626; --warn:#d97706; }
   html, body, [class*="st-"] { font-feature-settings: "cv11", "ss01"; }
-  .block-container { padding-top: 1.4rem; padding-bottom: 4rem; max-width: 1280px; }
+  .block-container { padding-top: 4.6rem; padding-bottom: 4rem; max-width: 1280px; }
   h1, h2, h3 { letter-spacing: -.01em; }
 
   /* nagłówek */
@@ -30,7 +28,7 @@ CSS = """
 
   /* zakładki etapów: pasek zostaje na górze przy przewijaniu */
   .st-key-stage, .st-key-stage > div { overflow: visible !important; }
-  .st-key-stage > div > [role="tablist"] { position: sticky; top: 0; z-index: 60; gap: .35rem; padding: .45rem 0 0 0;
+  .st-key-stage > div > [role="tablist"] { position: sticky; top: 3.75rem; z-index: 60; gap: .35rem; padding: .45rem 0 0 0;
           background: #f4f6fb; box-shadow: 0 6px 10px -8px rgba(15,23,42,.25); border-bottom: 1px solid var(--line); }
   [data-testid="stTab"] { border-radius: 12px 12px 0 0; padding: .55rem 1rem; font-weight: 600; cursor: pointer; }
   [data-testid="stTab"] p { font-size: 1rem; font-weight: 600; }
@@ -125,7 +123,7 @@ def empty_state(icon: str, message: str) -> None:
 
 def go_to(stage_index: int) -> None:
     """Callback przycisków „Dalej”: przełącza zakładkę (musi być ustawione przed utworzeniem zakładek, więc działa jako callback)."""
-    st.session_state[STAGE_KEY] = ALL_TABS[stage_index]
+    st.session_state[STAGE_KEY] = STAGES[stage_index]
 
 
 def next_button(label: str, stage_index: int, key: str, primary: bool = True) -> None:

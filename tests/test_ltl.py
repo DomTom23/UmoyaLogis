@@ -1775,3 +1775,56 @@ def test_extra_pay_counts_only_for_cancelled_orders():
         o.update(start_lat=51.5, start_lon=-0.1, end_lat=52.0 + k, end_lon=5.0 + k)
     v = w.to_variant(plan, None, __import__("ltl.costs", fromlist=["CostParams"]).CostParams())
     assert v.revenue == 1300                                                       # wariant (koszty, zysk) liczy ten sam przychód
+
+
+# ---------------------------------------------------------------- strony aplikacji: Kalkulator i Workspace
+def test_app_pages_calculator_and_workspace_are_separate(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from ltl.storage import Store
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    Store().save_vehicle(name="T1", start_country="PL", start_postal="62-800", start_city="Kalisz")
+    app = str(Path(__file__).resolve().parent.parent / "app.py")
+    at = AppTest.from_file(app, default_timeout=180)
+    at.run()
+    assert not at.exception
+    assert [t.label for t in at.tabs] == ["📥 1 · Dane", "📝 2 · Zlecenia", "🏁 3 · Start i punkty", "🏆 4 · Warianty", "🗺️ 5 · Trasa"]
+    at.checkbox(key="opt_online").uncheck()
+    next(b for b in at.button if "przykład" in (b.label or "")).click()
+    at.run()
+    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert "ws_pool" in at.session_state                                   # zlecenia z wyszukiwania dla Workspace
+    at.number_input(key="s_fuel").set_value(1.9)
+    at.run()
+    at.switch_page("workspace_page.py").run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert [t.label for t in at.tabs] == ["🧰 Trasy i warianty", "🚛 Pojazdy"]
+    assert any("paliwo 1.9 EUR/l" in e.label for e in at.expander)        # koszty z formatu zapisanego w Kalkulatorze
+    assert not any("Szukaj doładunków" in (b.label or "") for b in at.button)   # brak elementów Kalkulatora
+
+
+def test_calculator_inputs_survive_visit_to_workspace(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from ltl.storage import Store
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    Store().save_vehicle(name="T1")
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    at.run()
+    at.text_area(key="raw_text").set_value("MOJ TEKST OFERT")      # pole jest w formularzu: wartość trafia po „Szukaj”
+    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
+    at.run()
+    at.number_input(key="s_cons").set_value(31.0)
+    at.run()
+    assert at.text_area(key="raw_text").value == "MOJ TEKST OFERT"
+    at.switch_page("workspace_page.py").run()
+    assert not at.exception, [e.value for e in at.exception]
+    at.switch_page("calculator.py").run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.text_area(key="raw_text").value == "MOJ TEKST OFERT"        # wpisane oferty nie znikają
+    assert at.number_input(key="s_cons").value == 31.0
+    assert not [w for w in at.warning if "default value" in w.value]

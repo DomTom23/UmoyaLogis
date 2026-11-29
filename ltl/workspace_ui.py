@@ -17,7 +17,7 @@ from .route_edit import Via, apply_edit, evaluate_route
 from .routing import RouteResult
 from .schedule import ScheduleParams, from_h, order_windows
 from .storage import InvalidName, NameExists, PlanConflict, Store
-from .ui import cards, empty_state, go_to, step
+from .ui import cards, empty_state, step
 from .variant_detail import order_table, route_chain_html, stop_table
 from . import route_sheet as rsh
 from . import workspace as ws
@@ -25,7 +25,7 @@ from . import workspace as ws
 MODES = {"👤 Praca osobista": "personal", "👥 Praca grupowa": "group"}
 SECTIONS = ["📊 Tabela", "🗺️ Trasa i koszty", "🧾 Zlecenia", "🧭 Kolejność punktów", "➕ Dodaj", "⚙️ Plan", "📚 Cały pojazd"]
 S_TABLE, S_ROUTE, S_ORDERS, S_STOPS, S_ADD, S_PLAN, S_FLEET = SECTIONS
-WORK_TAB_INDEX = 5              # miejsce zakładki „Workspace” w ui.ALL_TABS
+WORKSPACE_PAGE = "workspace_page.py"     # strona Workspace (plik w katalogu głównym; patrz app.py)
 
 
 @dataclass
@@ -281,7 +281,7 @@ def render_workspace_tab(ctx: WsContext) -> None:
         return
     vehicles = ctx.store.vehicles()
     if vehicles.empty:
-        empty_state("🚛", "Najpierw dodaj pojazdy w zakładce „🚛 Pojazdy”.")
+        empty_state("🚛", "Najpierw dodaj pojazdy w zakładce „🚛 Pojazdy” (u góry tej strony).")
         return
     owner = owner_key(user) if scope == "personal" else ""
     overview = ctx.store.routes_overview(scope, owner)
@@ -527,7 +527,7 @@ def _calendar_days(e: Eval | None) -> int | None:
 def _section_table(pc: PlanCtx, e: Eval | None, why: str) -> None:
     ctx, plan = pc.ctx, pc.plan
     if not plan["orders"]:
-        empty_state("📊", "Wariant jest pusty. Dodaj zlecenia w sekcji „➕ Dodaj” albo wyślij tu wariant z zakładki „5 · Trasa”.")
+        empty_state("📊", "Wariant jest pusty. Dodaj zlecenia w sekcji „➕ Dodaj” albo wyślij tu wariant z Kalkulatora (zakładka „5 · Trasa”).")
         return
     if e is None:
         st.info("Nie da się jeszcze policzyć kosztów trasy (za mało punktów albo brak współrzędnych) - "
@@ -612,13 +612,13 @@ def _section_route(pc: PlanCtx, e: Eval | None, why: str) -> None:
     ctx, plan, vehicle = pc.ctx, pc.plan, pc.vehicle
     if e is None:
         if why == "empty":
-            empty_state("🧰", "Plan jest pusty. Dodaj zlecenia w sekcji „➕ Dodaj” albo wyślij tu wariant z zakładki „5 · Trasa”.")
+            empty_state("🧰", "Plan jest pusty. Dodaj zlecenia w sekcji „➕ Dodaj” albo wyślij tu wariant z Kalkulatora (zakładka „5 · Trasa”).")
         else:
             empty_state("📍", "Za mało punktów do wyznaczenia trasy (potrzebne co najmniej dwa) albo brak współrzędnych kodów.")
         return
     v, route, sch, frame, vias = e.v, e.route, e.sch, e.frame, e.vias
     if ws.vehicle_start(vehicle, ctx.geocode) is None:
-        st.info("Pojazd nie ma miejsca startu (zakładka „🚛 Pojazdy”) - trasa jest liczona od pierwszego punktu.")
+        st.info("Pojazd nie ma miejsca startu (zakładka „🚛 Pojazdy” u góry strony) - trasa jest liczona od pierwszego punktu.")
     st.markdown("<div class='chain'>" + route_chain_html(v) + "</div>", unsafe_allow_html=True)
     map_id = f"ws-{pc.kid}-{pc.version}"
     event = route_map(v, route, vias, map_id=map_id, fit_id=map_id, height=560, key=f"ws_map_{pc.kid}")
@@ -796,7 +796,7 @@ def _section_add(pc: PlanCtx) -> None:
     st.markdown("**Zlecenia z bieżącego wyszukiwania**")
     pool = ctx.pool
     if pool is None or pool.empty:
-        st.caption("Brak zleceń z wyszukiwania. Wczytaj oferty w zakładce „1 · Dane”, albo dodaj zlecenie ręcznie "
+        st.caption("Brak zleceń z wyszukiwania. Wczytaj oferty i wyszukaj doładunki w Kalkulatorze (ta lista pojawi się tu sama), albo dodaj zlecenie ręcznie "
                    "(sekcja „🧾 Zlecenia”, pusty wiersz na dole tabeli).")
     else:
         have = set(ws.order_ids(plan))
@@ -888,29 +888,32 @@ def _section_settings(pc: PlanCtx) -> None:
 
 
 # ------------------------------------------------------------------ wysyłanie wariantu z wyszukiwarki
-def send_variant_ui(ctx: WsContext, variant, orders: pd.DataFrame, key: str) -> None:
-    """Sekcja w zakładce „Trasa”: wyślij wybrany wariant do workspace - jako nową trasę auta albo jako nowy wariant istniejącej."""
+def send_variant_ui(store: Store, variant, orders: pd.DataFrame, key: str) -> None:
+    """Sekcja w Kalkulatorze (zakładka „Trasa”): wyślij wybrany wariant do Workspace - jako nową trasę auta
+    albo jako nowy wariant istniejącej trasy. Workspace to osobna strona; tu tylko zapisujemy dane do bazy."""
     init_identity()
-    vehicles = ctx.store.vehicles()
+    vehicles = store.vehicles()
     if vehicles.empty:
-        st.caption("Aby wysłać wariant do workspace, dodaj pojazdy w zakładce „🚛 Pojazdy”.")
+        st.caption("Aby wysłać wariant do Workspace, dodaj pojazdy na stronie Workspace (zakładka „🚛 Pojazdy”).")
+        st.page_link(WORKSPACE_PAGE, label="Otwórz Workspace →", icon="🧰")
         return
     user = user_name()
     modes = {k: v for k, v in MODES.items() if v == "group" or user}
     c1, c2 = st.columns([2, 3])
     label = c1.radio("Gdzie zapisać", list(modes), key=f"send_mode_{key}", horizontal=True,
-                     help="Praca osobista wymaga imienia (zakładka Workspace)." if not user else None)
+                     help="Praca osobista wymaga imienia (strona Workspace)." if not user else None)
     scope = modes[label]
     owner = owner_key(user) if scope == "personal" else ""
-    overview = ctx.store.routes_overview(scope, owner)
+    overview = store.routes_overview(scope, owner)
     ids = list(vehicles["id"])
     names = {v.id: _vehicle_label(v, overview) for v in vehicles.itertuples()}
     vid = c2.selectbox("Auto", ids, key=f"send_vehicle_{key}", format_func=names.get)
-    routes = ctx.store.list_routes(scope, owner, vid)
+    routes = store.list_routes(scope, owner, vid)
     target = {0: "➕ Nowa trasa"}
     for r in routes:
         target[r["id"]] = f"Nowy wariant w trasie {r['code']}"
     choice = st.selectbox("Dodaj jako", list(target), key=f"send_target_{key}_{scope}_{vid}", format_func=target.get)
+    done_key = f"send_done_{key}"
 
     def do_send():
         plan = ws.from_variant(variant, orders, ws.new_plan(f"Wariant {' + '.join(variant.order_ids)}"))
@@ -918,19 +921,24 @@ def send_variant_ui(ctx: WsContext, variant, orders: pd.DataFrame, key: str) -> 
             o["dispatcher"] = o["dispatcher"] or user
         try:
             if choice == 0:
-                rid, var = ctx.store.create_route(scope, owner, vid, plan, by=user or "—")
+                rid, var = store.create_route(scope, owner, vid, plan, by=user or "—")
             else:
                 rid = choice
-                var = ctx.store.add_variant(rid, plan, label="", by=user or "—")
+                var = store.add_variant(rid, plan, label="", by=user or "—")
         except Exception:                                     # trasa mogła zostać usunięta przez kogoś innego
-            _flash("warning", "Nie udało się zapisać (trasa mogła zostać zmieniona) - spróbuj ponownie.")
+            st.session_state[done_key] = ("warning", "Nie udało się zapisać (trasa mogła zostać zmieniona) - spróbuj ponownie.")
             return
+        # Workspace otworzy się na tym wariancie (stan wspólny dla stron w jednej sesji przeglądarki)
         st.session_state["ws_mode"] = label
         st.session_state["ws_vehicle"] = vid
         st.session_state[f"ws_route_{scope}_{owner}_{vid}"] = rid
         st.session_state[f"ws_variant_{rid}"] = var
         st.session_state["ws_section"] = S_TABLE
-        _flash("success", f"Wysłano wariant do auta {names[vid].split(' · ')[0]}.")
-        go_to(WORK_TAB_INDEX)
+        st.session_state[done_key] = ("success", f"Wysłano wariant do auta {names[vid].split(' · ')[0]}.")
 
-    st.button("🧰 Wyślij do workspace", key=f"send_btn_{key}", on_click=do_send, type="primary")
+    st.button("🧰 Wyślij do Workspace", key=f"send_btn_{key}", on_click=do_send, type="primary")
+    if done_key in st.session_state:
+        level, msg = st.session_state[done_key]
+        getattr(st, level)(msg)
+        if level == "success":
+            st.page_link(WORKSPACE_PAGE, label="Otwórz Workspace →", icon="🧰")
