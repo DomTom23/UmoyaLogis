@@ -297,9 +297,6 @@ with st.sidebar:
                                 help="To samo zlecenie wystawione kilka razy (np. przez różnych spedytorów, z inną "
                                      "nazwą miejscowości) nie wchodzi do wariantów wielokrotnie. Zostaje oferta "
                                      "pasująca do zestawu i z najwyższą ceną; reszta ma w tabeli powód „duplikat”."),
-            tolerance_pct=st.number_input("Tolerancja wagi i LDM (%)", 0.0, 50.0, step=1.0, key="s_dtol",
-                                          help="Duplikat tylko wtedy, gdy waga i LDM są identyczne albo różnią się "
-                                               "o mniej niż tyle procent."),
             prefix_len=int(st.number_input("Podobny kod: wspólne początkowe znaki", 2, 5, step=1, key="s_dpre",
                                            help="Gdy jeden koniec trasy (odbiór lub zrzut) ma identyczny kod, drugi "
                                                 "może mieć podobny: ten sam kraj i tyle samo pierwszych znaków kodu "
@@ -307,12 +304,12 @@ with st.sidebar:
             geo_radius_km=st.number_input("Ten sam punkt na mapie: promień (km)", 0.0, 25.0, step=0.5, key="s_dgeo",
                                           help="Oferty, których załadunek wypada w tym samym punkcie na mapie (w tym "
                                                "promieniu - nawet przy różnych kodach i nazwach miejscowości) i rozładunek "
-                                               "też, a waga i LDM są podobne, są duplikatem. 0 = wyłącz. Dotyczy tylko "
+                                               "też, są duplikatem (waga i LDM nie mają znaczenia). 0 = wyłącz. Dotyczy tylko "
                                                "kodów, które udało się zlokalizować."))
         st.caption("Duplikat: ten sam kod odbioru i zrzutu (nazwa miejscowości nie ma znaczenia) albo jeden koniec "
                    "identyczny, a drugi z podobnym kodem, albo załadunek i rozładunek wypadają w tych samych punktach na "
-                   "mapie (promień wyżej) - ale tylko przy tej samej (lub bardzo zbliżonej) wadze i LDM "
-                   "oraz niewykluczających się datach załadunku.")
+                   "mapie (promień wyżej). Waga i LDM nie mają znaczenia - te same punkty to ten sam ładunek. "
+                   "Daty załadunku nie mogą się wykluczać (równe albo brak daty).")
 
     with st.expander("💱 Ceny szacunkowe (oferty bez ceny)"):
         use_est = st.checkbox("Używaj cen szacunkowych", key="s_est",

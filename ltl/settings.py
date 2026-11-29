@@ -21,7 +21,7 @@ SPEC: dict[str, tuple] = {
     "s_drest": (11.0, "num", 0.0, 24.0), "s_wrest": (45.0, "num", 0.0, 96.0), "s_idle": (True, "bool"),
     "s_semi": (True, "bool"), "s_adr": (False, "bool"), "s_lift": (False, "bool"), "s_cab": (True, "bool"),
     "s_ftl": (True, "bool"),
-    "s_dup": (True, "bool"), "s_dtol": (5.0, "num", 0.0, 50.0), "s_dpre": (3, "num", 2, 5), "s_dgeo": (3.0, "num", 0.0, 25.0),
+    "s_dup": (True, "bool"), "s_dpre": (3, "num", 2, 5), "s_dgeo": (3.0, "num", 0.0, 25.0),
     "s_est": (True, "bool"), "s_avoidch": (True, "bool"),
     "s_gvw": (40.0, "num", 3.5, 60.0), "s_axle": (11.5, "num", 3.0, 13.0), "s_h": (4.0, "num", 2.0, 4.5),
     "s_w": (2.55, "num", 2.0, 2.6), "s_len": (16.5, "num", 6.0, 18.75), "s_hz": (False, "bool"),

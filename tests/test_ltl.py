@@ -968,7 +968,7 @@ def test_own_cargo_date_two_digit_year_and_invalid_values():
     assert _date(None) is None and _date(float("nan")) is None and _date(pd.NaT) is None and _date("to nie data") is None
 
 
-def test_near_duplicates_same_codes_similar_codes_weight_ldm_and_date():
+def test_near_duplicates_same_codes_similar_codes_and_date_ignoring_weight_ldm():
     import datetime, time
     from ltl.duplicates import DupParams, find_duplicates, is_duplicate, prefix, similar_place
 
@@ -981,17 +981,19 @@ def test_near_duplicates_same_codes_similar_codes_weight_ldm_and_date():
                        r("C", "DE", "20099", "PL", "00-001", 5, 3),            # odbiór: podobny kod, zrzut identyczny
                        r("D", "DE", "20095", "PL", "00-002", 5, 3),            # odbiór identyczny, zrzut podobny
                        r("E", "DE", "30095", "PL", "00-001", 5, 3),            # inny rejon odbioru
-                       r("F", "DE", "20095", "PL", "00-001", 9, 3),            # inna waga
-                       r("G", "DE", "20095", "PL", "00-001", 5, 6),            # inny LDM
+                       r("F", "DE", "20095", "PL", "00-001", 9, 3),            # inna waga - te same punkty = duplikat
+                       r("G", "DE", "20095", "PL", "00-001", 5, 6),            # inny LDM - te same punkty = duplikat
                        r("H", "DE", "20095", "PL", "00-001", 5, 3, d=datetime.date(2026, 11, 5)),   # inna data
                        r("I", "DE", "21095", "PL", "01-001", 5, 3),            # oba końce tylko "podobne" (inne rejony)
                        r("J", "DE", "20095", "FR", "00-001", 5, 3)])           # inny kraj zrzutu
     prio = pd.Series([100, 300, 10, 50, 10, 10, 10, 10, 10, 10], index=df.index)
     dup = find_duplicates(df, prio)
-    assert dup == {0: "B", 2: "B", 3: "B"}                     # zostaje B (najwyższy priorytet), reszta to duplikaty B
+    assert dup == {0: "B", 2: "B", 3: "B", 5: "B", 6: "B"}     # zostaje B (najwyższy priorytet); waga i LDM nie mają znaczenia
     assert find_duplicates(df, prio, DupParams(enabled=False)) == {}
-    assert find_duplicates(df, prio, DupParams(tolerance_pct=0.0, weight_abs_t=0.0, ldm_abs=0.0)).get(0) is None   # B != A przy zerowej tolerancji
-    assert find_duplicates(df, prio, DupParams(prefix_len=5)).keys() == {0}                                          # ostry próg: tylko A~B
+    assert find_duplicates(df, prio, DupParams(prefix_len=5)).keys() == {0, 5, 6}                                    # ostry próg: te same kody
+    nan = df.copy()
+    nan.loc[nan.id == "B", ["weight_t", "ldm"]] = float("nan")                                                       # brak wagi/LDM też nie przeszkadza
+    assert find_duplicates(nan, prio).keys() == dup.keys()
     # wyższy priorytet (kwalifikuje się do zestawu) wygrywa nawet z droższą ofertą
     assert find_duplicates(df.head(2), pd.Series([1e9, 900.0], index=df.index[:2])) == {1: "A"}
     # GB: porównanie po części przed spacją, kody krótsze niż próg muszą być identyczne
@@ -1352,12 +1354,12 @@ def test_geo_duplicates_same_map_point():
         row("A", "75001", 48.860, 2.340, "10115", 52.53, 13.38, price=400),
         row("B", "75002", 48.865, 2.343, "10117", 52.52, 13.39, price=900),      # ten sam punkt (<3 km), inne kody
         row("C", "69001", 45.76, 4.83, "10115", 52.53, 13.38),                    # inny punkt załadunku
-        row("D", "75003", 48.862, 2.341, "10115", 52.53, 13.38, ldm=9.0),         # inny LDM = inny ładunek
+        row("D", "75003", 48.862, 2.341, "10115", 52.53, 13.38, ldm=9.0),         # inny LDM, ale te same punkty = duplikat
         row("E", "75004", 48.861, 2.342, "10115", 52.53, 13.38, geo="kraj"),      # nie zlokalizowano - środek kraju
     ])
     prio = pd.Series([1.0, 2.0, 1.0, 1.0, 1.0], index=df.index)
     dup = find_geo_duplicates(df, prio, DupParams(geo_radius_km=3.0))
-    assert dup == {0: "B"}                                                        # zostaje droższa oferta B
+    assert dup == {0: "B", 3: "B"}                                                # zostaje droższa oferta B (LDM bez znaczenia)
     assert find_geo_duplicates(df, prio, DupParams(geo_radius_km=0.0)) == {}      # wyłączone
     far = df.copy(); far.loc[1, ["start_lat", "start_lon"]] = [49.5, 2.3]         # >3 km od A
     assert find_geo_duplicates(far, prio, DupParams(geo_radius_km=3.0)) == {}
@@ -1593,12 +1595,14 @@ def test_sync_windows_and_duplicates_match_reference():
     extra["start_postal"] = extra["start_postal"].astype(str).str[:3] + "99"
     both = pd.concat([df, extra], ignore_index=True)
     prio = pd.Series(range(len(both)), index=both.index, dtype=float)
-    for prm in (DupParams(), DupParams(tolerance_pct=0.0), DupParams(prefix_len=4)):
-        assert dold.find_duplicates(both, prio, prm) == find_duplicates(both, prio, prm)
+    # nowa reguła = stara przy nieskończonej tolerancji wagi i LDM (waga i LDM nie mają znaczenia)
+    loose = dict(tolerance_pct=1e9, ldm_abs=1e9, weight_abs_t=1e9)
+    for prm, old_prm in ((DupParams(), dold.DupParams(**loose)), (DupParams(prefix_len=4), dold.DupParams(prefix_len=4, **loose))):
+        assert dold.find_duplicates(both, prio, old_prm) == find_duplicates(both, prio, prm)
     g = both.assign(start_lat=48.0 + (both.index % 5) * 0.01, start_lon=2.0, end_lat=52.0, end_lon=13.0, start_geo="cache", end_geo="cache")
     for r in (3.0, 30.0):
-        prm = DupParams(geo_radius_km=r)
-        assert dold.find_geo_duplicates(g, prio, prm) == find_geo_duplicates(g, prio, prm)
+        assert dold.find_geo_duplicates(g, prio, dold.DupParams(geo_radius_km=r, **loose)) == \
+            find_geo_duplicates(g, prio, DupParams(geo_radius_km=r))
 
 
 def test_route_cache_is_bounded_and_dedupes_parallel_requests():
