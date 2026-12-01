@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, CalendarDays, HelpCircle, List, Map as MapIcon, Plus, Search, Truck, User } from "lucide-react";
+import { ArrowLeft, Bell, CalendarDays, HelpCircle, List, Map as MapIcon, Plus, Search, Truck, User } from "lucide-react";
 import { ApiError, api, setApiUser } from "./api";
 import { AddDialog } from "./AddDialog";
 import { CalendarTab } from "./CalendarTab";
@@ -95,6 +95,9 @@ export default function App() {
   if (session.data && !authed) return <Login onDone={() => qc.invalidateQueries({ queryKey: ["session"] })} />;
 
   const drawer = routes.find((r) => r.route_id === drawerRoute);
+  // Kalkulator to osobna aplikacja (Streamlit, port 8501 - ten sam serwer); format ustawień przekazujemy w adresie
+  const calcBase = config.data?.calculator_url || `${location.protocol}//${location.hostname}:8501`;
+  const calcUrl = `${calcBase.replace(/\/$/, "")}/?f=${encodeURIComponent(effFmt || "")}`;
 
   const rowMenu = (t: TRow, close: () => void) => {
     const r = t.route;
@@ -128,7 +131,10 @@ export default function App() {
   return (
     <div className="shell">
       <header className="topbar">
-        <div className="top-title"><Search size={16} /> <b>Trasy/Zlecenia</b></div>
+        <div className="top-left">
+          <a className="back-link" href={calcUrl} title="Wróć do Kalkulatora (wyszukiwanie doładunków)"><ArrowLeft size={16} /> Kalkulator</a>
+          <div className="top-title"><Search size={16} /> <b>Trasy/Zlecenia</b></div>
+        </div>
         <div className="top-right">
           <div className="seg" title="Praca osobista widoczna jest tylko dla Ciebie (po imieniu); grupowa - dla całej firmy.">
             <button className={scope === "personal" ? "on" : ""} onClick={() => setScope("personal")}>Osobista</button>
@@ -165,6 +171,7 @@ export default function App() {
           </label>
           {vehicle && <span className="small muted">Limit {vehicle.max_ldm} LDM / {vehicle.max_weight_t} t · start: {[vehicle.start_country, vehicle.start_postal, vehicle.start_city].filter(Boolean).join(" ") || "—"}</span>}
           {fleet.isFetching && <span className="small muted">Odświeżanie…</span>}
+          {fleet.isError && fleet.data && <span className="small neg">Brak połączenia z serwerem - pokazuję ostatnio wczytane dane.</span>}
         </div>
 
         <div className="tabs">
@@ -176,7 +183,7 @@ export default function App() {
         {needName ? <div className="card"><div className="empty">Wpisz swoje imię (u góry), aby korzystać z pracy osobistej.</div></div>
           : vehicles.isSuccess && vehicleList.length === 0 ? (
             <div className="card"><div className="empty">Najpierw dodaj pojazdy. <button className="btn-sm primary" onClick={() => setVehiclesOpen(true)}>Dodaj auto</button></div></div>
-          ) : fleet.isError ? <div className="card"><div className="empty">Nie udało się wczytać tras: {(fleet.error as Error).message}</div></div>
+          ) : fleet.isError && !fleet.data ? <div className="card"><div className="empty">Nie udało się wczytać tras: {(fleet.error as Error).message}</div></div>
           : (
             <>
               {tab === "lista" && ctx && (

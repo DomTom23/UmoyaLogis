@@ -17,7 +17,7 @@ from .route_edit import Via, apply_edit, evaluate_route
 from .routing import RouteResult
 from .schedule import ScheduleParams, from_h, order_windows
 from .storage import InvalidName, NameExists, PlanConflict, Store
-from .ui import cards, empty_state, step
+from .ui import cards, empty_state, step, workspace_url
 from .variant_detail import order_table, route_chain_html, stop_table
 from . import route_sheet as rsh
 from .ws_eval import Eval, evaluate_plan, vias_of
@@ -914,3 +914,4 @@ def send_variant_ui(store: Store, variant, orders: pd.DataFrame, key: str) -> No
         getattr(st, level)(msg)
         if level == "success":
             st.page_link(WORKSPACE_PAGE, label="Otwórz Workspace →", icon="🧰")
+            st.link_button("🧰 Otwórz w nowym Workspace (React)", workspace_url())

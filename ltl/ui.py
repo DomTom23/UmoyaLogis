@@ -121,6 +121,20 @@ def empty_state(icon: str, message: str) -> None:
     st.markdown(f"<div class='empty'><div class='i'>{icon}</div><div class='m'>{message}</div></div>", unsafe_allow_html=True)
 
 
+def workspace_url() -> str:
+    """Adres Workspace w React (port 8502 na tym samym serwerze co Kalkulator). Można wymusić zmienną WORKSPACE_URL."""
+    import os
+    env = os.environ.get("WORKSPACE_URL", "").strip()
+    if env:
+        return env
+    try:
+        host = str(st.context.headers.get("Host", "")) or "localhost"
+    except Exception:
+        host = "localhost"
+    name = host.rsplit(":", 1)[0] if (":" in host and not host.endswith("]")) else host
+    return f"http://{name}:8502"
+
+
 def go_to(stage_index: int) -> None:
     """Callback przycisków „Dalej”: przełącza zakładkę (musi być ustawione przed utworzeniem zakładek, więc działa jako callback)."""
     st.session_state[STAGE_KEY] = STAGES[stage_index]

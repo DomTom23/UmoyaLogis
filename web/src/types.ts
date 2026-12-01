@@ -22,7 +22,7 @@ export interface Vehicle {
   start_country: string; start_postal: string; start_city: string; n_routes: number; n_orders: number;
 }
 export interface Config {
-  formats: string[]; format: string; pay_statuses: string[]; pay_terms: number[]; paid_kinds: string[];
+  formats: string[]; format: string; calculator_url: string; pay_statuses: string[]; pay_terms: number[]; paid_kinds: string[];
   settings: { fuel_price_eur: number; fuel_l_per_100km: number; day_cost_eur: number; toll_eur_per_km: number;
               avg_speed_kmh: number; provider: string };
 }

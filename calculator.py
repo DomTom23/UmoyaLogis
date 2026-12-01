@@ -26,7 +26,7 @@ from ltl.route_edit import apply_edit, evaluate_route, route_for_variant
 from ltl.routing import VALHALLA_URL, LRUCache, RouteOptions, RouteResult, TruckProfile
 from ltl.sample import SAMPLE_TEXT
 from ltl.settings import DEFAULT_FORMAT, PROVIDERS, RULES_KEY, SETTING_KEYS, sanitize, snapshot
-from ltl.ui import STAGES, STAGE_KEY, cards, empty_state, go_to, hero, kpis, next_button, step
+from ltl.ui import STAGES, STAGE_KEY, cards, empty_state, go_to, hero, kpis, next_button, step, workspace_url
 from ltl.variant_detail import order_table, route_chain_html, stop_table
 from ltl.keepstate import remember
 from ltl.resources import geocoder as _geocoder, route_store as _route_store, store as _store
@@ -337,6 +337,10 @@ HERO_SUB = "Wklej oferty z giełdy, a aplikacja znajdzie najbardziej opłacalne 
 hero_slot = st.empty()          # nagłówek ze wskaźnikami; dopisujemy je na końcu skryptu, gdy znane są wyniki
 with hero_slot:
     hero(HERO_TITLE, HERO_SUB)
+
+_lc, _lr = st.columns([5, 2])
+_lr.link_button("🧰 Otwórz Workspace (React)", workspace_url(), width="stretch",
+                help="Nowy Workspace: lista tras z tabelą kosztów i marży (osobna aplikacja na porcie 8502 tego serwera).")
 
 # etapy pracy: zakładki (wszystkie są zawsze „narysowane”, więc wpisane dane nie giną przy przełączaniu)
 tab_data, tab_orders, tab_start, tab_variants, tab_route = st.tabs(STAGES, key=STAGE_KEY, on_change="rerun")

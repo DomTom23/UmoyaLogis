@@ -154,3 +154,7 @@ table.mini { width: 100%; border-collapse: collapse; } .mini th { text-align: le
 .paid-pop-shade { position: fixed; inset: 0; z-index: 80; }
 .paid-pop { position: fixed; width: 480px; max-height: 70vh; overflow: auto; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 16px 40px rgba(15,23,42,.2); padding: 14px 16px; }
 .paid.compact .mini input, .paid.compact .mini select { padding: 4px 6px; }
+
+.top-left { display: flex; align-items: center; gap: 22px; }
+.back-link { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border: 1px solid #c6ccd8; border-radius: 6px; color: var(--ink);
+  text-decoration: none; font-weight: 600; background: #fff; } .back-link:hover { background: var(--blue-soft); border-color: var(--blue); color: var(--blue); }

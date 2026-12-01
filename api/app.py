@@ -76,7 +76,7 @@ async def _conflict(_: Request, e: PlanConflict):
     cur = e.current or {}
     return JSONResponse(status_code=409, content=jsonable({
         "code": "conflict" if e.current else "gone",
-        "message": ("Wariant został w międzyczasie zmieniony" + (f" ({cur.get('updated_by') or 'inna osoba'})" if cur else "")
+        "message": ("Wariant został w międzyczasie zmieniony" + (f" ({cur.get('updated_by') if cur.get('updated_by') not in (None, '', '—') else 'inna osoba'})" if cur else "")
                     if e.current else "Ten wariant został usunięty"),
         "current": {"version": cur.get("version"), "updated_by": cur.get("updated_by"), "updated_at": cur.get("updated_at")} if cur else None}))
 
@@ -117,6 +117,7 @@ def config(fmt: str | None = None):
     c = svc.ctx(fmt)
     return {"formats": svc.formats(), "format": c.fmt, "pay_statuses": list(ws.PAY_STATUSES), "pay_terms": list(ws.PAY_TERMS),
             "paid_kinds": ["Prom", "Pociąg", "Tunel", "Inny"],
+            "calculator_url": os.environ.get("CALCULATOR_URL", ""),
             "settings": {"fuel_price_eur": c.cost.fuel_price_eur, "fuel_l_per_100km": c.cost.fuel_l_per_100km,
                          "day_cost_eur": c.cost.day_cost_eur, "toll_eur_per_km": c.cost.toll_eur_per_km,
                          "avg_speed_kmh": c.cost.avg_speed_kmh, "provider": c.rcfg.provider}}
