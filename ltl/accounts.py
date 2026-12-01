@@ -5,6 +5,8 @@
   logowanie w jednej aplikacji (port 8502) obowiązuje też w drugiej (port 8501) na tym samym serwerze.
 * Każde konto ma swój format ustawień (``format_name``) - koszty i parametry zapisują się w nim automatycznie - oraz nazwę
   (``display_name``), która jest dyspozytorem zleceń i podpisem zmian.
+* Samodzielne zakładanie kont (rejestracja), tryb ustawia administrator: ``approval`` (domyślny: konto czeka, aż administrator je zatwierdzi),
+  ``code`` (wystarczy kod firmy = APP_PASSWORD z pliku .env, konto działa od razu) albo ``closed``. Konto z rejestracji ma rolę ``user``.
 * Tryb: ``open`` (brak kont i brak APP_PASSWORD - jak dotąd), ``setup`` (brak kont, ale ustawiono APP_PASSWORD: pierwsze konto
   administratora zakłada się, podając to hasło serwera), ``login`` (są konta - logowanie obowiązkowe).
 """
@@ -27,6 +29,8 @@ SESSION_DAYS = 30
 MIN_PASSWORD = 8
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{2,32}$")
 LOCK_AFTER, LOCK_SECONDS = 5, 60
+REGISTRATION_MODES = ("approval", "code", "closed")     # zatwierdzanie przez administratora / kod firmy / wyłączona
+MAX_PENDING = 50                                          # tyle kont może czekać na zatwierdzenie (ochrona przed zaśmieceniem)
 
 
 class AuthError(Exception):
@@ -55,10 +59,10 @@ def _token_hash(token: str) -> str:
 
 def _public(row) -> dict:
     return {"id": row[0], "username": row[1], "display_name": row[2], "format_name": row[3], "role": row[4],
-            "active": bool(row[5]), "created_at": row[6], "last_login": row[7]}
+            "active": bool(row[5]), "created_at": row[6], "last_login": row[7], "pending": bool(row[8])}
 
 
-_COLS = "id, username, display_name, format_name, role, active, created_at, last_login"
+_COLS = "id, username, display_name, format_name, role, active, created_at, last_login, pending"
 
 
 class Accounts:
@@ -169,6 +173,8 @@ class Accounts:
                 c.execute("UPDATE users SET role=? WHERE id=?", (role, user_id))
             if active is not None:
                 c.execute("UPDATE users SET active=? WHERE id=?", (1 if active else 0, user_id))
+                if active:
+                    c.execute("UPDATE users SET pending=0 WHERE id=?", (user_id,))        # zatwierdzenie konta
                 if not active:
                     c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
             if fmt:
@@ -194,7 +200,10 @@ class Accounts:
             self._check_lock(k)
         with self.store._conn() as c:
             row = c.execute(f"SELECT {_COLS}, pw_hash FROM users WHERE username=?", (username.strip(),)).fetchone()
-        ok = row is not None and bool(row[5]) and check_password(password, row[8])
+        pw_ok = row is not None and check_password(password, row[9])
+        if pw_ok and row[8]:                                             # hasło dobre, ale konto jeszcze niezatwierdzone
+            raise AuthError("Konto czeka na zatwierdzenie przez administratora.")
+        ok = pw_ok and bool(row[5])
         if not ok:
             if row is None:
                 check_password(password, hash_password("x"))             # wyrównanie czasu odpowiedzi
@@ -203,7 +212,7 @@ class Accounts:
             raise AuthError("Nieprawidłowy login lub hasło.")
         for k in keys:
             self._ok(k)
-        user = _public(row[:8])
+        user = _public(row[:9])
         token = secrets.token_urlsafe(32)
         now = datetime.now()
         with self.store._conn() as c:
@@ -219,16 +228,65 @@ class Accounts:
             return None
         with self.store._conn() as c:
             row = c.execute("SELECT u.id, u.username, u.display_name, u.format_name, u.role, u.active, u.created_at, u.last_login, "
-                            "s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?",
+                            "u.pending, s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?",
                             (_token_hash(token),)).fetchone()
-        if row is None or not row[5] or row[8] < datetime.now().isoformat(timespec="seconds"):
+        if row is None or not row[5] or row[9] < datetime.now().isoformat(timespec="seconds"):
             return None
-        return _public(row[:8])
+        return _public(row[:9])
 
     def logout(self, token: str | None) -> None:
         if token:
             with self.store._conn() as c:
                 c.execute("DELETE FROM sessions WHERE token_hash=?", (_token_hash(token),))
+
+    # ------------------------------------------------------------ rejestracja (samodzielne zakładanie kont)
+    def registration_mode(self) -> str:
+        with self.store._conn() as c:
+            row = c.execute("SELECT value FROM meta WHERE key='registration'").fetchone()
+        return row[0] if row and row[0] in REGISTRATION_MODES else "approval"
+
+    def set_registration_mode(self, mode: str) -> None:
+        if mode not in REGISTRATION_MODES:
+            raise AuthError("Tryb rejestracji: approval, code albo closed.")
+        with self.store._conn() as c:
+            c.execute("INSERT INTO meta (key, value) VALUES ('registration', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (mode,))
+
+    def pending_count(self) -> int:
+        with self.store._conn() as c:
+            return c.execute("SELECT COUNT(*) FROM users WHERE pending=1").fetchone()[0]
+
+    def register(self, username: str, display_name: str, password: str, code: str = "", client: str = "") -> dict:
+        """Samodzielne założenie konta (rola user). Zwraca konto; ``pending`` = czeka na zatwierdzenie przez administratora."""
+        if self.user_count() == 0:
+            raise AuthError("Najpierw trzeba utworzyć konto administratora.")
+        mode = self.registration_mode()
+        if mode == "closed":
+            raise AuthError("Zakładanie kont jest wyłączone. Poproś administratora o konto.")
+        key = f"reg:{client}" if client else "reg:?"
+        self._check_lock(key)
+        if mode == "code":
+            expected = os.environ.get("APP_PASSWORD", "")
+            if not expected:
+                raise AuthError("Kod firmy nie jest ustawiony na serwerze. Poproś administratora o konto.")
+            if not hmac.compare_digest(code.encode(), expected.encode()):
+                self._fail(key)
+                raise AuthError("Nieprawidłowy kod firmy.")
+        elif self.pending_count() >= MAX_PENDING:
+            raise AuthError("Zbyt wiele kont czeka na zatwierdzenie. Poproś administratora o konto.")
+        user = self.create_user(username, display_name, password, role="user")
+        if mode == "approval":
+            with self.store._conn() as c:
+                c.execute("UPDATE users SET pending=1, active=0 WHERE id=?", (user["id"],))
+            user = self.get_user(user["id"])
+        self._ok(key)
+        return user
+
+    def delete_pending(self, user_id: int) -> None:
+        """Odrzucenie oczekującego konta (usuwa je). Zatwierdzonych kont nie usuwamy - wyłącza się je."""
+        with self.store._conn() as c:
+            n = c.execute("DELETE FROM users WHERE id=? AND pending=1", (int(user_id),)).rowcount
+        if not n:
+            raise AuthError("Można odrzucić tylko konto oczekujące na zatwierdzenie.")
 
     # ------------------------------------------------------------ pierwsze konto
     def setup_first_admin(self, setup_password: str, username: str, display_name: str, password: str) -> dict:

@@ -24,9 +24,14 @@ export interface Vehicle {
 }
 export interface Account {
   id: number; username: string; display_name: string; format_name: string; role: "admin" | "user"; active: boolean;
-  created_at: string; last_login: string | null;
+  created_at: string; last_login: string | null; pending?: boolean;
 }
-export interface SessionInfo { mode: "open" | "setup" | "login"; authenticated: boolean; user: Account | null }
+export type RegistrationMode = "approval" | "code" | "closed";
+export interface SessionInfo {
+  mode: "open" | "setup" | "login"; authenticated: boolean; user: Account | null;
+  registration?: RegistrationMode; pending_count?: number;
+}
+export interface RegistrationSettings { mode: RegistrationMode; code_set: boolean; pending_count: number }
 export interface Config {
   formats: string[]; format: string; calculator_url: string; user: Account | null; pay_statuses: string[]; pay_terms: number[]; paid_kinds: string[];
   settings: { fuel_price_eur: number; fuel_l_per_100km: number; day_cost_eur: number; toll_eur_per_km: number;

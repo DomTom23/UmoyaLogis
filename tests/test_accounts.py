@@ -73,3 +73,57 @@ def test_login_rate_limit(acc):
         acc.login("ela", "haslo1234", client="1.2.3.4")                               # nawet poprawne hasło - blokada czasowa
     Accounts.reset_locks()
     assert acc.login("ela", "haslo1234")
+
+
+# ---------------------------------------------------------------- samodzielna rejestracja
+def test_register_approval_flow(acc):
+    with pytest.raises(AuthError):
+        acc.register("jan", "Jan", "haslo1234")                                       # najpierw administrator
+    acc.create_user("adm", "Adm", "haslo1234", role="admin")
+    assert acc.registration_mode() == "approval"
+    u = acc.register("jan", "Jan Kowalski", "haslo5678")
+    assert u["pending"] and not u["active"] and u["role"] == "user" and acc.pending_count() == 1
+    assert "Jan Kowalski" in acc.store.list_formats()                                   # własny format ustawień od razu
+    with pytest.raises(AuthError, match="zatwierdzenie"):
+        acc.login("jan", "haslo5678")                                                     # prawidłowe hasło, konto czeka
+    with pytest.raises(AuthError, match="Nieprawidłowy"):
+        acc.login("jan", "zle-haslo-1")                                                   # zły login nie zdradza stanu konta
+    acc.update_user(u["id"], active=True)                                               # zatwierdzenie
+    user, _ = acc.login("jan", "haslo5678")
+    assert not user["pending"] and acc.pending_count() == 0
+    with pytest.raises(AuthError):
+        acc.register("JAN", "Inny", "haslo5678")                                          # login zajęty
+
+
+def test_register_reject_and_closed(acc):
+    acc.create_user("adm", "Adm", "haslo1234", role="admin")
+    u = acc.register("jan", "Jan", "haslo5678")
+    acc.delete_pending(u["id"])
+    assert acc.get_user(u["id"]) is None
+    with pytest.raises(AuthError):
+        acc.delete_pending(1)                                                              # zatwierdzonych kont nie odrzucamy
+    acc.set_registration_mode("closed")
+    with pytest.raises(AuthError, match="wyłączone"):
+        acc.register("ewa", "Ewa", "haslo5678")
+    with pytest.raises(AuthError):
+        acc.set_registration_mode("dowolny")
+
+
+def test_register_with_code_and_pending_cap(acc, monkeypatch):
+    from ltl import accounts as A
+    acc.create_user("adm", "Adm", "haslo1234", role="admin")
+    acc.set_registration_mode("code")
+    with pytest.raises(AuthError, match="nie jest ustawiony"):
+        acc.register("ewa", "Ewa", "haslo5678", "x")                                      # serwer bez APP_PASSWORD
+    monkeypatch.setenv("APP_PASSWORD", "firma-1")
+    with pytest.raises(AuthError, match="kod"):
+        acc.register("ewa", "Ewa", "haslo5678", "zly", client="1.2.3.4")
+    u = acc.register("ewa", "Ewa", "haslo5678", "firma-1", client="1.2.3.4")
+    assert u["active"] and not u["pending"] and u["role"] == "user"                      # od razu aktywne
+    acc.login("ewa", "haslo5678")
+    # limit kont oczekujących
+    acc.set_registration_mode("approval")
+    monkeypatch.setattr(A, "MAX_PENDING", 2)
+    acc.register("a1", "A1", "haslo5678"); acc.register("a2", "A2", "haslo5678")
+    with pytest.raises(AuthError, match="Zbyt wiele"):
+        acc.register("a3", "A3", "haslo5678")

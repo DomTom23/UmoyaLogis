@@ -178,7 +178,7 @@ export default function App() {
                 <div className="popover right" onMouseLeave={() => setUserMenu(false)}>
                   <div className="small muted pad">Zalogowano jako <b>{account.username}</b> ({account.role === "admin" ? "administrator" : "użytkownik"})</div>
                   <button className="menu-item" onClick={() => { setUserMenu(false); setPasswordOpen(true); }}><KeyRound size={14} /> Zmień hasło</button>
-                  {account.role === "admin" && <button className="menu-item" onClick={() => { setUserMenu(false); setAccountsOpen(true); }}><Users size={14} /> Konta użytkowników</button>}
+                  {account.role === "admin" && <button className="menu-item" onClick={() => { setUserMenu(false); setAccountsOpen(true); }}><Users size={14} /> Konta użytkowników{!!session.data?.pending_count && <span className="badge-count">{session.data.pending_count}</span>}</button>}
                   <button className="menu-item" onClick={async () => { await api.logout(); qc.invalidateQueries({ queryKey: ["session"] }); }}><LogOut size={14} /> Wyloguj</button>
                 </div>
               )}
@@ -285,7 +285,7 @@ export default function App() {
           onSave={(d, id) => run(() => api.saveVehicle(d, id), "Zapisano pojazd.")}
           onRetire={(id) => run(() => api.retireVehicle(id), "Wycofano pojazd.")} />
       )}
-      {accountsOpen && config.data && <AccountsDialog formats={config.data.formats} onClose={() => setAccountsOpen(false)} notify={toast} />}
+      {accountsOpen && config.data && <AccountsDialog formats={config.data.formats} onClose={() => { setAccountsOpen(false); qc.invalidateQueries({ queryKey: ["session"] }); }} notify={toast} />}
       {passwordOpen && <PasswordDialog onClose={() => setPasswordOpen(false)} notify={toast} />}
       <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.level}`}>{t.text}</div>)}</div>
     </div>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { api } from "./api";
-import type { Account, Config } from "./types";
+import type { Account, Config, RegistrationMode, RegistrationSettings } from "./types";
 
 /** Zarządzanie kontami (administrator): nowe konto, rola, format ustawień, wyłączenie, reset hasła. */
 export function AccountsDialog({ formats, onClose, notify }: {
@@ -9,7 +9,11 @@ export function AccountsDialog({ formats, onClose, notify }: {
 }) {
   const [users, setUsers] = useState<Account[]>([]);
   const [nu, setNu] = useState({ username: "", display_name: "", password: "", role: "user" });
-  const load = () => api.users().then(setUsers).catch((e) => notify("err", e.message));
+  const [reg, setReg] = useState<RegistrationSettings | null>(null);
+  const load = () => {
+    api.registrationSettings().then(setReg).catch(() => undefined);
+    return api.users().then(setUsers).catch((e) => notify("err", e.message));
+  };
   useEffect(() => { load(); }, []);   // eslint-disable-line react-hooks/exhaustive-deps
   const act = async (fn: () => Promise<unknown>, ok: string) => {
     try { await fn(); notify("ok", ok); await load(); } catch (e) { notify("err", e instanceof Error ? e.message : String(e)); }
@@ -20,10 +24,41 @@ export function AccountsDialog({ formats, onClose, notify }: {
         <header><h2>Konta użytkowników</h2><button className="icon-btn" onClick={onClose}><X size={18} /></button></header>
         <p className="small muted">Nazwa konta jest podpisem zmian i dyspozytorem dodawanych zleceń. Każde konto ma własny format ustawień
           (koszty, paliwo, silnik tras) - zapisuje się w nim automatycznie.</p>
+        {reg && (
+          <div className="reg-box">
+            <label className="field">Zakładanie kont przez użytkowników
+              <select value={reg.mode} onChange={(e) => act(() => api.setRegistration(e.target.value as RegistrationMode), "Zmieniono tryb rejestracji.")}>
+                <option value="approval">z zatwierdzeniem przez administratora</option>
+                <option value="code">z kodem firmy (konto działa od razu)</option>
+                <option value="closed">wyłączone</option>
+              </select></label>
+            {reg.mode === "code" && !reg.code_set && <div className="alert warn">Na serwerze nie ustawiono APP_PASSWORD (kodu firmy) - rejestracja z kodem nie zadziała.</div>}
+            <p className="small muted">Kod firmy to hasło serwera (APP_PASSWORD z pliku .env).</p>
+          </div>
+        )}
+        {users.some((u) => u.pending) && (
+          <>
+            <h3>Oczekują na zatwierdzenie</h3>
+            <table className="mini">
+              <thead><tr><th>Login</th><th>Imię i nazwisko</th><th>Założone</th><th /></tr></thead>
+              <tbody>
+                {users.filter((u) => u.pending).map((u) => (
+                  <tr key={u.id}>
+                    <td><b>{u.username}</b></td><td>{u.display_name}</td><td className="small muted">{u.created_at?.replace("T", " ")}</td>
+                    <td className="nowrap">
+                      <button className="btn-sm" onClick={() => act(() => api.patchUser(u.id, { active: true }), `Zatwierdzono konto ${u.username}.`)}>Zatwierdź</button>{" "}
+                      <button className="btn-sm" onClick={() => confirm(`Odrzucić i usunąć konto ${u.username}?`) && act(() => api.rejectUser(u.id), "Konto odrzucone.")}>Odrzuć</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        )}
         <table className="mini">
           <thead><tr><th>Login</th><th>Imię i nazwisko</th><th>Rola</th><th>Format ustawień</th><th>Ostatnie logowanie</th><th /></tr></thead>
           <tbody>
-            {users.map((u) => (
+            {users.filter((u) => !u.pending).map((u) => (
               <tr key={u.id} className={u.active ? "" : "off"}>
                 <td><b>{u.username}</b></td>
                 <td><input defaultValue={u.display_name} onBlur={(e) => e.target.value !== u.display_name && act(() => api.patchUser(u.id, { display_name: e.target.value }), "Zapisano nazwę.")} /></td>

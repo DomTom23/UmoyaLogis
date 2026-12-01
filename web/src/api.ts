@@ -1,4 +1,4 @@
-import type { Account, Config, MapData, PoolOrder, RouteSheet, SavedView, Scope, SessionInfo, StopsData, TableView, Vehicle } from "./types";
+import type { Account, Config, MapData, PoolOrder, RegistrationMode, RegistrationSettings, RouteSheet, SavedView, Scope, SessionInfo, StopsData, TableView, Vehicle } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, public data: any) {
@@ -29,6 +29,11 @@ export const api = {
     req<{ ok: boolean }>("POST", "/api/setup", b),
   logout: () => req("POST", "/api/logout"),
   changePassword: (old_password: string, new_password: string) => req("POST", "/api/me/password", { old_password, new_password }),
+  register: (b: { username: string; display_name: string; password: string; code: string }) =>
+    req<{ ok: boolean; pending: boolean; user: Account | null }>("POST", "/api/register", b),
+  registrationSettings: () => req<RegistrationSettings>("GET", "/api/settings/registration"),
+  setRegistration: (mode: RegistrationMode) => req<{ mode: string }>("PUT", "/api/settings/registration", { mode }),
+  rejectUser: (id: number) => req<{ ok: boolean }>("DELETE", `/api/users/${id}/pending`),
   users: () => req<Account[]>("GET", "/api/users"),
   createUser: (b: { username: string; display_name: string; password: string; role: string; format_name?: string }) =>
     req<Account>("POST", "/api/users", b),

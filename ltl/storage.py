@@ -201,6 +201,9 @@ class Store:
                     if col not in have:
                         c.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
 
+            if "pending" not in {r[1] for r in c.execute("PRAGMA table_info(users)")}:      # konta czekające na zatwierdzenie
+                c.execute("ALTER TABLE users ADD COLUMN pending INTEGER NOT NULL DEFAULT 0")
+
         self._migrate_plans_to_routes()
 
     def _migrate_plans_to_routes(self) -> None:

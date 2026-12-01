@@ -87,7 +87,12 @@ def session(request: Request):
     acc = accounts()
     mode = acc.mode()
     user = acc.user_for_token(_token_of(request)) if mode == "login" else None
-    return {"mode": mode, "authenticated": mode == "open" or user is not None, "user": user}
+    out = {"mode": mode, "authenticated": mode == "open" or user is not None, "user": user}
+    if mode == "login":
+        out["registration"] = acc.registration_mode()                    # approval | code | closed (ekran logowania pokazuje formularz)
+        if user is not None and user["role"] == "admin":
+            out["pending_count"] = acc.pending_count()
+    return out
 
 
 @app.post("/api/login")
@@ -110,6 +115,57 @@ def setup(body: SetupBody, request: Request, response: Response):
         raise HTTPException(400, {"code": "setup", "message": str(e)})
     _set_cookie(response, token)
     return {"ok": True, "user": user}
+
+
+class RegisterBody(BaseModel):
+    username: str
+    display_name: str
+    password: str
+    code: str = ""
+
+
+@app.post("/api/register")
+def register(body: RegisterBody, request: Request, response: Response):
+    """Samodzielne założenie konta. Tryb ``code``: konto działa od razu (logujemy); ``approval``: czeka na administratora."""
+    acc = accounts()
+    client = request.client.host if request.client else ""
+    try:
+        user = acc.register(body.username, body.display_name, body.password, body.code, client)
+        if user["pending"]:
+            return {"ok": True, "pending": True, "user": None}
+        user, token = acc.login(body.username, body.password, client)
+    except AuthError as e:
+        raise HTTPException(400, {"code": "register", "message": str(e)})
+    _set_cookie(response, token)
+    return {"ok": True, "pending": False, "user": user}
+
+
+class RegistrationBody(BaseModel):
+    mode: str
+
+
+@app.get("/api/settings/registration")
+def get_registration(_: dict | None = Depends(admin)):
+    acc = accounts()
+    return {"mode": acc.registration_mode(), "code_set": bool(os.environ.get("APP_PASSWORD")), "pending_count": acc.pending_count()}
+
+
+@app.put("/api/settings/registration")
+def set_registration(body: RegistrationBody, _: dict | None = Depends(admin)):
+    try:
+        accounts().set_registration_mode(body.mode)
+    except AuthError as e:
+        raise HTTPException(400, {"code": "registration", "message": str(e)})
+    return {"mode": body.mode}
+
+
+@app.delete("/api/users/{user_id}/pending")
+def reject_pending(user_id: int, _: dict | None = Depends(admin)):
+    try:
+        accounts().delete_pending(user_id)
+    except AuthError as e:
+        raise HTTPException(400, {"code": "user", "message": str(e)})
+    return {"ok": True}
 
 
 def _safe_next(request: Request, nxt: str) -> str:

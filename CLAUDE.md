@@ -32,6 +32,10 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   `st.context.cookies` (router `app.py`) i linkuje do API. Konto = `display_name` (podpis i dyspozytor), `username` (klucz planów
   osobistych, casefold), `format_name` (własny format ustawień). Z kontem nagłówek `X-User` jest ignorowany. Dostęp do cudzych planów
   osobistych blokują `_guard_route/_guard_variant`. CLI: `scripts/manage_users.py`.
+  **Rejestracja** (`Accounts.register`, `POST /api/register`): tryb w `meta.registration` = `approval` (domyślny; konto z `users.pending=1`,
+  `active=0` do czasu „Zatwierdź” - `update_user(active=True)` zdejmuje `pending`; limit `MAX_PENDING`), `code` (kod = APP_PASSWORD, konto
+  od razu aktywne) albo `closed`; administrator zmienia tryb w `AccountsDialog` (`/api/settings/registration`), odrzucenie =
+  `DELETE /api/users/{id}/pending`. Rola konta z rejestracji zawsze `user`; niezatwierdzone konto nie loguje się (osobny komunikat).
 - **Widoki tabeli** (`table_views`, `/api/views`): kolumny, filtry, sortowanie, rozmiar strony zapisane per konto (w trybie otwartym per imię),
   jeden widok startowy. **Eksport**: `GET /api/vehicles/{id}/export.xlsx` (`ltl/export.py`: arkusze „Trasy i zlecenia”, „Podsumowanie”,
   „Płatne odcinki”) i CSV bieżącego widoku po stronie przeglądarki.

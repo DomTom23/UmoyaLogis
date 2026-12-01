@@ -189,6 +189,52 @@ def test_accounts_setup_login_identity_and_admin(client, monkeypatch):
     assert c.get("/api/logout?next=http://evil.example/", follow_redirects=False).headers["location"] == "/"
 
 
+def test_api_registration_flows(client, monkeypatch):
+    from ltl.accounts import Accounts
+    Accounts.reset_locks()
+    c, store, vid = client
+    monkeypatch.setenv("APP_PASSWORD", "firma-1")
+    assert c.post("/api/register", json={"username": "x", "display_name": "X", "password": "haslo1234"}).status_code == 400   # brak administratora
+    c.post("/api/setup", json={"setup_password": "firma-1", "username": "adm", "display_name": "Adm", "password": "haslo1234"})
+    s = c.get("/api/session").json()
+    assert s["registration"] == "approval" and s["pending_count"] == 0
+    c.post("/api/logout")
+    assert c.get("/api/session").json()["registration"] == "approval"                 # ekran logowania widzi tryb
+    # tryb z zatwierdzeniem: konto czeka, logowanie odrzucone z komunikatem
+    r = c.post("/api/register", json={"username": "jan", "display_name": "Jan K", "password": "haslo5678"})
+    assert r.status_code == 200 and r.json()["pending"] is True and "ltl_session" not in c.cookies
+    bad = c.post("/api/login", json={"username": "jan", "password": "haslo5678"})
+    assert bad.status_code == 401 and "zatwierdzenie" in bad.json()["detail"]["message"]
+    # administrator widzi oczekujące, zatwierdza jedno i odrzuca drugie
+    c.post("/api/register", json={"username": "ola", "display_name": "Ola", "password": "haslo5678"})
+    c.post("/api/login", json={"username": "adm", "password": "haslo1234"})
+    assert c.get("/api/session").json()["pending_count"] == 2
+    users = {u["username"]: u for u in c.get("/api/users").json()}
+    assert users["jan"]["pending"] is True
+    assert c.patch(f"/api/users/{users['jan']['id']}", json={"active": True}).json()["pending"] is False
+    assert c.delete(f"/api/users/{users['ola']['id']}/pending").status_code == 200
+    assert c.delete(f"/api/users/{users['jan']['id']}/pending").status_code == 400      # zatwierdzonych nie odrzucamy
+    # tryb z kodem: zły kod = 400, dobry = konto aktywne i zalogowane
+    assert c.get("/api/settings/registration").json() == {"mode": "approval", "code_set": True, "pending_count": 0}
+    assert c.put("/api/settings/registration", json={"mode": "code"}).status_code == 200
+    assert c.put("/api/settings/registration", json={"mode": "zly"}).status_code == 400
+    c.post("/api/logout")
+    assert c.post("/api/register", json={"username": "ewa", "display_name": "Ewa", "password": "haslo5678", "code": "zly"}).status_code == 400
+    ok = c.post("/api/register", json={"username": "ewa", "display_name": "Ewa Nowak", "password": "haslo5678", "code": "firma-1"})
+    assert ok.status_code == 200 and ok.json()["pending"] is False and "ltl_session" in c.cookies
+    me = c.get("/api/session").json()["user"]
+    assert me["role"] == "user" and me["display_name"] == "Ewa Nowak"
+    assert c.get("/api/settings/registration").status_code == 403                          # zwykły użytkownik nie zmienia trybu
+    # tryb wyłączony
+    c.post("/api/logout")
+    c.post("/api/login", json={"username": "adm", "password": "haslo1234"})
+    c.put("/api/settings/registration", json={"mode": "closed"})
+    c.post("/api/logout")
+    assert c.get("/api/session").json()["registration"] == "closed"
+    assert c.post("/api/register", json={"username": "x1", "display_name": "X", "password": "haslo5678", "code": "firma-1"}).status_code == 400
+    Accounts.reset_locks()
+
+
 # ---------------------------------------------------------------- kolejność punktów, punkty dodatkowe/pośrednie, dane zleceń
 def test_stops_waypoints_vias_order_data_clear_copy(client):
     c, store, vid = client
