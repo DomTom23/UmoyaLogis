@@ -27,10 +27,7 @@ export function RoutesTable({ rows, onOpen, rowMenu }: Props) {
   const [filters, setFilters] = useState<ColumnFiltersState>([]);
   const [expanded, setExpanded] = useState<ExpandedState>(true);
   const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 25 });
-  const [visibility, setVisibility] = useState<VisibilityState>({
-    "Dni trasy": true, "Płatność do": true, "Koszt dzienny (€)": false, "Paliwo (€)": false, "Opłaty drogowe (€)": false,
-    "Prom/tunel (€)": false, "Stawka €/km": false, "€/LDM": false, "Waga (t)": false,
-  });
+  const [visibility, setVisibility] = useState<VisibilityState>({});        // domyślnie wszystkie kolumny arkusza
   const [colMenu, setColMenu] = useState(false);
   const [menuRow, setMenuRow] = useState<string | null>(null);
 

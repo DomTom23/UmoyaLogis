@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Plus, Trash2, X } from "lucide-react";
+import { X } from "lucide-react";
+import { PaidEditor } from "./PaidEditor";
 import { fmtDec1, fmtInt, fmtMoney } from "./format";
 import type { Config, PaidSection, RouteSheet } from "./types";
 
@@ -14,11 +15,10 @@ interface Props {
 const eur = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${fmtMoney(v)} €`);
 
 export function RouteDrawer({ route, config, onClose, onSavePaid, onSaveSettings }: Props) {
-  const [paid, setPaid] = useState<PaidSection[]>(route.paid_sections);
   const [label, setLabel] = useState(route.label);
   const [note, setNote] = useState(route.note);
   const [startAt, setStartAt] = useState(route.start_at ?? "");
-  useEffect(() => { setPaid(route.paid_sections); setLabel(route.label); setNote(route.note); setStartAt(route.start_at ?? ""); },
+  useEffect(() => { setLabel(route.label); setNote(route.note); setStartAt(route.start_at ?? ""); },
     [route.variant_id, route.version]);
   const c = route.cost, s = route.schedule, info = route.route_info;
   const margin = c?.profit ?? null;
@@ -63,24 +63,7 @@ export function RouteDrawer({ route, config, onClose, onSavePaid, onSaveSettings
 
         <h3>Płatne odcinki trasy (prom / pociąg / tunel / inne)</h3>
         <p className="small muted">Koszt zwiększa kolumnę Prom/tunel i koszty trasy. Przeprawy wykryte automatycznie są wliczone osobno.</p>
-        <table className="mini">
-          <thead><tr><th>Rodzaj</th><th>Odcinek / opis</th><th>Koszt (€)</th><th /></tr></thead>
-          <tbody>
-            {paid.map((p, i) => (
-              <tr key={i}>
-                <td><select value={p.kind} onChange={(e) => setPaid(paid.map((x, j) => j === i ? { ...x, kind: e.target.value } : x))}>
-                  {config.paid_kinds.map((k) => <option key={k}>{k}</option>)}</select></td>
-                <td><input value={p.name} onChange={(e) => setPaid(paid.map((x, j) => j === i ? { ...x, name: e.target.value } : x))} /></td>
-                <td><input type="number" min={0} step="0.01" value={p.cost_eur} onChange={(e) => setPaid(paid.map((x, j) => j === i ? { ...x, cost_eur: Number(e.target.value) } : x))} /></td>
-                <td><button className="icon-btn sm" onClick={() => setPaid(paid.filter((_, j) => j !== i))}><Trash2 size={14} /></button></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <div className="row-actions">
-          <button className="btn-sm" onClick={() => setPaid([...paid, { kind: config.paid_kinds[0], name: "", cost_eur: 0 }])}><Plus size={14} /> Dodaj odcinek</button>
-          <button className="btn-sm primary" onClick={() => onSavePaid(paid)}>Zapisz płatne odcinki</button>
-        </div>
+        <PaidEditor sections={route.paid_sections} kinds={config.paid_kinds} onSave={onSavePaid} />
 
         <h3>Ustawienia wariantu</h3>
         <label className="field">Nazwa wariantu<input value={label} maxLength={60} onChange={(e) => setLabel(e.target.value)} /></label>

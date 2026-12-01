@@ -10,7 +10,7 @@ import { MapTab } from "./MapTab";
 import { RoutesTable } from "./RoutesTable";
 import { VehiclesDialog } from "./VehiclesDialog";
 import { buildRows, type TRow } from "./rows";
-import type { RouteSheet, Scope } from "./types";
+import type { PaidSection, RouteSheet, Scope } from "./types";
 
 function usePersisted<T>(key: string, init: T): [T, (v: T) => void] {
   const [v, setV] = useState<T>(() => {
@@ -85,8 +85,11 @@ export default function App() {
     onEdit: (row: TRow, field: string, value: string | number | boolean | null) =>
       run(() => api.editOrders(row.route.variant_id, row.route.version, [{ order_id: row.orderId, [field]: value }], scope)),
     onOpenRoute: (row: TRow) => setDrawerRoute(row.route.route_id),
+    onSavePaid: (r: RouteSheet, sections: PaidSection[]) =>
+      run(() => api.paidSections(r.variant_id, r.version, sections, scope), "Zapisano płatne odcinki."),
+    dispatchers: [...new Set(routes.flatMap((r) => r.children.map((c) => String(c["Dyspozytor"] ?? ""))).concat(user.trim() ? [user.trim()] : []).filter(Boolean))],
     onSelectVariant: (routeId: number, variantId: number) => setSelected((s) => ({ ...s, [routeId]: variantId })),
-  }), [config.data, run, scope]);
+  }), [config.data, run, scope, routes, user]);
 
   if (session.isLoading) return <div className="boot">Ładowanie…</div>;
   if (session.data && !authed) return <Login onDone={() => qc.invalidateQueries({ queryKey: ["session"] })} />;
@@ -178,6 +181,7 @@ export default function App() {
             <>
               {tab === "lista" && ctx && (
                 <Ctx.Provider value={ctx}>
+                  <datalist id="dispatchers">{ctx.dispatchers.map((d) => <option key={d} value={d} />)}</datalist>
                   {routes.length === 0 && fleet.isSuccess && <div className="hint">To auto nie ma jeszcze tras. Użyj „Nowa trasa” albo „Dodaj zlecenie”.</div>}
                   <RoutesTable rows={rows} onOpen={(t) => setDrawerRoute(t.route.route_id)} rowMenu={rowMenu} />
                 </Ctx.Provider>

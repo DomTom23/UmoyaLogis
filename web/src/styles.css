@@ -143,3 +143,14 @@ table.mini { width: 100%; border-collapse: collapse; } .mini th { text-align: le
 .toasts { position: fixed; right: 20px; bottom: 20px; display: grid; gap: 8px; z-index: 90; }
 .toast { padding: 11px 16px; border-radius: 8px; box-shadow: 0 8px 24px rgba(15,23,42,.18); max-width: 420px; background: #1d273b; color: #fff; }
 .toast.ok { background: #166534; } .toast.warn { background: #92400e; } .toast.err { background: #b91c1c; }
+
+/* listy rozwijane w komórkach */
+.cell-select { border: 1px solid #cfd6e2; border-radius: 6px; background: #fff; padding: 4px 6px; font-size: 12.5px; max-width: 100%; cursor: pointer; }
+.cell-select.pay-unpaid { background: #e6e9ef; color: #4b5563; border-color: #d4d9e2; font-weight: 600; }
+.cell-select.pay-paid { background: #dcfce7; color: #166534; border-color: #bbf0cc; font-weight: 600; }
+.cell-select.pay-overdue { background: #fee2e2; color: #b91c1c; border-color: #f7c1c1; font-weight: 600; }
+.paid-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #cfd6e2; border-radius: 6px; background: #fff; padding: 4px 8px; cursor: pointer; }
+.paid-btn small { color: var(--muted); } .paid-btn:hover { border-color: var(--blue); }
+.paid-pop-shade { position: fixed; inset: 0; z-index: 80; }
+.paid-pop { position: fixed; width: 480px; max-height: 70vh; overflow: auto; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 16px 40px rgba(15,23,42,.2); padding: 14px 16px; }
+.paid.compact .mini input, .paid.compact .mini select { padding: 4px 6px; }
