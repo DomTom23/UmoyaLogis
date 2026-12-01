@@ -1,0 +1,44 @@
+import type { Cell } from "./types";
+
+export type Kind = "paid" | "code" | "place" | "text" | "money" | "int" | "dec1" | "rate" | "date" | "margin" | "pay" | "person" | "term" | "check";
+export interface Col {
+  key: string;            // nazwa kolumny w tabeli z API (ltl/route_sheet.COLUMNS)
+  label: string;
+  width: number;
+  kind: Kind;
+  edit?: "text" | "money" | "select" | "check";   // edytowalne w wierszu zlecenia
+  field?: string;         // pole zlecenia w API przy edycji
+  align?: "right";
+}
+
+export const COLS: Col[] = [
+  { key: "Nr trasy/zlecenia", label: "Nr trasy/zlecenia", width: 230, kind: "code" },
+  { key: "Skąd", label: "Skąd", width: 150, kind: "place" },
+  { key: "Dokąd", label: "Dokąd", width: 150, kind: "place" },
+  { key: "Dni trasy", label: "Dni trasy", width: 80, kind: "int", align: "right" },
+  { key: "Start/Załadunek", label: "Start/Załadunek", width: 120, kind: "date" },
+  { key: "Koniec/Rozładunek", label: "Koniec/Rozładunek", width: 130, kind: "date" },
+  { key: "Zleceniodawca", label: "Zleceniodawca", width: 190, kind: "text", edit: "text", field: "client" },
+  { key: "Frachty (€)", label: "Frachty (€)", width: 110, kind: "money", edit: "money", field: "price_eur", align: "right" },
+  { key: "Anulowane", label: "Anulowane", width: 95, kind: "check", edit: "check", field: "cancelled" },
+  { key: "Dodatkowe wynagrodzenie (€)", label: "Dodatkowe wynagrodzenie (€)", width: 130, kind: "money", edit: "money", field: "extra_pay_eur", align: "right" },
+  { key: "Łącznie (€)", label: "Łącznie (€)", width: 110, kind: "money", align: "right" },
+  { key: "Dyspozytor", label: "Dyspozytor", width: 160, kind: "person", edit: "text", field: "dispatcher" },
+  { key: "Płatność status", label: "Płatność status", width: 130, kind: "pay", edit: "select", field: "pay_status" },
+  { key: "Termin płatności", label: "Termin płatności", width: 120, kind: "term", edit: "select", field: "pay_term_days" },
+  { key: "Płatność do", label: "Płatność do", width: 110, kind: "date" },
+  { key: "Km", label: "Km", width: 75, kind: "int", align: "right" },
+  { key: "Stawka €/km", label: "Stawka €/km", width: 95, kind: "rate", align: "right" },
+  { key: "LDM", label: "LDM", width: 70, kind: "dec1", align: "right" },
+  { key: "€/LDM", label: "€/LDM", width: 80, kind: "rate", align: "right" },
+  { key: "Waga (t)", label: "Waga (t)", width: 80, kind: "dec1", align: "right" },
+  { key: "Marża €/km", label: "Marża €/km", width: 100, kind: "margin", align: "right" },
+  { key: "Marża łącznie (€)", label: "Marża łącznie (€)", width: 125, kind: "margin", align: "right" },
+  { key: "Koszt razem (€)", label: "Koszt razem (€)", width: 120, kind: "money", align: "right" },
+  { key: "Koszt dzienny (€)", label: "Koszt dzienny (€)", width: 120, kind: "money", align: "right" },
+  { key: "Paliwo (€)", label: "Paliwo (€)", width: 100, kind: "money", align: "right" },
+  { key: "Opłaty drogowe (€)", label: "Opłaty drogowe (€)", width: 130, kind: "money", align: "right" },
+  { key: "Prom/tunel (€)", label: "Prom/tunel (€)", width: 150, kind: "paid", align: "right" },
+];
+
+export const displayText = (c: Cell): string => (c === null || c === undefined ? "" : String(c));

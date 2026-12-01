@@ -145,6 +145,11 @@ class Store:
                     updated_by TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE IF NOT EXISTS pool_orders (
+                    owner TEXT PRIMARY KEY,
+                    saved_at TEXT NOT NULL,
+                    data TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS settings_formats (
                     name TEXT PRIMARY KEY,
                     data TEXT NOT NULL,
@@ -671,3 +676,30 @@ class Store:
                     if row[1] > o["updated_at"]:
                         o["updated_at"], o["updated_by"] = row[1], row[2]
         return out
+
+    # ------------------------------------------------------------ pula zleceń z wyszukiwania (dla Workspace)
+    POOL_FIELDS = ("id", "client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city",
+                   "start_lat", "start_lon", "end_lat", "end_lon", "load_date", "unload_date", "load_from", "load_to",
+                   "unload_from", "unload_to", "weight_t", "ldm", "price_eur", "price_used_eur", "distance_km",
+                   "load_type", "description", "note")
+
+    def save_pool(self, owner: str, orders: pd.DataFrame) -> int:
+        """Zapamiętuje zlecenia z ostatniego wyszukiwania danego użytkownika (formatu) - Workspace dodaje z nich zlecenia do tras.
+        Kalkulator (Streamlit) i Workspace (API) to osobne procesy/sesje, więc pula leży w bazie."""
+        cols = [c for c in self.POOL_FIELDS if c in orders.columns]
+        recs = json.loads(orders[cols].to_json(orient="records", date_format="iso", force_ascii=False))
+        with self._conn() as c:
+            c.execute("INSERT INTO pool_orders (owner, saved_at, data) VALUES (?,?,?) "
+                      "ON CONFLICT(owner) DO UPDATE SET saved_at=excluded.saved_at, data=excluded.data",
+                      (owner, datetime.now().isoformat(timespec="seconds"), json.dumps(recs, ensure_ascii=False)))
+        return len(recs)
+
+    def get_pool(self, owner: str) -> tuple[list[dict], str]:
+        with self._conn() as c:
+            row = c.execute("SELECT data, saved_at FROM pool_orders WHERE owner=?", (owner,)).fetchone()
+        if not row:
+            return [], ""
+        try:
+            return json.loads(row[0]), row[1]
+        except ValueError:
+            return [], row[1]

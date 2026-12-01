@@ -14,11 +14,12 @@ from ltl.route_edit import route_for_variant
 from ltl.routing import RouteResult
 from ltl.schedule import ScheduleParams
 from ltl.settings import DEFAULT_FORMAT
-from ltl.ui import hero
+from ltl.ui import hero, workspace_url
 from ltl.workspace_ui import WsContext, render_vehicles_tab, render_workspace_tab
 
 store = resources.store()
 
+st.link_button("🧰 Nowy Workspace (React) →", workspace_url(), help="Nowa wersja tej strony - lista tras jak w arkuszu, na porcie 8502.")
 hero("🧰 Workspace", "Auta, trasy i warianty z tabelą kosztów i marży - osobno od Kalkulatora, w którym szukasz doładunków.")
 
 # ---------------------------------------------------------------- ustawienia kosztów (z formatu)

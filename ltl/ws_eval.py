@@ -1,0 +1,79 @@
+"""Wyliczenia planu (trasa, koszty, harmonogram) wspólne dla interfejsów: Streamlit (workspace_ui) i API (React).
+
+Bez zależności od Streamlita. ``ctx`` to dowolny obiekt z polami: ``geocode(kraj, kod) -> (lat, lon)``, ``cost`` (CostParams),
+``make_sched(start_at) -> ScheduleParams`` i ``get_route(variant, vias) -> RouteResult``."""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from datetime import datetime
+
+import pandas as pd
+
+from . import route_sheet as rsh
+from . import workspace as ws
+from .optimizer import TimeCtx
+from .route_edit import Via, evaluate_route, route_for_variant
+from .routing import RouteResult
+from .runtime import RouteConfig
+from .schedule import order_windows
+
+
+@dataclass
+class Eval:
+    v: object
+    route: RouteResult
+    ev: dict
+    sch: object
+    frame: pd.DataFrame
+    vias: list
+
+
+def vias_of(plan: dict) -> list[Via]:
+    return [Via(id=i + 1, leg=int(v["leg"]), lat=float(v["lat"]), lon=float(v["lon"])) for i, v in enumerate(plan["vias"])]
+
+
+def evaluate_plan(ctx, plan: dict, vehicle: dict):
+    """(Eval | None, powód braku, lista problemów). Trasy są w pamięci podręcznej, więc ponowne wyznaczanie
+    następuje tylko po zmianie punktów. Płatne odcinki z planu (prom/pociąg/…) zwiększają koszty i obniżają zysk."""
+    problems = ws.validate(plan, vehicle["max_ldm"], vehicle["max_weight_t"]) if (plan["orders"] or plan["stops"]) else []
+    if not plan["orders"] and not plan["stops"]:
+        return None, "empty", problems
+    start = ws.vehicle_start(vehicle, ctx.geocode)
+    v = ws.to_variant(plan, start, ctx.cost)
+    if v is None:
+        return None, "few", problems
+    start_at = datetime.fromisoformat(plan["start_at"]) if plan.get("start_at") else None
+    sched = ctx.make_sched(start_at)
+    frame = ws.orders_frame(plan)
+    time_ctx = TimeCtx(sched, order_windows(frame, sched))
+    vias = vias_of(plan)
+    route = ctx.get_route(v, vias)
+    ev = evaluate_route(v, route, ctx.cost, time_ctx)
+    manual = rsh.paid_total(plan)
+    if manual:
+        ev["total"] += manual
+        ev["profit"] -= manual
+        ev["fees"] += manual
+    ev["manual_fees"] = manual
+    return Eval(v, route, ev, ev["schedule"], frame, vias), "", problems
+
+
+def make_route_fn(rcfg: RouteConfig, cache):
+    """Funkcja ``get_route(variant, vias)`` z pamięcią podręczną (klucz zawiera współrzędne wszystkich punktów)."""
+    def get_route(v, vias) -> RouteResult:
+        sig = ("ws", tuple((x.kind, round(x.lat, 5), round(x.lon, 5)) for x in v.stops),
+               tuple((x.leg, round(x.lat, 5), round(x.lon, 5)) for x in vias),
+               rcfg.provider, rcfg.truck, rcfg.valhalla_url, rcfg.ors_key, rcfg.opts)
+        hit = cache.get(sig)
+        if hit and (hit[1].has_real or time.time() - hit[0] < 120):
+            return hit[1]
+        res = route_for_variant(v, vias, rcfg.truck, rcfg.provider, rcfg.ors_key, rcfg.valhalla_url, rcfg.speed_kmh, rcfg.opts)
+        cache[sig] = (time.time(), res)
+        return res
+    return get_route
+
+
+def calendar_days(e: Eval | None) -> int | None:
+    import math
+    return int(math.ceil(e.sch.total_h / 24.0 - 1e-9)) if e is not None and e.sch.total_h > 0 else None

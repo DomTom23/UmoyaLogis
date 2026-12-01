@@ -134,7 +134,15 @@ Kalkulator jest podzielony na pięć zakładek: **1 · Dane**, **2 · Zlecenia**
 Po „Szukaj doładunków” widok sam przechodzi do zakładki Zlecenia, a przyciski „Dalej →” prowadzą do kolejnych etapów.
 Wygląd (kolory, czcionka Inter) ustawia `.streamlit/config.toml` oraz `ltl/ui.py`. Wymaga Streamlit ≥ 1.67.
 
-## Workspace i pojazdy
+## Workspace w React (nowy interfejs)
+
+Workspace ma też nowy interfejs w React (`web/`, adres `http://SERWER:8502`), wzorowany na liście „Trasy/Zlecenia”: tabela
+tras z rozwijanymi zleceniami, filtry pod nagłówkami kolumn, sortowanie, wybór kolumn, edycja pól w komórkach (zleceniodawca,
+fracht, anulowanie, dodatkowe wynagrodzenie, dyspozytor, status i termin płatności), warianty tras, płatne odcinki, mapa i
+kalendarz. Dane i obliczenia te same co w Streamlicie (API `api/app.py`, baza SQLite). Zlecenia do dodawania pochodzą z
+ostatniego wyszukiwania w Kalkulatorze. Uruchomienie lokalne: `uvicorn api.app:app --port 8502` i `cd web && npm ci && npm run build`.
+
+## Workspace i pojazdy (wersja Streamlit)
 
 Strona **🧰 Workspace** (zakładki „Trasy i warianty” oraz „Pojazdy”) służy do ręcznego układania i poprawiania tras.
 
