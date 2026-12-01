@@ -1,8 +1,8 @@
-import type { Config, MapData, PoolOrder, RouteSheet, Scope, Vehicle } from "./types";
+import type { Account, Config, MapData, PoolOrder, RouteSheet, Scope, SessionInfo, Vehicle } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, public data: any) {
-    super(data?.message ?? data?.detail ?? `Błąd ${status}`);
+    super(data?.message ?? (typeof data?.detail === "string" ? data.detail : undefined) ?? `Błąd ${status}`);
   }
   get conflict() { return this.status === 409 && (this.data?.code === "conflict" || this.data?.code === "gone"); }
 }
@@ -16,15 +16,23 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
   const data = text ? JSON.parse(text) : {};
-  if (!res.ok) throw new ApiError(res.status, data);
+  if (!res.ok) throw new ApiError(res.status, data?.detail && typeof data.detail === "object" ? data.detail : data);
   return data as T;
 }
 const q = (o: Record<string, string | undefined>) =>
   "?" + Object.entries(o).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => `${k}=${encodeURIComponent(v!)}`).join("&");
 
 export const api = {
-  session: () => req<{ password_required: boolean; authenticated: boolean }>("GET", "/api/session"),
-  login: (password: string) => req<{ ok: boolean }>("POST", "/api/login", { password }),
+  session: () => req<SessionInfo>("GET", "/api/session"),
+  login: (username: string, password: string) => req<{ ok: boolean; user: Account }>("POST", "/api/login", { username, password }),
+  setup: (b: { setup_password: string; username: string; display_name: string; password: string }) =>
+    req<{ ok: boolean }>("POST", "/api/setup", b),
+  logout: () => req("POST", "/api/logout"),
+  changePassword: (old_password: string, new_password: string) => req("POST", "/api/me/password", { old_password, new_password }),
+  users: () => req<Account[]>("GET", "/api/users"),
+  createUser: (b: { username: string; display_name: string; password: string; role: string; format_name?: string }) =>
+    req<Account>("POST", "/api/users", b),
+  patchUser: (id: number, b: Record<string, unknown>) => req<Account>("PATCH", `/api/users/${id}`, b),
   config: (fmt?: string) => req<Config>("GET", "/api/config" + q({ fmt })),
   vehicles: (scope: Scope) => req<Vehicle[]>("GET", "/api/vehicles" + q({ scope })),
   fleet: (vid: number, scope: Scope, fmt: string, selected: string) =>

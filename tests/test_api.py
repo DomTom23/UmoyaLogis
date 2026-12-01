@@ -116,7 +116,7 @@ def test_personal_scope_needs_name_and_isolates(client):
     assert c.get(f"/api/vehicles/{vid}/fleet?scope=personal", headers={"X-User": "Ewa"}).json()["routes"] == []
 
 
-def test_map_pool_and_password(client, monkeypatch):
+def test_map_and_pool(client):
     import pandas as pd
     c, store, vid = client
     vid_ = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]["variant_id"]
@@ -129,8 +129,61 @@ def test_map_pool_and_password(client, monkeypatch):
     ver = c.get(f"/api/variants/{vid_}").json()["version"]
     assert c.post(f"/api/variants/{vid_}/orders", json={"version": ver, "order_ids": ["Z9"]}, headers={"X-User": "Ala"}).status_code == 200
     assert [k["order_id"] for k in c.get(f"/api/variants/{vid_}").json()["children"]] == ["T0", "T1", "Z9"]
-    monkeypatch.setenv("APP_PASSWORD", "sekret")
+
+
+# ---------------------------------------------------------------- konta i logowanie
+def test_accounts_setup_login_identity_and_admin(client, monkeypatch):
+    from ltl.accounts import Accounts
+    Accounts.reset_locks()
+    c, store, vid = client
+    assert c.get("/api/session").json()["mode"] == "open"
+    monkeypatch.setenv("APP_PASSWORD", "serwer-1")
+    assert c.get("/api/session").json()["mode"] == "setup"
+    assert c.get("/api/vehicles").status_code == 401 and c.get("/api/vehicles").json()["detail"]["code"] == "setup"
+    bad = c.post("/api/setup", json={"setup_password": "zle", "username": "andrzej", "display_name": "Andrzej Oleksy", "password": "haslo1234"})
+    assert bad.status_code == 400
+    ok = c.post("/api/setup", json={"setup_password": "serwer-1", "username": "andrzej", "display_name": "Andrzej Oleksy", "password": "haslo1234"})
+    assert ok.status_code == 200 and "ltl_session" in c.cookies                      # po założeniu konta od razu zalogowany
+    s = c.get("/api/session").json()
+    assert s["mode"] == "login" and s["user"]["role"] == "admin" and s["user"]["format_name"] == "Andrzej Oleksy"
+    assert "Andrzej Oleksy" in c.get("/api/config").json()["formats"] and c.get("/api/config").json()["format"] == "Andrzej Oleksy"
+    # tożsamość z konta: podpis zmiany i dyspozytor, nagłówek X-User jest ignorowany
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group", headers={"X-User": "Ktos Inny"}).json()["routes"][0]
+    pool = [{"id": "Z1", "client": "N", "start_country": "DE", "start_postal": "20095", "end_country": "FR", "end_postal": "75001",
+             "start_lat": 53.5, "start_lon": 10.0, "end_lat": 48.8, "end_lon": 2.3, "ldm": 3.0, "weight_t": 4.0, "price_eur": 800.0}]
+    import pandas as pd
+    store.save_pool("Andrzej Oleksy", pd.DataFrame(pool))
+    r = c.post(f"/api/variants/{route['variant_id']}/orders", headers={"X-User": "Ktos Inny"},
+               json={"version": route["version"], "order_ids": ["Z1"], "format": "Andrzej Oleksy"})
+    assert r.status_code == 200
+    sheet = c.get(f"/api/variants/{route['variant_id']}").json()
+    assert sheet["updated_by"] == "Andrzej Oleksy" and sheet["children"][-1]["Dyspozytor"] == "Andrzej Oleksy"
+    # administrator zakłada konto użytkownika; zwykły użytkownik nie ma dostępu do kont
+    assert c.post("/api/users", json={"username": "ania", "display_name": "Ania Góral", "password": "haslo5678"}).status_code == 200
+    assert c.post("/api/users", json={"username": "ania", "display_name": "X", "password": "haslo5678"}).status_code == 400   # login zajęty
+    c.post("/api/logout")
     assert c.get("/api/vehicles").status_code == 401
-    assert c.post("/api/login", json={"password": "zle"}).status_code == 401
-    assert c.post("/api/login", json={"password": "sekret"}).status_code == 200
-    assert c.get("/api/vehicles").status_code == 200                              # cookie z logowania
+    assert c.post("/api/login", json={"username": "ania", "password": "zle"}).status_code == 401
+    assert c.post("/api/login", json={"username": "ANIA", "password": "haslo5678"}).status_code == 200      # login bez rozróżniania wielkości liter
+    assert c.get("/api/users").status_code == 403
+    # plan osobisty Ani jest niedostępny dla innych (nawet po numerze trasy)
+    mine = c.post(f"/api/vehicles/{vid}/routes?scope=personal").json()
+    assert c.get(f"/api/vehicles/{vid}/fleet?scope=personal").json()["routes"][0]["route_id"] == mine["route_id"]
+    c.post("/api/logout")
+    c.post("/api/login", json={"username": "andrzej", "password": "haslo1234"})
+    assert c.get(f"/api/vehicles/{vid}/fleet?scope=personal").json()["routes"] == []
+    assert c.delete(f"/api/routes/{mine['route_id']}").status_code == 403
+    assert c.get(f"/api/variants/{mine['variant_id']}").status_code == 403
+    # zmiana hasła wymaga starego; blokada po serii błędnych prób
+    assert c.post("/api/me/password", json={"old_password": "zle", "new_password": "nowehaslo1"}).status_code == 400
+    assert c.post("/api/me/password", json={"old_password": "haslo1234", "new_password": "nowehaslo1"}).status_code == 200
+    Accounts.reset_locks()
+    for _ in range(5):
+        c.post("/api/login", json={"username": "ania", "password": "zle"})
+    locked = c.post("/api/login", json={"username": "ania", "password": "haslo5678"})
+    assert locked.status_code == 401 and "Zbyt wiele" in locked.json()["detail"]["message"]
+    Accounts.reset_locks()
+    # wylogowanie z adresem powrotu: tylko ta sama nazwa hosta
+    r = c.get("/api/logout?next=http://testserver:8501/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "http://testserver:8501/"
+    assert c.get("/api/logout?next=http://evil.example/", follow_redirects=False).headers["location"] == "/"

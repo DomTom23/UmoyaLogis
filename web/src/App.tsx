@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Bell, CalendarDays, HelpCircle, List, Map as MapIcon, Plus, Search, Truck, User } from "lucide-react";
+import { ArrowLeft, Bell, CalendarDays, HelpCircle, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, Truck, User, Users } from "lucide-react";
 import { ApiError, api, setApiUser } from "./api";
+import { AccountsDialog, PasswordDialog } from "./AccountsDialog";
 import { AddDialog } from "./AddDialog";
+import { AuthScreen, nextUrl } from "./AuthScreen";
 import { CalendarTab } from "./CalendarTab";
 import { Ctx } from "./ctx";
 import { RouteDrawer } from "./Drawer";
@@ -10,6 +12,7 @@ import { MapTab } from "./MapTab";
 import { RoutesTable } from "./RoutesTable";
 import { VehiclesDialog } from "./VehiclesDialog";
 import { buildRows, type TRow } from "./rows";
+import { initials } from "./format";
 import type { PaidSection, RouteSheet, Scope } from "./types";
 
 function usePersisted<T>(key: string, init: T): [T, (v: T) => void] {
@@ -35,7 +38,9 @@ export default function App() {
   const [addFor, setAddFor] = useState<number | "new" | null>(null);
   const [vehiclesOpen, setVehiclesOpen] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  setApiUser(user);
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [userMenu, setUserMenu] = useState(false);
 
   const toast = useCallback((level: Toast["level"], text: string) => {
     const id = Date.now() + Math.random();
@@ -44,10 +49,12 @@ export default function App() {
   }, []);
 
   const session = useQuery({ queryKey: ["session"], queryFn: api.session });
-  const authed = session.data ? !session.data.password_required || session.data.authenticated : false;
+  const authed = session.data?.authenticated ?? false;
+  const account = session.data?.user ?? null;                        // zalogowane konto (null w trybie otwartym)
+  setApiUser(account ? "" : user);                                   // z kontem tożsamość ustala serwer (ciasteczko), nie nagłówek
   const config = useQuery({ queryKey: ["config", fmt], queryFn: () => api.config(fmt || undefined), enabled: authed });
   const effFmt = config.data?.format ?? fmt;
-  const needName = scope === "personal" && !user.trim();
+  const needName = scope === "personal" && !account && !user.trim();
   const vehicles = useQuery({ queryKey: ["vehicles", scope, user], queryFn: () => api.vehicles(scope), enabled: authed && !needName,
     refetchInterval: 15000 });
   const vehicleList = vehicles.data ?? [];
@@ -64,6 +71,10 @@ export default function App() {
   const vehicle = vehicleList.find((v) => v.id === vid);
 
   useEffect(() => { document.title = "Trasy/Zlecenia - Symulator tras LTL"; }, []);
+  // konto ma własny format ustawień: po zalogowaniu (zmianie konta) przełączamy się na niego
+  useEffect(() => { if (account) setFmt(account.format_name); }, [account?.username]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // strona /login otwarta przez zalogowanego (np. z linku w Kalkulatorze): wróć od razu pod adres z ?next=
+  useEffect(() => { if (authed && location.pathname === "/login") location.href = nextUrl() ?? "/"; }, [authed]);
 
   /** Wykonuje zmianę; konflikt wersji (ktoś zapisał wcześniej) = ostrzeżenie i odświeżenie. */
   const run = useCallback(async (fn: () => Promise<unknown>, ok?: string) => {
@@ -71,7 +82,8 @@ export default function App() {
       await fn();
       if (ok) toast("ok", ok);
     } catch (e) {
-      if (e instanceof ApiError && e.conflict) toast("warn", `${e.message}. Wczytano najnowszą wersję - ponów zmianę.`);
+      if (e instanceof ApiError && e.status === 401) { qc.invalidateQueries({ queryKey: ["session"] }); }
+      else if (e instanceof ApiError && e.conflict) toast("warn", `${e.message}. Wczytano najnowszą wersję - ponów zmianę.`);
       else toast("err", e instanceof Error ? e.message : String(e));
     } finally {
       qc.invalidateQueries({ queryKey: ["fleet"] });
@@ -92,7 +104,7 @@ export default function App() {
   }), [config.data, run, scope, routes, user]);
 
   if (session.isLoading) return <div className="boot">Ładowanie…</div>;
-  if (session.data && !authed) return <Login onDone={() => qc.invalidateQueries({ queryKey: ["session"] })} />;
+  if (session.data && !authed) return <AuthScreen session={session.data} onDone={() => qc.invalidateQueries({ queryKey: ["session"] })} />;
 
   const drawer = routes.find((r) => r.route_id === drawerRoute);
   // Kalkulator to osobna aplikacja (Streamlit, port 8501 - ten sam serwer); format ustawień przekazujemy w adresie
@@ -140,7 +152,23 @@ export default function App() {
             <button className={scope === "personal" ? "on" : ""} onClick={() => setScope("personal")}>Osobista</button>
             <button className={scope === "group" ? "on" : ""} onClick={() => setScope("group")}>Grupowa</button>
           </div>
-          <label className="user-box"><User size={15} /><input placeholder="Twoje imię" value={user} onChange={(e) => setUser(e.target.value)} /></label>
+          {account ? (
+            <div className="pop-wrap">
+              <button className="user-chip" onClick={() => setUserMenu(!userMenu)} title="Konto">
+                <span className="avatar">{initials(account.display_name)}</span>{account.display_name}
+              </button>
+              {userMenu && (
+                <div className="popover right" onMouseLeave={() => setUserMenu(false)}>
+                  <div className="small muted pad">Zalogowano jako <b>{account.username}</b> ({account.role === "admin" ? "administrator" : "użytkownik"})</div>
+                  <button className="menu-item" onClick={() => { setUserMenu(false); setPasswordOpen(true); }}><KeyRound size={14} /> Zmień hasło</button>
+                  {account.role === "admin" && <button className="menu-item" onClick={() => { setUserMenu(false); setAccountsOpen(true); }}><Users size={14} /> Konta użytkowników</button>}
+                  <button className="menu-item" onClick={async () => { await api.logout(); qc.invalidateQueries({ queryKey: ["session"] }); }}><LogOut size={14} /> Wyloguj</button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <label className="user-box"><User size={15} /><input placeholder="Twoje imię" value={user} onChange={(e) => setUser(e.target.value)} /></label>
+          )}
           <select className="sel" value={effFmt} onChange={(e) => setFmt(e.target.value)} title="Format ustawień (koszty i silnik tras)">
             {(config.data?.formats ?? []).map((f) => <option key={f}>{f}</option>)}
           </select>
@@ -223,25 +251,9 @@ export default function App() {
           onSave={(d, id) => run(() => api.saveVehicle(d, id), "Zapisano pojazd.")}
           onRetire={(id) => run(() => api.retireVehicle(id), "Wycofano pojazd.")} />
       )}
+      {accountsOpen && config.data && <AccountsDialog formats={config.data.formats} onClose={() => setAccountsOpen(false)} notify={toast} />}
+      {passwordOpen && <PasswordDialog onClose={() => setPasswordOpen(false)} notify={toast} />}
       <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.level}`}>{t.text}</div>)}</div>
-    </div>
-  );
-}
-
-function Login({ onDone }: { onDone: () => void }) {
-  const [pw, setPw] = useState("");
-  const [err, setErr] = useState("");
-  return (
-    <div className="boot">
-      <form className="login card" onSubmit={async (e) => {
-        e.preventDefault();
-        try { await api.login(pw); onDone(); } catch { setErr("Nieprawidłowe hasło."); }
-      }}>
-        <h2>🚛 Symulator tras LTL</h2>
-        <input type="password" placeholder="Hasło" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus />
-        <button className="btn primary">Zaloguj</button>
-        {err && <div className="alert warn">{err}</div>}
-      </form>
     </div>
   );
 }

@@ -158,3 +158,7 @@ table.mini { width: 100%; border-collapse: collapse; } .mini th { text-align: le
 .top-left { display: flex; align-items: center; gap: 22px; }
 .back-link { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border: 1px solid #c6ccd8; border-radius: 6px; color: var(--ink);
   text-decoration: none; font-weight: 600; background: #fff; } .back-link:hover { background: var(--blue-soft); border-color: var(--blue); color: var(--blue); }
+
+.user-chip { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 999px; background: #fff; padding: 3px 12px 3px 4px; cursor: pointer; height: 34px; }
+.user-chip .avatar { width: 26px; height: 26px; font-size: 11px; }
+.nowrap { white-space: nowrap; } tr.off { opacity: .5; } .menu-item svg { vertical-align: -2px; margin-right: 4px; }

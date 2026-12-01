@@ -5,29 +5,33 @@ auta, trasy, warianty). Każda ma własny adres (/kalkulator, /workspace), więc
 przeglądarki; strona Workspace nie uruchamia obliczeń Kalkulatora."""
 from __future__ import annotations
 
-import os
+from urllib.parse import quote
 
 import streamlit as st
 
-from ltl.auth import password_ok
+from ltl import resources
+from ltl.accounts import COOKIE, Accounts
 from ltl.keepstate import restore_inputs
-from ltl.ui import inject_css
+from ltl.ui import current_app_url, inject_css, workspace_url
 
 st.set_page_config(page_title="Symulator Tras LTL", page_icon="🚛", layout="wide")
 inject_css()
 
-# opcjonalne wspólne hasło (serwer biurowy): ustaw APP_PASSWORD w pliku .env
-_APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
-if _APP_PASSWORD and not st.session_state.get("authed"):
+# logowanie: konta użytkowników (wspólne z Workspace - ciasteczko sesji obejmuje oba porty tego samego serwera)
+_acc = Accounts(resources.store())
+_mode = _acc.mode()
+_user = _acc.user_for_token(st.context.cookies.get(COOKIE)) if _mode == "login" else None
+if _mode == "setup" or (_mode == "login" and _user is None):
     st.title("🚛 Symulator Tras LTL")
-    with st.form("login_form"):
-        entered = st.text_input("Hasło", type="password")
-        if st.form_submit_button("Zaloguj", type="primary"):
-            if password_ok(entered, _APP_PASSWORD):
-                st.session_state.authed = True
-                st.rerun()
-            st.error("Nieprawidłowe hasło.")
+    _ws = workspace_url()
+    if _mode == "setup":
+        st.info("Nie ma jeszcze żadnego konta. Utwórz konto administratora (potrzebne jest hasło serwera z pliku .env).")
+        st.link_button("Utwórz konto administratora", f"{_ws}/login?next={quote(current_app_url(), safe='')}", type="primary")
+    else:
+        st.info("Zaloguj się, aby korzystać z aplikacji.")
+        st.link_button("Zaloguj się", f"{_ws}/login?next={quote(current_app_url(), safe='')}", type="primary")
     st.stop()
+st.session_state["account"] = _user          # None w trybie otwartym (brak kont i APP_PASSWORD)
 
 page = st.navigation([
     st.Page("calculator.py", title="Kalkulator", icon="🧮", url_path="kalkulator", default=True),

@@ -21,8 +21,13 @@ export interface Vehicle {
   id: number; name: string; note: string; body: string; max_ldm: number; max_weight_t: number;
   start_country: string; start_postal: string; start_city: string; n_routes: number; n_orders: number;
 }
+export interface Account {
+  id: number; username: string; display_name: string; format_name: string; role: "admin" | "user"; active: boolean;
+  created_at: string; last_login: string | null;
+}
+export interface SessionInfo { mode: "open" | "setup" | "login"; authenticated: boolean; user: Account | null }
 export interface Config {
-  formats: string[]; format: string; calculator_url: string; pay_statuses: string[]; pay_terms: number[]; paid_kinds: string[];
+  formats: string[]; format: string; calculator_url: string; user: Account | null; pay_statuses: string[]; pay_terms: number[]; paid_kinds: string[];
   settings: { fuel_price_eur: number; fuel_l_per_100km: number; day_cost_eur: number; toll_eur_per_km: number;
               avg_speed_kmh: number; provider: string };
 }
