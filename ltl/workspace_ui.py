@@ -42,12 +42,21 @@ class WsContext:
 
 
 # ------------------------------------------------------------------ tożsamość i stan
+def account() -> dict | None:
+    """Zalogowane konto (ustawia je router app.py); None w trybie otwartym."""
+    return st.session_state.get("account")
+
+
 def user_name() -> str:
+    acct = account()
+    if acct:
+        return acct["display_name"]               # nazwa konta = podpis zmian i dyspozytor zleceń
     return " ".join(str(st.session_state.get("ws_user_input", "")).split())
 
 
 def owner_key(name: str) -> str:
-    return name.casefold()
+    acct = account()
+    return acct["username"].casefold() if acct else name.casefold()      # plany osobiste konta po loginie (tak samo jak w API)
 
 
 def _sync_user_param() -> None:
@@ -65,7 +74,9 @@ def _sync_mode_param() -> None:
 
 def init_identity() -> None:
     """Imię z adresu strony (?u=...) - dzięki temu zakładka z linkiem „zapamiętuje” użytkownika."""
-    if "ws_user_input" not in st.session_state:
+    if account():
+        st.session_state["ws_user_input"] = account()["display_name"]
+    elif "ws_user_input" not in st.session_state:
         st.session_state["ws_user_input"] = st.query_params.get("u", "")
 
 
@@ -279,7 +290,8 @@ def render_workspace_tab(ctx: WsContext) -> None:
                                       help="Osobista: własne trasy, których nie widzą inni. Grupowa: wspólne trasy, "
                                            "które może edytować każdy pracownik.") or list(MODES)[0]
     scope = MODES[mode_label]
-    c2.text_input("Twoje imię lub inicjały", key="ws_user_input", on_change=_sync_user_param,
+    c2.text_input("Twoje imię lub inicjały" if not account() else "Zalogowany jako", key="ws_user_input", on_change=_sync_user_param,
+                  disabled=bool(account()),
                   placeholder="np. Anna K.",
                   help="Pracę osobistą rozpoznajemy po imieniu (bez hasła). W pracy grupowej imię widać przy ostatniej zmianie. "
                        "Imię zapamiętuje się w adresie strony - zapisz stronę w zakładkach przeglądarki.")

@@ -34,11 +34,20 @@ git clone https://github.com/DomTom23/UmoyaLogis.git C:\umoyalogis
 cd C:\umoyalogis
 git checkout Optymalizator_tras_LTL_serwer4
 copy .env.example .env
-notepad .env                 # ustaw APP_PASSWORD (wspólne hasło) i ewentualnie VALHALLA_URL
+notepad .env                 # ustaw APP_PASSWORD (hasło serwera do założenia pierwszego konta) i ewentualnie VALHALLA_URL
 docker compose up -d --build
 ```
 
 Sprawdź: `docker compose ps` (stan `healthy`) i otwórz `http://localhost:8501`.
+
+**Konta użytkowników.** Przy pierwszym wejściu aplikacja poprosi o założenie konta administratora (kliknij „Utwórz konto
+administratora”; potrzebne jest hasło z `APP_PASSWORD` w pliku `.env`). Potem administrator dodaje kolejne osoby w
+Workspace (adres `:8502`): menu użytkownika w prawym górnym rogu → „Konta użytkowników”. Logowanie jest wspólne dla
+Kalkulatora (port 8501) i Workspace (port 8502), bo ciasteczko sesji obowiązuje na całym serwerze. Każde konto ma własny
+format ustawień (zapisuje się w nim paliwo, koszty itd.), a jego nazwa jest podpisem zmian i dyspozytorem dodawanych
+zleceń. Utrata hasła administratora: `docker compose exec app python scripts/manage_users.py passwd LOGIN`
+(`list`, `add`, `disable`, `enable`, `admin`, `user` - patrz nagłówek skryptu). Istniejące dane osobiste zachowują się,
+jeśli login nowego konta jest taki sam jak dotychczasowe imię (małymi literami), np. imię „Ania” → login `ania`.
 
 ## 3. Dostęp z innych komputerów
 
@@ -95,16 +104,15 @@ i uruchom (`docker compose start`).
 
 ## 8. Co zawiera wersja początkowa i czego jeszcze nie
 
-Jest: wszystkie funkcje aplikacji, wspólna baza dla biura, wspólne hasło, kopie zapasowe, start po restarcie.
+Jest: wszystkie funkcje aplikacji, wspólna baza dla biura, konta użytkowników i wspólne logowanie, kopie zapasowe, start po restarcie.
 
 Nie ma (kolejne kroki, w kolejności ważności):
 1. **Własny serwer tras Valhalla** (instrukcja w sekcji 8). Publiczny serwer (`valhalla1.openstreetmap.de`) ma limit 1500 km na zapytanie
    (aplikacja dzieli trasy na odcinki), jest współdzielony i nie jest przeznaczony do codziennego ruchu kilku osób.
    Własny serwer wymaga zbudowania kafli dla Europy (kilkadziesiąt GB, wiele godzin) - warto go postawić od razu po
    uruchomieniu wersji początkowej.
-2. **Konta użytkowników.** Jest jedno wspólne hasło, więc nie widać, kto co zapisał.
-3. **Połączenie z API Trans.eu** (po otrzymaniu dokumentacji).
-4. **HTTPS.** W sieci biurowej niepotrzebne; przy dostępie z zewnątrz użyj VPN, nie otwartego portu.
+2. **Połączenie z API Trans.eu** (po otrzymaniu dokumentacji).
+3. **HTTPS.** W sieci biurowej niepotrzebne; przy dostępie z zewnątrz użyj VPN, nie otwartego portu.
 
 ## 9. Praca wielu osób naraz
 

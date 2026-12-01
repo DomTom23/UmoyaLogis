@@ -116,7 +116,7 @@ def test_personal_scope_needs_name_and_isolates(client):
     assert c.get(f"/api/vehicles/{vid}/fleet?scope=personal", headers={"X-User": "Ewa"}).json()["routes"] == []
 
 
-def test_map_pool_and_password(client, monkeypatch):
+def test_map_and_pool(client):
     import pandas as pd
     c, store, vid = client
     vid_ = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]["variant_id"]
@@ -129,8 +129,147 @@ def test_map_pool_and_password(client, monkeypatch):
     ver = c.get(f"/api/variants/{vid_}").json()["version"]
     assert c.post(f"/api/variants/{vid_}/orders", json={"version": ver, "order_ids": ["Z9"]}, headers={"X-User": "Ala"}).status_code == 200
     assert [k["order_id"] for k in c.get(f"/api/variants/{vid_}").json()["children"]] == ["T0", "T1", "Z9"]
-    monkeypatch.setenv("APP_PASSWORD", "sekret")
+
+
+# ---------------------------------------------------------------- konta i logowanie
+def test_accounts_setup_login_identity_and_admin(client, monkeypatch):
+    from ltl.accounts import Accounts
+    Accounts.reset_locks()
+    c, store, vid = client
+    assert c.get("/api/session").json()["mode"] == "open"
+    monkeypatch.setenv("APP_PASSWORD", "serwer-1")
+    assert c.get("/api/session").json()["mode"] == "setup"
+    assert c.get("/api/vehicles").status_code == 401 and c.get("/api/vehicles").json()["detail"]["code"] == "setup"
+    bad = c.post("/api/setup", json={"setup_password": "zle", "username": "andrzej", "display_name": "Andrzej Oleksy", "password": "haslo1234"})
+    assert bad.status_code == 400
+    ok = c.post("/api/setup", json={"setup_password": "serwer-1", "username": "andrzej", "display_name": "Andrzej Oleksy", "password": "haslo1234"})
+    assert ok.status_code == 200 and "ltl_session" in c.cookies                      # po założeniu konta od razu zalogowany
+    s = c.get("/api/session").json()
+    assert s["mode"] == "login" and s["user"]["role"] == "admin" and s["user"]["format_name"] == "Andrzej Oleksy"
+    assert "Andrzej Oleksy" in c.get("/api/config").json()["formats"] and c.get("/api/config").json()["format"] == "Andrzej Oleksy"
+    # tożsamość z konta: podpis zmiany i dyspozytor, nagłówek X-User jest ignorowany
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group", headers={"X-User": "Ktos Inny"}).json()["routes"][0]
+    pool = [{"id": "Z1", "client": "N", "start_country": "DE", "start_postal": "20095", "end_country": "FR", "end_postal": "75001",
+             "start_lat": 53.5, "start_lon": 10.0, "end_lat": 48.8, "end_lon": 2.3, "ldm": 3.0, "weight_t": 4.0, "price_eur": 800.0}]
+    import pandas as pd
+    store.save_pool("Andrzej Oleksy", pd.DataFrame(pool))
+    r = c.post(f"/api/variants/{route['variant_id']}/orders", headers={"X-User": "Ktos Inny"},
+               json={"version": route["version"], "order_ids": ["Z1"], "format": "Andrzej Oleksy"})
+    assert r.status_code == 200
+    sheet = c.get(f"/api/variants/{route['variant_id']}").json()
+    assert sheet["updated_by"] == "Andrzej Oleksy" and sheet["children"][-1]["Dyspozytor"] == "Andrzej Oleksy"
+    # administrator zakłada konto użytkownika; zwykły użytkownik nie ma dostępu do kont
+    assert c.post("/api/users", json={"username": "ania", "display_name": "Ania Góral", "password": "haslo5678"}).status_code == 200
+    assert c.post("/api/users", json={"username": "ania", "display_name": "X", "password": "haslo5678"}).status_code == 400   # login zajęty
+    c.post("/api/logout")
     assert c.get("/api/vehicles").status_code == 401
-    assert c.post("/api/login", json={"password": "zle"}).status_code == 401
-    assert c.post("/api/login", json={"password": "sekret"}).status_code == 200
-    assert c.get("/api/vehicles").status_code == 200                              # cookie z logowania
+    assert c.post("/api/login", json={"username": "ania", "password": "zle"}).status_code == 401
+    assert c.post("/api/login", json={"username": "ANIA", "password": "haslo5678"}).status_code == 200      # login bez rozróżniania wielkości liter
+    assert c.get("/api/users").status_code == 403
+    # plan osobisty Ani jest niedostępny dla innych (nawet po numerze trasy)
+    mine = c.post(f"/api/vehicles/{vid}/routes?scope=personal").json()
+    assert c.get(f"/api/vehicles/{vid}/fleet?scope=personal").json()["routes"][0]["route_id"] == mine["route_id"]
+    c.post("/api/logout")
+    c.post("/api/login", json={"username": "andrzej", "password": "haslo1234"})
+    assert c.get(f"/api/vehicles/{vid}/fleet?scope=personal").json()["routes"] == []
+    assert c.delete(f"/api/routes/{mine['route_id']}").status_code == 403
+    assert c.get(f"/api/variants/{mine['variant_id']}").status_code == 403
+    # zmiana hasła wymaga starego; blokada po serii błędnych prób
+    assert c.post("/api/me/password", json={"old_password": "zle", "new_password": "nowehaslo1"}).status_code == 400
+    assert c.post("/api/me/password", json={"old_password": "haslo1234", "new_password": "nowehaslo1"}).status_code == 200
+    Accounts.reset_locks()
+    for _ in range(5):
+        c.post("/api/login", json={"username": "ania", "password": "zle"})
+    locked = c.post("/api/login", json={"username": "ania", "password": "haslo5678"})
+    assert locked.status_code == 401 and "Zbyt wiele" in locked.json()["detail"]["message"]
+    Accounts.reset_locks()
+    # wylogowanie z adresem powrotu: tylko ta sama nazwa hosta
+    r = c.get("/api/logout?next=http://testserver:8501/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "http://testserver:8501/"
+    assert c.get("/api/logout?next=http://evil.example/", follow_redirects=False).headers["location"] == "/"
+
+
+# ---------------------------------------------------------------- kolejność punktów, punkty dodatkowe/pośrednie, dane zleceń
+def test_stops_waypoints_vias_order_data_clear_copy(client):
+    c, store, vid = client
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    var, ver = route["variant_id"], route["version"]
+    st = c.get(f"/api/variants/{var}/stops").json()
+    assert [(s["kind"], s["order_id"]) for s in st["stops"]] == [("L", "T0"), ("U", "T0"), ("L", "T1"), ("U", "T1")]
+    assert st["stops"][0]["place"].startswith("DE 10115") and "Przyjazd" in st["stops"][0]["info"]
+    # zmiana kolejności: T1 przed T0 (załadunek i rozładunek razem)
+    ver = c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [2, 3, 0, 1]}).json()["version"]
+    assert [s["order_id"] for s in c.get(f"/api/variants/{var}/stops").json()["stops"]] == ["T1", "T1", "T0", "T0"]
+    # punkt dodatkowy (geokodowanie z atrapy) na pozycji 1, potem uwaga do niego
+    ver = c.post(f"/api/variants/{var}/waypoints", json={"version": ver, "country": "pl", "postal": "00-001", "city": "Warszawa",
+                                                         "note": "odbiór kluczy", "position": 1}).json()["version"]
+    stops = c.get(f"/api/variants/{var}/stops").json()["stops"]
+    assert [s["kind"] for s in stops] == ["L", "W", "U", "L", "U"] and stops[1]["note"] == "odbiór kluczy"
+    bad = c.post(f"/api/variants/{var}/waypoints", json={"version": ver, "country": "POL", "postal": ""})
+    assert bad.status_code == 400
+    ver = c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [0, 1, 2, 3, 4], "notes": {"1": "nowa uwaga"}}).json()["version"]
+    assert c.get(f"/api/variants/{var}/stops").json()["stops"][1]["note"] == "nowa uwaga"
+    # usunięcie punktu dodatkowego, potem całego zlecenia przez usunięcie jego załadunku
+    ver = c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [0, 2, 3, 4], "remove": [1]}).json()["version"]
+    ver = c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [1, 2], "remove": [0]}).json()["version"]
+    assert [s["order_id"] for s in c.get(f"/api/variants/{var}/stops").json()["stops"]] == ["T0", "T0"]
+    assert c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [9]}).status_code == 400
+    # punkty pośrednie: dodanie, przesunięcie, usunięcie
+    ver = c.post(f"/api/variants/{var}/vias", json={"version": ver, "action": "add_via", "leg": 0, "lat": 51.0, "lon": 8.0}).json()["version"]
+    vias = c.get(f"/api/variants/{var}/map").json()["vias"]
+    assert len(vias) == 1 and vias[0]["leg"] == 0
+    ver = c.post(f"/api/variants/{var}/vias", json={"version": ver, "action": "move_via", "id": vias[0]["id"], "lat": 50.5, "lon": 7.5}).json()["version"]
+    assert c.get(f"/api/variants/{var}/map").json()["vias"][0]["lat"] == 50.5
+    ver = c.post(f"/api/variants/{var}/vias", json={"version": ver, "action": "remove_via", "id": 1}).json()["version"]
+    assert c.get(f"/api/variants/{var}/map").json()["vias"] == []
+    assert c.post(f"/api/variants/{var}/vias", json={"version": ver, "action": "boom"}).status_code == 422
+    # dane zlecenia: poprawa kodu odświeża współrzędne i czyści punkty pośrednie, daty i LDM zapisują się
+    r = c.patch(f"/api/variants/{var}/orders/T0/data", json={"version": ver, "fields": {"end_postal": "75002", "ldm": 7.5, "unload_date": "2026-12-09", "note": "uwaga"}})
+    assert r.status_code == 200
+    kid = c.get(f"/api/variants/{var}").json()["children"][0]
+    assert kid["LDM"] == 7.5 and kid["Koniec/Rozładunek"] == "09.12.2026"
+    ver = r.json()["version"]
+    assert c.patch(f"/api/variants/{var}/orders/NIEMA/data", json={"version": ver, "fields": {"ldm": 1}}).status_code == 400
+    # kopia do pracy osobistej i wyczyszczenie wariantu
+    cp = c.post(f"/api/variants/{var}/copy", json={"to_scope": "personal"}, headers={"X-User": "Ania"})
+    assert cp.status_code == 200
+    mine = c.get(f"/api/vehicles/{vid}/fleet?scope=personal", headers={"X-User": "Ania"}).json()["routes"]
+    assert len(mine) == 1 and len(mine[0]["children"]) == 1
+    assert c.post(f"/api/variants/{var}/copy", json={"to_scope": "personal"}).status_code == 400            # bez imienia
+    ver = c.post(f"/api/variants/{var}/clear", json={"version": ver}).json()["version"]
+    assert c.get(f"/api/variants/{var}").json()["children"] == []
+
+
+# ---------------------------------------------------------------- eksport do Excela i zapisane widoki
+def test_export_xlsx_layout_and_views(client):
+    import io
+    from openpyxl import load_workbook
+    c, store, vid = client
+    r = c.get(f"/api/vehicles/{vid}/export.xlsx?scope=group")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/vnd.openxmlformats")
+    assert "attachment" in r.headers["content-disposition"] and ".xlsx" in r.headers["content-disposition"]
+    wb = load_workbook(io.BytesIO(r.content))
+    assert wb.sheetnames == ["Trasy i zlecenia", "Podsumowanie", "Płatne odcinki"]
+    ws = wb["Trasy i zlecenia"]
+    header = [c_.value for c_ in ws[1]]
+    from ltl.route_sheet import COLUMNS
+    assert header == COLUMNS and len(header) == 27
+    assert ws.cell(row=2, column=1).value.startswith("TR-") and ws.cell(row=3, column=1).value.endswith("-01")
+    assert ws.cell(row=2, column=1).font.bold and not ws.cell(row=3, column=1).font.bold          # wiersz trasy pogrubiony
+    col = {name: i for i, name in enumerate(header, start=1)}
+    assert ws.cell(row=2, column=col["Frachty (€)"]).value == 2500 and ws.cell(row=3, column=col["Frachty (€)"]).value == 1500
+    assert ws.cell(row=3, column=col["Start/Załadunek"]).value.year == 2026                         # daty jako prawdziwe daty Excela
+    assert ws.freeze_panes == "B2" and ws.auto_filter.ref.startswith("A1:")
+    sm = wb["Podsumowanie"]
+    assert sm["B1"].value == "WX 1" and any(str(c_.value).startswith("=SUM") for c_ in sm[sm.max_row])
+    # widoki tabeli: osobno dla każdego użytkownika, jeden domyślny
+    v1 = {"visibility": {"Paliwo (€)": False}, "filters": [{"id": "Skąd", "value": "DE"}], "sorting": [], "pageSize": 50}
+    assert c.put("/api/views/Moj%20widok", json={"data": v1, "is_default": True}, headers={"X-User": "Ania"}).status_code == 200
+    assert c.put("/api/views/Drugi", json={"data": v1}, headers={"X-User": "Ania"}).status_code == 200
+    views = c.get("/api/views", headers={"X-User": "Ania"}).json()
+    assert [(v["name"], v["is_default"]) for v in views] == [("Drugi", False), ("Moj widok", True)] and views[1]["data"] == v1
+    assert c.get("/api/views", headers={"X-User": "Ewa"}).json() == []
+    c.post("/api/views/default", json={"name": "Drugi"}, headers={"X-User": "Ania"})
+    assert [v["name"] for v in c.get("/api/views", headers={"X-User": "Ania"}).json() if v["is_default"]] == ["Drugi"]
+    c.delete("/api/views/Drugi", headers={"X-User": "Ania"})
+    assert [v["name"] for v in c.get("/api/views", headers={"X-User": "Ania"}).json()] == ["Moj widok"]

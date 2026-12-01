@@ -1,8 +1,8 @@
-import type { Config, MapData, PoolOrder, RouteSheet, Scope, Vehicle } from "./types";
+import type { Account, Config, MapData, PoolOrder, RouteSheet, SavedView, Scope, SessionInfo, StopsData, TableView, Vehicle } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, public data: any) {
-    super(data?.message ?? data?.detail ?? `Błąd ${status}`);
+    super(data?.message ?? (typeof data?.detail === "string" ? data.detail : undefined) ?? `Błąd ${status}`);
   }
   get conflict() { return this.status === 409 && (this.data?.code === "conflict" || this.data?.code === "gone"); }
 }
@@ -16,21 +16,54 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
   const data = text ? JSON.parse(text) : {};
-  if (!res.ok) throw new ApiError(res.status, data);
+  if (!res.ok) throw new ApiError(res.status, data?.detail && typeof data.detail === "object" ? data.detail : data);
   return data as T;
 }
 const q = (o: Record<string, string | undefined>) =>
   "?" + Object.entries(o).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => `${k}=${encodeURIComponent(v!)}`).join("&");
 
 export const api = {
-  session: () => req<{ password_required: boolean; authenticated: boolean }>("GET", "/api/session"),
-  login: (password: string) => req<{ ok: boolean }>("POST", "/api/login", { password }),
+  session: () => req<SessionInfo>("GET", "/api/session"),
+  login: (username: string, password: string) => req<{ ok: boolean; user: Account }>("POST", "/api/login", { username, password }),
+  setup: (b: { setup_password: string; username: string; display_name: string; password: string }) =>
+    req<{ ok: boolean }>("POST", "/api/setup", b),
+  logout: () => req("POST", "/api/logout"),
+  changePassword: (old_password: string, new_password: string) => req("POST", "/api/me/password", { old_password, new_password }),
+  users: () => req<Account[]>("GET", "/api/users"),
+  createUser: (b: { username: string; display_name: string; password: string; role: string; format_name?: string }) =>
+    req<Account>("POST", "/api/users", b),
+  patchUser: (id: number, b: Record<string, unknown>) => req<Account>("PATCH", `/api/users/${id}`, b),
   config: (fmt?: string) => req<Config>("GET", "/api/config" + q({ fmt })),
   vehicles: (scope: Scope) => req<Vehicle[]>("GET", "/api/vehicles" + q({ scope })),
   fleet: (vid: number, scope: Scope, fmt: string, selected: string) =>
     req<{ routes: RouteSheet[] }>("GET", `/api/vehicles/${vid}/fleet` + q({ scope, fmt, selected })),
   variant: (id: number, fmt: string) => req<RouteSheet>("GET", `/api/variants/${id}` + q({ fmt })),
   map: (id: number, fmt: string) => req<MapData>("GET", `/api/variants/${id}/map` + q({ fmt })),
+  stops: (id: number, fmt: string) => req<StopsData>("GET", `/api/variants/${id}/stops` + q({ fmt })),
+  setStops: (id: number, version: number, order: number[], remove: number[], notes: Record<string, string>, scope: Scope) =>
+    req<{ version: number }>("PUT", `/api/variants/${id}/stops` + q({ scope }), { version, order, remove, notes }),
+  addWaypoint: (id: number, version: number, w: { country: string; postal: string; city: string; note: string; position: number | null },
+                fmt: string, scope: Scope) =>
+    req<{ version: number }>("POST", `/api/variants/${id}/waypoints` + q({ scope }), { version, ...w, format: fmt }),
+  via: (id: number, version: number, ev: { action: string; leg?: number; id?: number; lat?: number; lon?: number }, fmt: string, scope: Scope) =>
+    req<{ version: number }>("POST", `/api/variants/${id}/vias` + q({ scope }), { version, ...ev, format: fmt }),
+  orderData: (id: number, orderId: string, version: number, fields: Record<string, unknown>, fmt: string, scope: Scope) =>
+    req<{ version: number }>("PATCH", `/api/variants/${id}/orders/${encodeURIComponent(orderId)}/data` + q({ scope }), { version, fields, format: fmt }),
+  clearVariant: (id: number, version: number, scope: Scope) =>
+    req<{ version: number }>("POST", `/api/variants/${id}/clear` + q({ scope }), { version }),
+  copyVariant: (id: number, toScope: Scope, scope: Scope) =>
+    req<{ route_id: number; variant_id: number }>("POST", `/api/variants/${id}/copy` + q({ scope }), { to_scope: toScope }),
+  views: () => req<SavedView[]>("GET", "/api/views"),
+  saveView: (name: string, data: TableView, isDefault: boolean) => req<{ name: string }>("PUT", `/api/views/${encodeURIComponent(name)}`, { data, is_default: isDefault }),
+  defaultView: (name: string | null) => req("POST", "/api/views/default", { name }),
+  deleteView: (name: string) => req("DELETE", `/api/views/${encodeURIComponent(name)}`),
+  /** Pobiera Excel z trasami auta (z nagłówkiem tożsamości jak pozostałe zapytania) i zwraca plik do zapisania. */
+  exportFleet: async (vid: number, scope: Scope, fmt: string, selected: string): Promise<Blob> => {
+    const headers: Record<string, string> = user ? { "X-User": encodeURIComponent(user) } : {};
+    const res = await fetch(`/api/vehicles/${vid}/export.xlsx` + q({ scope, fmt, selected }), { headers });
+    if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => ({})));
+    return res.blob();
+  },
   pool: (fmt: string) => req<{ format: string; saved_at: string; orders: PoolOrder[] }>("GET", "/api/pool" + q({ fmt })),
   createRoute: (vid: number, scope: Scope) =>
     req<{ route_id: number; variant_id: number }>("POST", `/api/vehicles/${vid}/routes` + q({ scope })),

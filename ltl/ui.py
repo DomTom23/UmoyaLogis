@@ -135,6 +135,32 @@ def workspace_url() -> str:
     return f"http://{name}:8502"
 
 
+def current_app_url() -> str:
+    """Adres tej aplikacji w przeglądarce (do powrotu po zalogowaniu w Workspace)."""
+    try:
+        host = str(st.context.headers.get("Host", "")) or "localhost:8501"
+        proto = str(st.context.headers.get("X-Forwarded-Proto", "")) or "http"
+    except Exception:
+        host, proto = "localhost:8501", "http"
+    return f"{proto}://{host}/"
+
+
+def account_bar(workspace_link: tuple[str, str] | None = None) -> None:
+    """Jeden rząd nad stroną: nazwa zalogowanego konta, wylogowanie (obsługuje API na porcie Workspace) i opcjonalny link
+    ``(etykieta, adres)`` do nowego Workspace."""
+    from urllib.parse import quote
+    acct = st.session_state.get("account")
+    if not acct and not workspace_link:
+        return
+    c1, c2, c3 = st.columns([5, 1.3, 2.2])
+    if acct:
+        c1.caption(f"👤 Zalogowano: **{acct['display_name']}** ({acct['username']}) · format ustawień: {acct['format_name']}")
+        c2.link_button("Wyloguj", f"{workspace_url()}/api/logout?next={quote(current_app_url(), safe='')}", width="stretch")
+    if workspace_link:
+        c3.link_button(workspace_link[0], workspace_link[1], width="stretch",
+                       help="Nowy Workspace: lista tras z tabelą kosztów i marży (osobna aplikacja na porcie 8502 tego serwera).")
+
+
 def go_to(stage_index: int) -> None:
     """Callback przycisków „Dalej”: przełącza zakładkę (musi być ustawione przed utworzeniem zakładek, więc działa jako callback)."""
     st.session_state[STAGE_KEY] = STAGES[stage_index]

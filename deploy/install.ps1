@@ -60,7 +60,7 @@ if (-not (Test-Path ".env")) {
     $chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789".ToCharArray()
     $secret = -join (1..12 | ForEach-Object { $chars | Get-Random })
     (Get-Content ".env") -replace "^APP_PASSWORD=.*", "APP_PASSWORD=$secret" -replace "^APP_PORT=.*", "APP_PORT=$Port" -replace "^WORKSPACE_PORT=.*", "WORKSPACE_PORT=$WorkspacePort" | Set-Content ".env" -Encoding ASCII
-    Write-Host "Utworzono .env. WSPOLNE HASLO DO APLIKACJI: $secret  (zapisz je; zmienisz je w pliku .env)" -ForegroundColor Yellow
+    Write-Host "Utworzono .env. HASLO SERWERA: $secret  (potrzebne raz: do zalozenia pierwszego konta administratora w aplikacji; zapisz je)" -ForegroundColor Yellow
 } else {
     Write-Host ".env juz istnieje - zostaje bez zmian."
 }

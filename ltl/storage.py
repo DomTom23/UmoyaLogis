@@ -145,6 +145,31 @@ class Store:
                     updated_by TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    display_name TEXT NOT NULL,
+                    format_name TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+                    pw_hash TEXT NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    last_login TEXT
+                );
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS table_views (
+                    owner TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    data TEXT NOT NULL,
+                    is_default INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (owner, name)
+                );
                 CREATE TABLE IF NOT EXISTS pool_orders (
                     owner TEXT PRIMARY KEY,
                     saved_at TEXT NOT NULL,
@@ -703,3 +728,39 @@ class Store:
             return json.loads(row[0]), row[1]
         except ValueError:
             return [], row[1]
+
+    # ------------------------------------------------------------ zapisane widoki tabeli (kolumny, filtry, sortowanie) użytkownika
+    def list_views(self, owner: str) -> list[dict]:
+        with self._conn() as c:
+            rows = c.execute("SELECT name, data, is_default FROM table_views WHERE owner=? ORDER BY name COLLATE NOCASE", (owner,)).fetchall()
+        out = []
+        for name, data, dflt in rows:
+            try:
+                out.append({"name": name, "data": json.loads(data), "is_default": bool(dflt)})
+            except ValueError:
+                continue
+        return out
+
+    def save_view(self, owner: str, name: str, data: dict, is_default: bool = False) -> str:
+        name = clean_name(name).strip()
+        now = datetime.now().isoformat(timespec="seconds")
+        with self._conn() as c:
+            if is_default:
+                c.execute("UPDATE table_views SET is_default=0 WHERE owner=?", (owner,))
+            old = c.execute("SELECT is_default FROM table_views WHERE owner=? AND name=?", (owner, name)).fetchone()
+            keep = bool(old[0]) if old else False
+            c.execute("INSERT INTO table_views (owner, name, data, is_default, updated_at) VALUES (?,?,?,?,?) "
+                      "ON CONFLICT(owner, name) DO UPDATE SET data=excluded.data, is_default=excluded.is_default, updated_at=excluded.updated_at",
+                      (owner, name, json.dumps(data, ensure_ascii=False), 1 if (is_default or keep) else 0, now))
+        return name
+
+    def set_default_view(self, owner: str, name: str | None) -> None:
+        """Widok domyślny (stosowany po wejściu na stronę); ``None`` = brak domyślnego."""
+        with self._conn() as c:
+            c.execute("UPDATE table_views SET is_default=0 WHERE owner=?", (owner,))
+            if name:
+                c.execute("UPDATE table_views SET is_default=1 WHERE owner=? AND name=?", (owner, name))
+
+    def delete_view(self, owner: str, name: str) -> None:
+        with self._conn() as c:
+            c.execute("DELETE FROM table_views WHERE owner=? AND name=?", (owner, name))
