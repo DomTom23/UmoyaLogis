@@ -16,7 +16,7 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   `APP_PASSWORD` (opcjonalne wspólne hasło), `ORS_API_KEY`.
 - Test w przeglądarce: Playwright z Chromium; do trasowania bez serwera użyj atrapy `tests/fake_valhalla.py`.
 
-## Workspace w React (w budowie - zastępuje Workspace ze Streamlita)
+## Workspace w React (jedyny Workspace - starego panelu w Streamlicie już nie ma)
 - `api/app.py` - FastAPI (port 8502), używa `ltl/ws_service.py` (usługa bez frameworka) i `ltl/ws_eval.py` (wyliczenia wspólne
   ze Streamlitem). Tożsamość: nagłówek `X-User` (kodowany), zakres `scope=group|personal`; wersjonowanie: `version` w body, błąd 409.
 - `web/` - React + TypeScript (Vite), tabela `@tanstack/react-table` (drzewo trasa → zlecenia, filtry pod nagłówkami, edycja
@@ -41,13 +41,13 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   (`/vias`: add_via/move_via/remove_via/reset), dane zlecenia (`PATCH /orders/{id}/data`), kopiowanie (`/copy`), czyszczenie (`/clear`).
 
 ## Struktura
-- `app.py` - tylko router: `st.navigation` z dwiema stronami, hasło, CSS. Nie dodawaj tu logiki.
+- `app.py` - tylko router: logowanie kontami (`ltl.accounts`), CSS i jedna strona (`st.navigation` z ukrytym menu). Nie dodawaj tu logiki.
 - `calculator.py` - strona **Kalkulator** (wyszukiwanie doładunków, etapy 1-5 w zakładkach).
-- `workspace_page.py` - strona **Workspace** (auta → trasy → warianty); osobna od obliczeń Kalkulatora.
+- Workspace to osobna aplikacja: `api/app.py` + `web/` (patrz wyżej). Streamlit zostaje tylko z Kalkulatorem i linkami do niej.
 - `ltl/` - cała logika bez zależności od interfejsu (to ma tak zostać): `optimizer`, `duplicates`, `pipeline`, `routing`,
   `route_edit`, `costs`, `schedule`, `geo`, `ingest`/`parsers`, `storage` (SQLite), `workspace` (model planu),
-  `route_sheet` (tabela w układzie arkusza), `runtime` (koszty z formatu ustawień), `keepstate`, `resources`.
-- `ltl/workspace_ui.py`, `ltl/ui.py` - warstwa Streamlit. `ltl/map_component/` - komponent mapy Leaflet.
+  `route_sheet` (tabela w układzie arkusza), `runtime` (koszty z formatu ustawień), `export`, `accounts`, `resources`.
+- `ltl/ui.py`, `ltl/send_ui.py` (wysyłanie wariantu do Workspace) - warstwa Streamlit. `ltl/map_component/` - komponent mapy Leaflet.
 - Dane: SQLite (`vehicles`, `routes`, `variants`, `settings_formats`, historia ofert…). Plany zapisuje się z kontrolą
   wersji (`save_variant(..., expected_version)`, `PlanConflict`) - nie obchodź jej.
 
@@ -61,11 +61,11 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   Nowe funkcje na osobnych gałęziach; do `serwer4` merge dopiero na wyraźne polecenie użytkownika. Bez PR, jeśli nie poproszono.
 
 ## Pułapki Streamlita (naprawdę nam się zdarzyły)
-- Streamlit usuwa stan kontrolek, których bieżąca strona nie rysuje (przed startem skryptu). Dlatego strony wołają
-  `ltl.keepstate.remember(...)` na końcu przebiegu (i przed `st.stop()`), a router `restore_inputs`.
+- Jeśli kiedyś wrócą strony wielostronicowe: Streamlit usuwa stan kontrolek, których bieżąca strona nie rysuje (przed startem skryptu),
+  więc wartości trzeba zapamiętywać w zwykłym kluczu sesji (kiedyś robił to moduł `keepstate`, usunięty razem ze starym Workspace).
 - Po `st.stop()` nie wolno dotykać `st.session_state` (rzuca ponownie `StopException`).
 - Pól w `st.form` nie ma w stanie sesji do czasu wysłania formularza. Przycisków i `data_editor` nie można ustawiać przez
-  `session_state` (stąd lista kluczy z AST w `keepstate`).
+  `session_state`.
 - W callbacku (`on_click`) nie czytaj stanu `st.radio` z formatowaniem (bywa tekstem etykiety) - przekaż wartość przez `args`.
 - Kontrolki z kluczem nie dostają `value=` razem z ustawieniem w `session_state` (ostrzeżenie Streamlita).
 - Klucze edytorów tabel zawierają licznik (`nonce`), żeby po zapisie pokazały świeże dane; klucze formularzy są stałe.

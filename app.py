@@ -1,8 +1,7 @@
 """Symulator Tras LTL - aplikacja Streamlit.  Uruchomienie: streamlit run app.py
 
-Dwie osobne strony (karty): „Kalkulator” (calculator.py - wyszukiwanie doładunków) i „Workspace” (workspace_page.py -
-auta, trasy, warianty). Każda ma własny adres (/kalkulator, /workspace), więc Workspace można otworzyć w osobnej karcie
-przeglądarki; strona Workspace nie uruchamia obliczeń Kalkulatora."""
+To jest Kalkulator (calculator.py - wyszukiwanie doładunków). Workspace (auta, trasy, warianty) to osobna aplikacja
+w React z API (api/app.py, katalog web/), uruchamiana na porcie 8502; logowanie kontami jest wspólne."""
 from __future__ import annotations
 
 from urllib.parse import quote
@@ -11,7 +10,6 @@ import streamlit as st
 
 from ltl import resources
 from ltl.accounts import COOKIE, Accounts
-from ltl.keepstate import restore_inputs
 from ltl.ui import current_app_url, inject_css, workspace_url
 
 st.set_page_config(page_title="Symulator Tras LTL", page_icon="🚛", layout="wide")
@@ -33,13 +31,6 @@ if _mode == "setup" or (_mode == "login" and _user is None):
     st.stop()
 st.session_state["account"] = _user          # None w trybie otwartym (brak kont i APP_PASSWORD)
 
-page = st.navigation([
-    st.Page("calculator.py", title="Kalkulator", icon="🧮", url_path="kalkulator", default=True),
-    st.Page("workspace_page.py", title="Workspace", icon="🧰", url_path="workspace"),
-], position="top")
-
-# Streamlit usuwa stan kontrolek, których aktualna strona nie rysuje (jeszcze przed uruchomieniem skryptu) - bez tego dane
-# wpisane w Kalkulatorze (oferty, filtry, wybrany format ustawień) znikałyby po wejściu do Workspace i powrocie.
-# Każda strona zapamiętuje swoje kontrolki na końcu przebiegu (ltl.keepstate.remember), tu je przywracamy przy wejściu.
-restore_inputs(st.session_state, page.title)
+# jedna strona (Kalkulator); Workspace to osobna aplikacja (React, port 8502), do której prowadzi link w nagłówku
+page = st.navigation([st.Page("calculator.py", title="Kalkulator", icon="🧮", url_path="kalkulator", default=True)], position="hidden")
 page.run()

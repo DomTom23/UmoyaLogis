@@ -1236,28 +1236,8 @@ def test_store_vehicles_and_plans_with_conflicts(tmp_path):
     assert s.get_plan("group", "", v) is None
 
 
-def test_save_vehicles_editor_diff(tmp_path):
-    from ltl.storage import Store
-    from ltl.workspace_ui import VEHICLE_COLUMNS, save_vehicles
-    s = Store(tmp_path / "v.db")
-    a = s.save_vehicle(name="A1", start_country="PL", start_postal="62-800")
-    b = s.save_vehicle(name="B2")
-    before = s.vehicles()
-    shown = before.drop(columns=["active", "id"]).reset_index(drop=True).rename(columns=VEHICLE_COLUMNS)
-    edited = shown.copy()
-    edited.loc[0, VEHICLE_COLUMNS["note"]] = "zmieniony"
-    edited = edited.drop(index=1)                                           # B2 usunięty = wycofany
-    edited.loc[2] = ["C3", "", "firanka", 13.6, 24.0, "DE", "10115", "Berlin"]   # nowy wiersz
-    edited.loc[3] = ["A1", "", "", 13.6, 24.0, "", "", ""]                  # duplikat nazwy
-    msgs = save_vehicles(s, before, edited)
-    assert any("już istnieje" in m for _, m in msgs) and any("nowe 1, zaktualizowane 1, wycofane 1" in m for _, m in msgs)
-    names = list(s.vehicles()["name"])
-    assert names == ["A1", "C3"] and s.vehicles().iloc[0]["note"] == "zmieniony"
-
-
-def test_workspace_stop_edits_and_editor_roundtrip():
+def test_workspace_stop_edits_and_orders_update():
     from ltl import workspace as ws
-    from ltl.workspace_ui import _orders_editor_frame, _rows_from_editor
     p = ws.new_plan()
     ws.add_orders(p, [_wo("A"), _wo("B"), _wo("C")])
     ws.add_waypoint(p, "de", "10115", "Berlin", 52.5, 13.4, "x")
@@ -1267,14 +1247,11 @@ def test_workspace_stop_edits_and_editor_roundtrip():
     dropped = ws.apply_stop_edits(p, nums, dels, [None] * 7)
     assert dropped == {"B"} and ws.order_ids(p) == ["A", "C"]
     assert [(s["kind"], s["order_id"]) for s in p["stops"]] == [("L", "C"), ("U", "C"), ("L", "A"), ("U", "A")]
-    # tabela zleceń: edycja wartości, nowy wiersz bez numeru, usunięty wiersz
-    df = _orders_editor_frame(p)
-    assert list(df["Nr"]) == ["A", "C"]
-    df.loc[0, "Cena (EUR)"] = 999.0
-    df.loc[2] = [None, "Nowy", "PL", "00-001", "Warszawa", None, "DE", "10115", "Berlin", None, 3.0, 4.0, 700.0, ""]
-    df = df.drop(index=1)                                                        # zlecenie C usunięte
-    rows = _rows_from_editor(p, df)
-    res = ws.update_orders(p, rows, geocode=lambda c, pc: (50.0, 10.0))
+    # aktualizacja zleceń (jak z edycji w interfejsie): zmiana ceny, nowe zlecenie bez numeru, usunięte zlecenie C
+    a_row = dict(p["orders"][0], price_eur=999.0)
+    new_row = dict(_wo("M1"), client="Nowy", start_country="PL", start_postal="00-001", start_lat=None, start_lon=None,
+                   end_country="DE", end_postal="10115", end_lat=None, end_lon=None, ldm=3.0, weight_t=4.0, price_eur=700.0)
+    res = ws.update_orders(p, [a_row, new_row], geocode=lambda c, pc: (50.0, 10.0))
     assert res["added"] == ["M1"] and res["removed"] == ["C"] and ws.order_ids(p) == ["A", "M1"]
     assert p["orders"][0]["price_eur"] == 999.0 and p["orders"][0]["start_lat"] == 52.0     # istniejące współrzędne zachowane
     assert p["orders"][1]["start_lat"] == 50.0 and p["orders"][1]["client"] == "Nowy"
@@ -1777,16 +1754,14 @@ def test_extra_pay_counts_only_for_cancelled_orders():
     assert v.revenue == 1300                                                       # wariant (koszty, zysk) liczy ten sam przychód
 
 
-# ---------------------------------------------------------------- strony aplikacji: Kalkulator i Workspace
-def test_app_pages_calculator_and_workspace_are_separate(tmp_path, monkeypatch):
+# ---------------------------------------------------------------- Kalkulator (jedyna strona Streamlita)
+def test_calculator_page_loads_and_saves_pool_for_workspace(tmp_path, monkeypatch):
     from pathlib import Path
     from streamlit.testing.v1 import AppTest
     from ltl.storage import Store
     monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
     monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
-    Store().save_vehicle(name="T1", start_country="PL", start_postal="62-800", start_city="Kalisz")
-    app = str(Path(__file__).resolve().parent.parent / "app.py")
-    at = AppTest.from_file(app, default_timeout=180)
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
     at.run()
     assert not at.exception
     assert [t.label for t in at.tabs] == ["📥 1 · Dane", "📝 2 · Zlecenia", "🏁 3 · Start i punkty", "🏆 4 · Warianty", "🗺️ 5 · Trasa"]
@@ -1796,35 +1771,6 @@ def test_app_pages_calculator_and_workspace_are_separate(tmp_path, monkeypatch):
     next(b for b in at.button if "Szukaj" in (b.label or "")).click()
     at.run()
     assert not at.exception, [e.value for e in at.exception]
-    assert "ws_pool" in at.session_state                                   # zlecenia z wyszukiwania dla Workspace
-    at.number_input(key="s_fuel").set_value(1.9)
-    at.run()
-    at.switch_page("workspace_page.py").run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert [t.label for t in at.tabs] == ["🧰 Trasy i warianty", "🚛 Pojazdy"]
-    assert any("paliwo 1.9 EUR/l" in e.label for e in at.expander)        # koszty z formatu zapisanego w Kalkulatorze
-    assert not any("Szukaj doładunków" in (b.label or "") for b in at.button)   # brak elementów Kalkulatora
-
-
-def test_calculator_inputs_survive_visit_to_workspace(tmp_path, monkeypatch):
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
-    from ltl.storage import Store
-    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
-    Store().save_vehicle(name="T1")
-    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
-    at.run()
-    at.text_area(key="raw_text").set_value("MOJ TEKST OFERT")      # pole jest w formularzu: wartość trafia po „Szukaj”
-    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
-    at.run()
-    at.number_input(key="s_cons").set_value(31.0)
-    at.run()
-    assert at.text_area(key="raw_text").value == "MOJ TEKST OFERT"
-    at.switch_page("workspace_page.py").run()
-    assert not at.exception, [e.value for e in at.exception]
-    at.switch_page("calculator.py").run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert at.text_area(key="raw_text").value == "MOJ TEKST OFERT"        # wpisane oferty nie znikają
-    assert at.number_input(key="s_cons").value == 31.0
-    assert not [w for w in at.warning if "default value" in w.value]
+    pool, _ = Store().get_pool("Domyślny")                                   # zlecenia z wyszukiwania dla Workspace (React) w bazie
+    assert len(pool) >= 2 and {"id", "start_postal", "price_eur"} <= set(pool[0])
+    assert not any("Workspace" == t.label for t in at.tabs)                  # Workspace nie jest już częścią Streamlita

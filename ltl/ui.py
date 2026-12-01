@@ -158,7 +158,7 @@ def account_bar(workspace_link: tuple[str, str] | None = None) -> None:
         c2.link_button("Wyloguj", f"{workspace_url()}/api/logout?next={quote(current_app_url(), safe='')}", width="stretch")
     if workspace_link:
         c3.link_button(workspace_link[0], workspace_link[1], width="stretch",
-                       help="Nowy Workspace: lista tras z tabelą kosztów i marży (osobna aplikacja na porcie 8502 tego serwera).")
+                       help="Workspace: lista tras z tabelą kosztów i marży (osobna aplikacja na porcie 8502 tego serwera).")
 
 
 def go_to(stage_index: int) -> None:
