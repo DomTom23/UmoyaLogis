@@ -16,7 +16,7 @@ def test_calculator_pool_react_streamlit_workspace_and_back_buttons(make_stack, 
     st.wait_for_selector("text=Sprawdź zlecenia", timeout=120000)
     pool = poll(lambda: s.api("/api/pool")["orders"], timeout=120)
     assert pool and len(pool) >= 2                                         # pula z wyszukiwania zapisana w bazie
-    assert st.get_by_role("link", name="Otwórz Workspace (React)").get_attribute("href") == s.api_url
+    assert st.get_by_role("link", name="Otwórz Workspace").get_attribute("href") == s.api_url
     rx = ctx.new_page()
     rx.add_init_script("localStorage.setItem('ltl_vehicle','2')")           # WX 222 - bez tras
     rx.goto(s.api_url + "/")
