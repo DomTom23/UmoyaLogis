@@ -206,6 +206,11 @@ async def _conflict(_: Request, e: PlanConflict):
         "current": {"version": cur.get("version"), "updated_by": cur.get("updated_by"), "updated_at": cur.get("updated_at")} if cur else None}))
 
 
+@app.exception_handler(ValueError)
+async def _value_error(_: Request, e: ValueError):
+    return JSONResponse(status_code=400, content={"code": "invalid", "message": str(e)})
+
+
 @app.exception_handler(NameExists)
 async def _name_exists(_: Request, e: NameExists):
     return JSONResponse(status_code=409, content={"code": "name_exists", "message": str(e)})
@@ -460,6 +465,107 @@ class SettingsBody(BaseModel):
 def variant_settings(variant_id: int, b: SettingsBody, request: Request, scope: Scope = Depends()):
     _guard_variant(variant_id, request)
     return {"version": service().set_settings(variant_id, b.version, b.label, b.note, b.start_at, scope.user or "—")}
+
+
+# ------------------------------------------------------------------ kolejność punktów, punkty dodatkowe i pośrednie, dane zleceń
+@app.get("/api/variants/{variant_id}/stops", dependencies=[Depends(auth)])
+def variant_stops(variant_id: int, request: Request, fmt: str | None = None):
+    svc = service()
+    vrow, _route, _routes, vehicle = _context(variant_id, request)
+    return svc.stops_data(svc.ctx(fmt), vehicle, vrow)
+
+
+class StopsBody(BaseModel):
+    version: int
+    order: list[int]
+    remove: list[int] = []
+    notes: dict[str, str] = {}
+
+
+@app.put("/api/variants/{variant_id}/stops", dependencies=[Depends(auth)])
+def set_stops(variant_id: int, b: StopsBody, request: Request, scope: Scope = Depends()):
+    _guard_variant(variant_id, request)
+    return {"version": service().apply_stops(variant_id, b.version, b.order, b.remove, b.notes, scope.user or "—")}
+
+
+class WaypointBody(BaseModel):
+    version: int
+    country: str
+    postal: str
+    city: str = ""
+    note: str = ""
+    position: int | None = None
+    format: str | None = None
+
+
+@app.post("/api/variants/{variant_id}/waypoints", dependencies=[Depends(auth)])
+def add_waypoint(variant_id: int, b: WaypointBody, request: Request, scope: Scope = Depends()):
+    _guard_variant(variant_id, request)
+    svc = service()
+    return {"version": svc.add_waypoint(svc.ctx(b.format), variant_id, b.version, b.country, b.postal, b.city, b.note, b.position,
+                                        scope.user or "—")}
+
+
+class ViaBody(BaseModel):
+    version: int
+    action: str
+    leg: int | None = None
+    id: int | None = None
+    lat: float | None = None
+    lon: float | None = None
+    format: str | None = None
+
+
+@app.post("/api/variants/{variant_id}/vias", dependencies=[Depends(auth)])
+def edit_vias(variant_id: int, b: ViaBody, request: Request, scope: Scope = Depends()):
+    """Punkty pośrednie (przeciąganie trasy na mapie): action = add_via | move_via | remove_via | reset."""
+    if b.action not in ("add_via", "move_via", "remove_via", "reset"):
+        raise HTTPException(422, "action: add_via, move_via, remove_via albo reset")
+    svc = service()
+    vrow, _route, _routes, vehicle = _context(variant_id, request)
+    event = {k: v for k, v in b.model_dump().items() if k not in ("version", "format") and v is not None}
+    return {"version": svc.edit_vias(svc.ctx(b.format), vehicle, variant_id, b.version, event, scope.user or "—")}
+
+
+class OrderData(BaseModel):
+    version: int
+    fields: dict
+    format: str | None = None
+
+
+@app.patch("/api/variants/{variant_id}/orders/{order_id}/data", dependencies=[Depends(auth)])
+def edit_order_data(variant_id: int, order_id: str, b: OrderData, request: Request, scope: Scope = Depends()):
+    """Poprawa danych zlecenia: kody pocztowe, daty, LDM, waga, cena, zleceniodawca, uwaga."""
+    _guard_variant(variant_id, request)
+    svc = service()
+    return svc.update_order_data(svc.ctx(b.format), variant_id, b.version, order_id, b.fields, scope.user or "—")
+
+
+class VersionBody(BaseModel):
+    version: int
+
+
+@app.post("/api/variants/{variant_id}/clear", dependencies=[Depends(auth)])
+def clear_variant(variant_id: int, b: VersionBody, request: Request, scope: Scope = Depends()):
+    _guard_variant(variant_id, request)
+    return {"version": service().clear_variant(variant_id, b.version, scope.user or "—")}
+
+
+class CopyBody(BaseModel):
+    to_scope: str
+
+
+@app.post("/api/variants/{variant_id}/copy", dependencies=[Depends(auth)])
+def copy_variant(variant_id: int, b: CopyBody, request: Request, scope: Scope = Depends()):
+    """Kopiuje wariant jako nową trasę tego samego auta w drugim trybie pracy (grupowy <-> osobisty)."""
+    if b.to_scope not in ("group", "personal"):
+        raise HTTPException(422, "to_scope: group albo personal")
+    _guard_variant(variant_id, request)
+    vrow, route, _routes, vehicle = _context(variant_id, request)
+    if b.to_scope == "personal" and not scope.key:
+        raise HTTPException(400, "Kopiowanie do pracy osobistej wymaga imienia")
+    rid, var = service().copy_variant(variant_id, vehicle["id"], b.to_scope, scope.key if b.to_scope == "personal" else "", scope.user or "—")
+    return {"route_id": rid, "variant_id": var}
 
 
 # ------------------------------------------------------------------ pula zleceń z Kalkulatora (dodawanie do tras)

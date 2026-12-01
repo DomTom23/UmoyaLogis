@@ -187,3 +187,54 @@ def test_accounts_setup_login_identity_and_admin(client, monkeypatch):
     r = c.get("/api/logout?next=http://testserver:8501/", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "http://testserver:8501/"
     assert c.get("/api/logout?next=http://evil.example/", follow_redirects=False).headers["location"] == "/"
+
+
+# ---------------------------------------------------------------- kolejność punktów, punkty dodatkowe/pośrednie, dane zleceń
+def test_stops_waypoints_vias_order_data_clear_copy(client):
+    c, store, vid = client
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    var, ver = route["variant_id"], route["version"]
+    st = c.get(f"/api/variants/{var}/stops").json()
+    assert [(s["kind"], s["order_id"]) for s in st["stops"]] == [("L", "T0"), ("U", "T0"), ("L", "T1"), ("U", "T1")]
+    assert st["stops"][0]["place"].startswith("DE 10115") and "Przyjazd" in st["stops"][0]["info"]
+    # zmiana kolejności: T1 przed T0 (załadunek i rozładunek razem)
+    ver = c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [2, 3, 0, 1]}).json()["version"]
+    assert [s["order_id"] for s in c.get(f"/api/variants/{var}/stops").json()["stops"]] == ["T1", "T1", "T0", "T0"]
+    # punkt dodatkowy (geokodowanie z atrapy) na pozycji 1, potem uwaga do niego
+    ver = c.post(f"/api/variants/{var}/waypoints", json={"version": ver, "country": "pl", "postal": "00-001", "city": "Warszawa",
+                                                         "note": "odbiór kluczy", "position": 1}).json()["version"]
+    stops = c.get(f"/api/variants/{var}/stops").json()["stops"]
+    assert [s["kind"] for s in stops] == ["L", "W", "U", "L", "U"] and stops[1]["note"] == "odbiór kluczy"
+    bad = c.post(f"/api/variants/{var}/waypoints", json={"version": ver, "country": "POL", "postal": ""})
+    assert bad.status_code == 400
+    ver = c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [0, 1, 2, 3, 4], "notes": {"1": "nowa uwaga"}}).json()["version"]
+    assert c.get(f"/api/variants/{var}/stops").json()["stops"][1]["note"] == "nowa uwaga"
+    # usunięcie punktu dodatkowego, potem całego zlecenia przez usunięcie jego załadunku
+    ver = c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [0, 2, 3, 4], "remove": [1]}).json()["version"]
+    ver = c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [1, 2], "remove": [0]}).json()["version"]
+    assert [s["order_id"] for s in c.get(f"/api/variants/{var}/stops").json()["stops"]] == ["T0", "T0"]
+    assert c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [9]}).status_code == 400
+    # punkty pośrednie: dodanie, przesunięcie, usunięcie
+    ver = c.post(f"/api/variants/{var}/vias", json={"version": ver, "action": "add_via", "leg": 0, "lat": 51.0, "lon": 8.0}).json()["version"]
+    vias = c.get(f"/api/variants/{var}/map").json()["vias"]
+    assert len(vias) == 1 and vias[0]["leg"] == 0
+    ver = c.post(f"/api/variants/{var}/vias", json={"version": ver, "action": "move_via", "id": vias[0]["id"], "lat": 50.5, "lon": 7.5}).json()["version"]
+    assert c.get(f"/api/variants/{var}/map").json()["vias"][0]["lat"] == 50.5
+    ver = c.post(f"/api/variants/{var}/vias", json={"version": ver, "action": "remove_via", "id": 1}).json()["version"]
+    assert c.get(f"/api/variants/{var}/map").json()["vias"] == []
+    assert c.post(f"/api/variants/{var}/vias", json={"version": ver, "action": "boom"}).status_code == 422
+    # dane zlecenia: poprawa kodu odświeża współrzędne i czyści punkty pośrednie, daty i LDM zapisują się
+    r = c.patch(f"/api/variants/{var}/orders/T0/data", json={"version": ver, "fields": {"end_postal": "75002", "ldm": 7.5, "unload_date": "2026-12-09", "note": "uwaga"}})
+    assert r.status_code == 200
+    kid = c.get(f"/api/variants/{var}").json()["children"][0]
+    assert kid["LDM"] == 7.5 and kid["Koniec/Rozładunek"] == "09.12.2026"
+    ver = r.json()["version"]
+    assert c.patch(f"/api/variants/{var}/orders/NIEMA/data", json={"version": ver, "fields": {"ldm": 1}}).status_code == 400
+    # kopia do pracy osobistej i wyczyszczenie wariantu
+    cp = c.post(f"/api/variants/{var}/copy", json={"to_scope": "personal"}, headers={"X-User": "Ania"})
+    assert cp.status_code == 200
+    mine = c.get(f"/api/vehicles/{vid}/fleet?scope=personal", headers={"X-User": "Ania"}).json()["routes"]
+    assert len(mine) == 1 and len(mine[0]["children"]) == 1
+    assert c.post(f"/api/variants/{var}/copy", json={"to_scope": "personal"}).status_code == 400            # bez imienia
+    ver = c.post(f"/api/variants/{var}/clear", json={"version": ver}).json()["version"]
+    assert c.get(f"/api/variants/{var}").json()["children"] == []

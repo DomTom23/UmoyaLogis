@@ -17,7 +17,9 @@ from . import runtime
 from . import workspace as ws
 from .geo import Geocoder
 from .routing import LRUCache
+from .route_edit import apply_edit
 from .schedule import ScheduleParams, from_h
+from .variant_detail import stop_table
 from .settings import DEFAULT_FORMAT
 from .storage import PlanConflict, Store
 from .ws_eval import Eval, calendar_days, evaluate_plan, make_route_fn
@@ -218,7 +220,7 @@ class WorkspaceService:
         stops = [{"kind": s.kind, "order_id": s.order_id, "lat": s.lat, "lon": s.lon, "country": s.country, "postal": s.postal,
                   "city": s.city} for s in e.v.stops]
         legs = [[[float(p[0]), float(p[1])] for p in (leg.shape or [])] for leg in e.route.legs]
-        return jsonable({"stops": stops, "legs": legs, "vias": [{"leg": v.leg, "lat": v.lat, "lon": v.lon} for v in e.vias],
+        return jsonable({"stops": stops, "legs": legs, "vias": [{"id": v.id, "leg": v.leg, "lat": v.lat, "lon": v.lon} for v in e.vias],
                          "straight_legs": list(e.route.straight_legs), "why": ""})
 
     # ------------------------------------------------------------ edycje z kontrolą wersji
@@ -263,3 +265,105 @@ class WorkspaceService:
         if label:
             self.store.rename_variant(variant_id, label)
         return v
+
+    # ------------------------------------------------------------ kolejność punktów, punkty dodatkowe, punkty pośrednie
+    @staticmethod
+    def _stop_place(plan: dict, s: dict) -> str:
+        if s["kind"] == "W":
+            return f"{s['country']} {s['postal']} {s['city']}".strip()
+        o = next((x for x in plan["orders"] if x["id"] == s["order_id"]), None)
+        if not o:
+            return "?"
+        side = "start" if s["kind"] == "L" else "end"
+        return f"{o[f'{side}_country']} {o[f'{side}_postal']} {o[f'{side}_city']}".strip()
+
+    def stops_data(self, ctx: WsCtx, vehicle: dict, vrow: dict) -> dict:
+        """Punkty trasy w kolejności planu (z harmonogramem, gdy trasę da się policzyć) - do widoku „Kolejność punktów”."""
+        plan = self._plan(vrow)
+        e, why, problems = evaluate_plan(ctx, plan, vehicle) if (plan["orders"] or plan["stops"]) else (None, "empty", [])
+        table = None
+        if e is not None:
+            try:
+                table = stop_table(e.v, e.route, e.frame, e.sch)
+            except Exception:                                        # tabela przebiegu jest dodatkiem - nie blokuje edycji kolejności
+                table = None
+        offset = (len(table) - len(plan["stops"])) if table is not None else 0
+        rows = []
+        for i, st_ in enumerate(plan["stops"]):
+            o = next((x for x in plan["orders"] if x["id"] == st_.get("order_id")), None) if st_["kind"] != "W" else None
+            info = {}
+            if table is not None and 0 <= i + offset < len(table):
+                info = {k: v for k, v in table.iloc[i + offset].to_dict().items() if k not in ("Krok", "Operacja", "Zlecenie", "Miejsce")}
+            rows.append({"index": i, "kind": st_["kind"], "order_id": st_["order_id"], "place": self._stop_place(plan, st_),
+                         "note": st_.get("note", ""), "client": (o or {}).get("client", ""),
+                         "date": (o or {}).get("load_date" if st_["kind"] == "L" else "unload_date"), "info": info})
+        return jsonable({"stops": rows, "problems": problems, "evaluated": e is not None, "why": why})
+
+    def apply_stops(self, variant_id: int, version: int, order: list[int], remove: list[int], notes: dict, user: str) -> int:
+        """Nowa kolejność punktów (``order`` = dotychczasowe indeksy w nowej kolejności), usunięcia (``remove``) i uwagi punktów dodatkowych."""
+        def mutate(plan: dict) -> None:
+            n = len(plan["stops"])
+            if any(not (0 <= i < n) for i in list(order) + list(remove)):
+                raise ValueError("Nieprawidłowy numer punktu.")
+            numbers = [float(order.index(i) + 1) if i in order else float(i + 1) for i in range(n)]
+            deletes = [i in set(remove) for i in range(n)]
+            note_list = [notes.get(str(i), plan["stops"][i].get("note", "")) if plan["stops"][i]["kind"] == "W" else "" for i in range(n)]
+            ws.apply_stop_edits(plan, numbers, deletes, note_list)
+        return self.edit_variant(variant_id, version, mutate, user)
+
+    def add_waypoint(self, ctx: WsCtx, variant_id: int, version: int, country: str, postal: str, city: str, note: str,
+                     position: int | None, user: str) -> int:
+        country = country.strip().upper()
+        if len(country) != 2 or not postal.strip():
+            raise ValueError("Podaj dwuliterowy kod kraju i kod pocztowy.")
+        lat, lon = ctx.geocode(country, postal.strip())
+        return self.edit_variant(variant_id, version, lambda p: ws.add_waypoint(p, country, postal, city, lat, lon, note, position), user)
+
+    def edit_vias(self, ctx: WsCtx, vehicle: dict, variant_id: int, version: int, event: dict, user: str) -> int:
+        """Punkty pośrednie trasy (przeciąganie na mapie): add_via {leg, lat, lon} | move_via {id, lat, lon} | remove_via {id} | reset."""
+        row = self.store.get_variant(variant_id)
+        if row is None:
+            raise PlanConflict(None)
+        if row["version"] != version:
+            raise PlanConflict(row)
+        plan = self._plan(row)
+        e, why, _ = evaluate_plan(ctx, plan, vehicle) if plan["orders"] else (None, "empty", [])
+        if e is None:
+            raise ValueError("Trasy nie da się jeszcze policzyć - punkty pośrednie wymagają trasy.")
+
+        def mutate(p: dict) -> None:
+            new = apply_edit(e.vias, event, e.route)
+            p["vias"] = [{"leg": v.leg, "lat": v.lat, "lon": v.lon} for v in new]
+        return self.edit_variant(variant_id, version, mutate, user)
+
+    ORDER_DATA_FIELDS = ("client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city",
+                         "load_date", "unload_date", "ldm", "weight_t", "price_eur", "note", "extra_pay_eur", "distance_km")
+
+    def update_order_data(self, ctx: WsCtx, variant_id: int, version: int, order_id: str, fields: dict, user: str) -> dict:
+        """Poprawia dane zlecenia (kody, daty, LDM, waga…). Zmiana kraju/kodu ustala współrzędne od nowa i czyści punkty pośrednie."""
+        result: dict = {}
+
+        def mutate(plan: dict) -> None:
+            if not any(o["id"] == order_id for o in plan["orders"]):
+                raise ValueError("Nie ma takiego zlecenia w wariancie.")
+            rows = []
+            for o in plan["orders"]:
+                if o["id"] == order_id:
+                    o = {**o, **{k: v for k, v in fields.items() if k in self.ORDER_DATA_FIELDS}}
+                rows.append(o)
+            result.update(ws.update_orders(plan, rows, geocode=ctx.geocode))
+        v = self.edit_variant(variant_id, version, mutate, user)
+        return {"version": v, **result}
+
+    def clear_variant(self, variant_id: int, version: int, user: str) -> int:
+        def mutate(plan: dict) -> None:
+            plan.update(ws.new_plan(plan.get("name", "")))
+            plan["start_at"] = None
+        return self.edit_variant(variant_id, version, mutate, user)
+
+    def copy_variant(self, variant_id: int, vehicle_id: int, to_scope: str, to_owner: str, user: str) -> tuple[int, int]:
+        """Kopia wariantu jako nowa trasa w drugim trybie pracy (grupowym/osobistym) tego samego auta."""
+        row = self.store.get_variant(variant_id)
+        if row is None:
+            raise PlanConflict(None)
+        return self.store.create_route(to_scope, to_owner, vehicle_id, self._plan(row), by=user)
