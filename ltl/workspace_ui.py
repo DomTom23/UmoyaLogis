@@ -20,6 +20,7 @@ from .storage import InvalidName, NameExists, PlanConflict, Store
 from .ui import cards, empty_state, step
 from .variant_detail import order_table, route_chain_html, stop_table
 from . import route_sheet as rsh
+from .ws_eval import Eval, evaluate_plan, vias_of
 from . import workspace as ws
 
 MODES = {"👤 Praca osobista": "personal", "👥 Praca grupowa": "group"}
@@ -394,44 +395,8 @@ def render_workspace_tab(ctx: WsContext) -> None:
 
 
 # --- wyliczenia planu (trasa, koszty, harmonogram) - wspólne dla wszystkich sekcji
-def _vias(plan: dict) -> list[Via]:
-    return [Via(id=i + 1, leg=int(v["leg"]), lat=float(v["lat"]), lon=float(v["lon"])) for i, v in enumerate(plan["vias"])]
-
-
-@dataclass
-class Eval:
-    v: object
-    route: RouteResult
-    ev: dict
-    sch: object
-    frame: pd.DataFrame
-    vias: list
-
-
-def _evaluate_plan(ctx: WsContext, plan: dict, vehicle: dict):
-    """(Eval | None, powód braku, lista problemów). Trasy są w pamięci podręcznej, więc ponowne wyznaczanie
-    następuje tylko po zmianie punktów. Płatne odcinki z planu (prom/pociąg/…) zwiększają koszty i obniżają zysk."""
-    problems = ws.validate(plan, vehicle["max_ldm"], vehicle["max_weight_t"]) if (plan["orders"] or plan["stops"]) else []
-    if not plan["orders"] and not plan["stops"]:
-        return None, "empty", problems
-    start = ws.vehicle_start(vehicle, ctx.geocode)
-    v = ws.to_variant(plan, start, ctx.cost)
-    if v is None:
-        return None, "few", problems
-    start_at = datetime.fromisoformat(plan["start_at"]) if plan.get("start_at") else None
-    sched = ctx.make_sched(start_at)
-    frame = ws.orders_frame(plan)
-    time_ctx = TimeCtx(sched, order_windows(frame, sched))
-    vias = _vias(plan)
-    route = ctx.get_route(v, vias)
-    ev = evaluate_route(v, route, ctx.cost, time_ctx)
-    manual = rsh.paid_total(plan)
-    if manual:
-        ev["total"] += manual
-        ev["profit"] -= manual
-        ev["fees"] += manual
-    ev["manual_fees"] = manual
-    return Eval(v, route, ev, ev["schedule"], frame, vias), "", problems
+_vias = vias_of
+_evaluate_plan = evaluate_plan
 
 
 def _evaluate(pc: PlanCtx):

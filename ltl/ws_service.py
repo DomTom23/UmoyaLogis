@@ -1,0 +1,265 @@
+"""Usługa Workspace dla API (React): lista tras auta z tabelą w układzie arkusza, edycje z kontrolą wersji, dane mapy.
+
+Bez zależności od Streamlita i FastAPI - tylko ``ltl``. Interfejs HTTP to ``api/app.py``."""
+from __future__ import annotations
+
+import copy
+import math
+import threading
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Callable
+
+import pandas as pd
+
+from . import route_sheet as rsh
+from . import runtime
+from . import workspace as ws
+from .geo import Geocoder
+from .routing import LRUCache
+from .schedule import ScheduleParams, from_h
+from .settings import DEFAULT_FORMAT
+from .storage import PlanConflict, Store
+from .ws_eval import Eval, calendar_days, evaluate_plan, make_route_fn
+
+_GEOCODERS: dict[bool, Geocoder] = {}
+_GEO_LOCK = threading.Lock()
+ROUTE_CACHE = LRUCache(600)
+
+
+def geocoder(online: bool) -> Geocoder:
+    with _GEO_LOCK:
+        if online not in _GEOCODERS:
+            _GEOCODERS[online] = Geocoder(online=online)
+        return _GEOCODERS[online]
+
+
+def jsonable(x):
+    """Zamienia wynik obliczeń (numpy, NaN, daty) na typy zapisywalne w JSON."""
+    if isinstance(x, dict):
+        return {str(k): jsonable(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [jsonable(v) for v in x]
+    if isinstance(x, (datetime, date)):
+        return x.isoformat()
+    if hasattr(x, "item") and not isinstance(x, (str, bytes)):
+        try:
+            x = x.item()
+        except (ValueError, AttributeError):
+            pass
+    if isinstance(x, float) and (math.isnan(x) or math.isinf(x)):
+        return None
+    return x
+
+
+@dataclass
+class WsCtx:
+    """Kontekst obliczeń (spełnia wymagania ``ws_eval.evaluate_plan``) zbudowany z formatu ustawień."""
+    fmt: str
+    vals: dict
+    cost: object
+    rcfg: object
+    geocode: Callable
+    place: Callable
+    make_sched: Callable
+    get_route: Callable
+
+    @property
+    def sig(self) -> tuple:
+        return (self.fmt, tuple(sorted((k, str(v)) for k, v in self.vals.items() if k.startswith("s_") or k == "opt_online")))
+
+
+class WorkspaceService:
+    def __init__(self, store: Store, valhalla_url: str | None = None):
+        self.store = store
+        self.valhalla_url = valhalla_url
+        self._sheet_cache: dict = {}
+        self._lock = threading.Lock()
+
+    # ------------------------------------------------------------ kontekst z formatu ustawień
+    def formats(self) -> list[str]:
+        return [DEFAULT_FORMAT] + [n for n in self.store.list_formats() if n != DEFAULT_FORMAT]
+
+    def ctx(self, fmt: str | None) -> WsCtx:
+        fmt = fmt if fmt in self.formats() else DEFAULT_FORMAT
+        vals = runtime.format_values(self.store.get_format(fmt))
+        cost = runtime.cost_params(vals)
+        rcfg = runtime.route_config(vals, self.valhalla_url)
+        geo = geocoder(vals["opt_online"])
+
+        def geocode(country, postal):
+            geo.prefetch([(country, postal)])
+            lat, lon, _src = geo.locate(country, postal)
+            geo.save()
+            return float(lat), float(lon)
+
+        def place(country, postal):
+            name = geo.place_name(country, postal)
+            geo.save()
+            return name
+
+        return WsCtx(fmt, vals, cost, rcfg, geocode, place,
+                     lambda start_at: runtime.schedule_params(vals, cost, start_at), make_route_fn(rcfg, ROUTE_CACHE))
+
+    # ------------------------------------------------------------ pojazdy
+    def vehicles(self, active_only: bool = True) -> list[dict]:
+        df = self.store.vehicles(active_only=active_only)
+        return [jsonable(r) for r in df.to_dict("records")]
+
+    def vehicle(self, vid: int) -> dict | None:
+        df = self.store.vehicles(active_only=False)
+        df = df[df["id"] == int(vid)]
+        return jsonable(df.iloc[0].to_dict()) if len(df) else None
+
+    # ------------------------------------------------------------ arkusz wariantu i auta
+    def _plan(self, vrow: dict) -> dict:
+        import copy as _c
+        return ws.normalize_plan(_c.deepcopy(vrow["data"]))
+
+    def prev_end(self, ctx: WsCtx, vehicle: dict, routes: list[dict], route: dict, selected: dict | None = None) -> dict:
+        prev = None
+        for r in routes:
+            if r["id"] == route["id"]:
+                break
+            prev = r
+        if prev:
+            vid = (selected or {}).get(prev["id"]) or prev["active_variant_id"]
+            row = self.store.get_variant(vid) if vid else None
+            if row:
+                end = rsh.end_of(self._plan(row), ctx.place)
+                if end["place"] != "—":
+                    return end
+        place = rsh.place_label(vehicle.get("start_country", ""), vehicle.get("start_postal", ""),
+                                vehicle.get("start_city", ""), ctx.place) if vehicle.get("start_country") else "—"
+        return {"place": place, "date": None}
+
+    def variant_sheet(self, ctx: WsCtx, vehicle: dict, routes: list[dict], route: dict, vrow: dict,
+                      prev: dict | None = None, selected: dict | None = None) -> dict:
+        plan = self._plan(vrow)
+        prev = prev or self.prev_end(ctx, vehicle, routes, route, selected)
+        key = (vrow["id"], vrow["version"], ctx.sig, prev["place"], str(prev["date"]))
+        with self._lock:
+            hit = self._sheet_cache.get(key)
+        if hit is None:
+            hit = self._build_sheet(ctx, vehicle, route, vrow, plan, prev)
+            with self._lock:
+                if len(self._sheet_cache) > 400:
+                    self._sheet_cache.clear()
+                self._sheet_cache[key] = hit
+        out = copy.deepcopy(hit)
+        variants = self.store.list_variants(route["id"])
+        out["route_id"], out["code"], out["seq"] = route["id"], route["code"], route["seq"]
+        out["active_variant_id"] = route["active_variant_id"]
+        out["variants"] = [{"id": v["id"], "label": v["label"], "n_orders": v["n_orders"],
+                            "active": v["id"] == route["active_variant_id"]} for v in variants]
+        return out
+
+    def _build_sheet(self, ctx: WsCtx, vehicle: dict, route: dict, vrow: dict, plan: dict, prev: dict) -> dict:
+        e: Eval | None
+        e, why, problems = (evaluate_plan(ctx, plan, vehicle) if plan["orders"] else (None, "empty", []))
+        error = ""
+        if plan["orders"]:
+            rsh.warm_places([plan], ctx.place)
+        route_row, order_rows, end = rsh.build_sheet(route["code"], plan, e.ev if e else None, e.route.km if e else None,
+                                                     calendar_days(e), prev, ctx.place)
+        info = None
+        cost = None
+        sched = None
+        crossings = []
+        if e is not None:
+            r = e.route
+            info = {"km": r.km, "hours": r.hours, "provider": r.provider, "real": r.has_real, "error": r.error,
+                    "straight_legs": list(r.straight_legs)}
+            ev = e.ev
+            cost = {k: ev.get(k) for k in ("revenue", "total", "profit", "fuel", "tolls", "labor", "fees", "idle_cost", "days",
+                                           "drive_h", "loaded_km", "empty_km", "manual_fees")}
+            cost["peak_ldm"], cost["peak_weight_t"] = e.v.peak_ldm, e.v.peak_weight_t
+            s = e.sch
+            sched = {"feasible": s.feasible, "max_late_h": s.max_late_h, "wait_h": s.wait_h, "rest_h": s.rest_h,
+                     "start": from_h(s.start_h).isoformat(timespec="minutes"), "end": from_h(s.end_h).isoformat(timespec="minutes"),
+                     "total_h": s.total_h,
+                     "late": [{"order_id": x.order_id, "kind": x.kind, "late_h": x.late_h} for x in s.stops if x.late_h > 1e-9]}
+            crossings = [{"kind": c.kind, "name": c.name} for c in ev.get("crossings", [])]
+        children = []
+        for o, row in zip(plan["orders"], order_rows):
+            children.append({"order_id": o["id"], **row})
+        return jsonable({
+            "variant_id": vrow["id"], "label": vrow["label"], "version": vrow["version"], "updated_by": vrow["updated_by"],
+            "updated_at": vrow["updated_at"], "note": plan.get("note", ""), "start_at": plan.get("start_at"),
+            "row": route_row, "children": children, "evaluated": e is not None, "why": why, "problems": problems,
+            "route_info": info, "cost": cost, "schedule": sched, "crossings": crossings,
+            "paid_sections": plan.get("paid_sections", []), "end": end,
+            "limits": {"max_ldm": vehicle["max_ldm"], "max_weight_t": vehicle["max_weight_t"]},
+        })
+
+    def fleet(self, ctx: WsCtx, vehicle: dict, scope: str, owner: str, selected: dict | None = None) -> list[dict]:
+        """Wszystkie trasy auta (kolejność jazdy) - dla każdej wybrany lub aktywny wariant; koniec trasy = początek następnej."""
+        routes = self.store.list_routes(scope, owner, vehicle["id"])
+        out, prev = [], None
+        for r in routes:
+            vid = (selected or {}).get(r["id"]) or r["active_variant_id"]
+            vrow = self.store.get_variant(vid) if vid else None
+            if vrow is None:
+                continue
+            if prev is None:
+                prev = self.prev_end(ctx, vehicle, routes, r, selected)
+            sheet = self.variant_sheet(ctx, vehicle, routes, r, vrow, prev=prev, selected=selected)
+            out.append(sheet)
+            if sheet["children"]:
+                prev = {"place": sheet["end"]["place"], "date": date.fromisoformat(sheet["end"]["date"]) if sheet["end"]["date"] else None}
+        return out
+
+    # ------------------------------------------------------------ mapa
+    def map_data(self, ctx: WsCtx, vehicle: dict, vrow: dict) -> dict:
+        plan = self._plan(vrow)
+        e, why, _ = evaluate_plan(ctx, plan, vehicle) if plan["orders"] else (None, "empty", [])
+        if e is None:
+            return {"stops": [], "legs": [], "vias": [], "why": why}
+        stops = [{"kind": s.kind, "order_id": s.order_id, "lat": s.lat, "lon": s.lon, "country": s.country, "postal": s.postal,
+                  "city": s.city} for s in e.v.stops]
+        legs = [[[float(p[0]), float(p[1])] for p in (leg.shape or [])] for leg in e.route.legs]
+        return jsonable({"stops": stops, "legs": legs, "vias": [{"leg": v.leg, "lat": v.lat, "lon": v.lon} for v in e.vias],
+                         "straight_legs": list(e.route.straight_legs), "why": ""})
+
+    # ------------------------------------------------------------ edycje z kontrolą wersji
+    def edit_variant(self, variant_id: int, version: int, mutate: Callable[[dict], None], user: str) -> int:
+        """Wczytuje wariant, stosuje zmianę i zapisuje z kontrolą wersji. Zwraca nową wersję; PlanConflict przy konflikcie."""
+        row = self.store.get_variant(variant_id)
+        if row is None:
+            raise PlanConflict(None)
+        if row["version"] != version:
+            raise PlanConflict(row)
+        plan = self._plan(row)
+        mutate(plan)
+        return self.store.save_variant(variant_id, plan, version, user)
+
+    ORDER_EDIT_FIELDS = {"client": str, "price_eur": float, "extra_pay_eur": float, "dispatcher": str, "pay_status": str,
+                         "pay_term_days": int, "cancelled": bool, "note": str}
+
+    def edit_orders(self, variant_id: int, version: int, edits: list[dict], user: str) -> int:
+        def mutate(plan: dict) -> None:
+            by_id = {o["id"]: o for o in plan["orders"]}
+            for ed in edits:
+                o = by_id.get(ed.get("order_id"))
+                if o is None:
+                    continue
+                for k, v in ed.items():
+                    if k in self.ORDER_EDIT_FIELDS:
+                        o[k] = v
+            plan["orders"] = [ws.clean_order(o) for o in plan["orders"]]
+        return self.edit_variant(variant_id, version, mutate, user)
+
+    def set_paid_sections(self, variant_id: int, version: int, sections: list[dict], user: str) -> int:
+        clean = rsh.clean_paid_sections(sections)
+        return self.edit_variant(variant_id, version, lambda p: p.__setitem__("paid_sections", clean), user)
+
+    def set_settings(self, variant_id: int, version: int, label: str | None, note: str | None, start_at: str | None,
+                     user: str) -> int:
+        def mutate(plan: dict) -> None:
+            if note is not None:
+                plan["note"] = note
+            plan["start_at"] = start_at or None
+        v = self.edit_variant(variant_id, version, mutate, user)
+        if label:
+            self.store.rename_variant(variant_id, label)
+        return v

@@ -1269,4 +1269,9 @@ with tab_route:
             "Cena z": st.column_config.TextColumn("Cena z", width=70)})
 
 st.session_state["ws_pool"] = (orders_opt, tuple(est_ids))     # po dołączeniu własnych ładunków
+# pula zleceń także w bazie (pod nazwą formatu użytkownika) - Workspace w React czyta ją przez API; zapis tylko po zmianie
+_pool_sig = (st.session_state.get("fmt_active"), tuple(orders_opt["id"]), tuple(orders_opt["price_eur"].round(2)))
+if st.session_state.get("ws_pool_sig") != _pool_sig:
+    _store().save_pool(st.session_state.get("fmt_active", DEFAULT_FORMAT), orders_opt)
+    st.session_state["ws_pool_sig"] = _pool_sig
 remember(st.session_state, "Kalkulator")
