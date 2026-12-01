@@ -9,6 +9,7 @@
 param(
     [string]$InstallDir = "C:\umoyalogis",
     [int]$Port = 8501,
+    [int]$WorkspacePort = 8502,
     [string]$Repo = "https://github.com/DomTom23/UmoyaLogis.git",
     [string]$Branch = "Optymalizator_tras_LTL_serwer4",
     [string]$BackupTime = "15:30",
@@ -58,7 +59,7 @@ if (-not (Test-Path ".env")) {
     Copy-Item ".env.example" ".env"
     $chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789".ToCharArray()
     $secret = -join (1..12 | ForEach-Object { $chars | Get-Random })
-    (Get-Content ".env") -replace "^APP_PASSWORD=.*", "APP_PASSWORD=$secret" -replace "^APP_PORT=.*", "APP_PORT=$Port" | Set-Content ".env" -Encoding ASCII
+    (Get-Content ".env") -replace "^APP_PASSWORD=.*", "APP_PASSWORD=$secret" -replace "^APP_PORT=.*", "APP_PORT=$Port" -replace "^WORKSPACE_PORT=.*", "WORKSPACE_PORT=$WorkspacePort" | Set-Content ".env" -Encoding ASCII
     Write-Host "Utworzono .env. WSPOLNE HASLO DO APLIKACJI: $secret  (zapisz je; zmienisz je w pliku .env)" -ForegroundColor Yellow
 } else {
     Write-Host ".env juz istnieje - zostaje bez zmian."
@@ -82,11 +83,13 @@ foreach ($i in 1..40) {
 if (-not $ok) { Fail "Aplikacja nie odpowiada. Zobacz logi: docker compose logs app" }
 
 Step "Zapora Windows (tylko siec prywatna)"
-$rule = "Umoyalogis $Port"
-if (-not (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue)) {
-    New-NetFirewallRule -DisplayName $rule -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -Profile Private | Out-Null
-    Write-Host "Dodano regule zapory dla portu $Port (profil: Prywatna)."
-} else { Write-Host "Regula zapory juz istnieje." }
+foreach ($fwPort in @($Port, $WorkspacePort)) {
+    $rule = "Umoyalogis $fwPort"
+    if (-not (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue)) {
+        New-NetFirewallRule -DisplayName $rule -Direction Inbound -Protocol TCP -LocalPort $fwPort -Action Allow -Profile Private | Out-Null
+        Write-Host "Dodano regule zapory dla portu $fwPort (profil: Prywatna)."
+    } else { Write-Host "Regula zapory dla portu $fwPort juz istnieje." }
+}
 
 Step "Codzienna kopia zapasowa bazy ($BackupTime czasu lokalnego komputera)"
 $task = "Umoyalogis backup"
@@ -96,6 +99,6 @@ Write-Host "Zadanie '$task' ustawione (kopie w $InstallDir\data\backups)."
 
 Step "Gotowe"
 $ip = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq "Up" } | Select-Object -First 1).IPv4Address.IPAddress
-Write-Host "Aplikacja dziala. Na tym komputerze:  http://localhost:$Port" -ForegroundColor Green
-if ($ip) { Write-Host "Z innych komputerow w biurze:        http://${ip}:$Port   (nadaj serwerowi staly adres IP w routerze)" -ForegroundColor Green }
+Write-Host "Kalkulator na tym komputerze:  http://localhost:$Port      Workspace: http://localhost:$WorkspacePort" -ForegroundColor Green
+if ($ip) { Write-Host "Z innych komputerow w biurze:  Kalkulator http://${ip}:$Port   Workspace http://${ip}:$WorkspacePort   (nadaj serwerowi staly adres IP w routerze)" -ForegroundColor Green }
 Write-Host "Logi: docker compose logs -f app   |   Aktualizacja: ponownie uruchom ten skrypt"

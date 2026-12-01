@@ -1,0 +1,236 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Bell, CalendarDays, HelpCircle, List, Map as MapIcon, Plus, Search, Truck, User } from "lucide-react";
+import { ApiError, api, setApiUser } from "./api";
+import { AddDialog } from "./AddDialog";
+import { CalendarTab } from "./CalendarTab";
+import { Ctx } from "./ctx";
+import { RouteDrawer } from "./Drawer";
+import { MapTab } from "./MapTab";
+import { RoutesTable } from "./RoutesTable";
+import { VehiclesDialog } from "./VehiclesDialog";
+import { buildRows, type TRow } from "./rows";
+import type { RouteSheet, Scope } from "./types";
+
+function usePersisted<T>(key: string, init: T): [T, (v: T) => void] {
+  const [v, setV] = useState<T>(() => {
+    try { const s = localStorage.getItem(key); return s === null ? init : (JSON.parse(s) as T); } catch { return init; }
+  });
+  return [v, (n: T) => { setV(n); try { localStorage.setItem(key, JSON.stringify(n)); } catch { /* brak dostępu do pamięci przeglądarki */ } }];
+}
+
+interface Toast { id: number; level: "ok" | "warn" | "err"; text: string }
+type Tab = "lista" | "kalendarz" | "mapa";
+
+export default function App() {
+  const qc = useQueryClient();
+  const urlUser = new URLSearchParams(location.search).get("u") ?? "";
+  const [user, setUser] = usePersisted<string>("ltl_user", urlUser);
+  const [scope, setScope] = usePersisted<Scope>("ltl_scope", "group");
+  const [fmt, setFmt] = usePersisted<string>("ltl_fmt", "");
+  const [vehicleId, setVehicleId] = usePersisted<number | null>("ltl_vehicle", null);
+  const [selected, setSelected] = useState<Record<number, number>>({});
+  const [tab, setTab] = useState<Tab>("lista");
+  const [drawerRoute, setDrawerRoute] = useState<number | null>(null);
+  const [addFor, setAddFor] = useState<number | "new" | null>(null);
+  const [vehiclesOpen, setVehiclesOpen] = useState(false);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  setApiUser(user);
+
+  const toast = useCallback((level: Toast["level"], text: string) => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t, { id, level, text }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), level === "ok" ? 3500 : 7000);
+  }, []);
+
+  const session = useQuery({ queryKey: ["session"], queryFn: api.session });
+  const authed = session.data ? !session.data.password_required || session.data.authenticated : false;
+  const config = useQuery({ queryKey: ["config", fmt], queryFn: () => api.config(fmt || undefined), enabled: authed });
+  const effFmt = config.data?.format ?? fmt;
+  const needName = scope === "personal" && !user.trim();
+  const vehicles = useQuery({ queryKey: ["vehicles", scope, user], queryFn: () => api.vehicles(scope), enabled: authed && !needName,
+    refetchInterval: 15000 });
+  const vehicleList = vehicles.data ?? [];
+  const vid = vehicleList.find((v) => v.id === vehicleId)?.id ?? vehicleList[0]?.id ?? null;
+  const selStr = Object.entries(selected).map(([r, v]) => `${r}:${v}`).join(",");
+  const fleet = useQuery({
+    queryKey: ["fleet", vid, scope, user, effFmt, selStr],
+    queryFn: () => api.fleet(vid!, scope, effFmt, selStr),
+    enabled: authed && !needName && vid !== null && !!config.data, placeholderData: keepPreviousData,
+    refetchInterval: 8000,                                    // zmiany innych osób (praca grupowa) pojawiają się same
+  });
+  const routes: RouteSheet[] = fleet.data?.routes ?? [];
+  const rows = useMemo(() => buildRows(routes), [routes]);
+  const vehicle = vehicleList.find((v) => v.id === vid);
+
+  useEffect(() => { document.title = "Trasy/Zlecenia - Symulator tras LTL"; }, []);
+
+  /** Wykonuje zmianę; konflikt wersji (ktoś zapisał wcześniej) = ostrzeżenie i odświeżenie. */
+  const run = useCallback(async (fn: () => Promise<unknown>, ok?: string) => {
+    try {
+      await fn();
+      if (ok) toast("ok", ok);
+    } catch (e) {
+      if (e instanceof ApiError && e.conflict) toast("warn", `${e.message}. Wczytano najnowszą wersję - ponów zmianę.`);
+      else toast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      qc.invalidateQueries({ queryKey: ["fleet"] });
+      qc.invalidateQueries({ queryKey: ["vehicles"] });
+      qc.invalidateQueries({ queryKey: ["map"] });
+    }
+  }, [qc, toast]);
+
+  const ctx = useMemo(() => config.data && ({
+    config: config.data,
+    onEdit: (row: TRow, field: string, value: string | number | boolean | null) =>
+      run(() => api.editOrders(row.route.variant_id, row.route.version, [{ order_id: row.orderId, [field]: value }], scope)),
+    onOpenRoute: (row: TRow) => setDrawerRoute(row.route.route_id),
+    onSelectVariant: (routeId: number, variantId: number) => setSelected((s) => ({ ...s, [routeId]: variantId })),
+  }), [config.data, run, scope]);
+
+  if (session.isLoading) return <div className="boot">Ładowanie…</div>;
+  if (session.data && !authed) return <Login onDone={() => qc.invalidateQueries({ queryKey: ["session"] })} />;
+
+  const drawer = routes.find((r) => r.route_id === drawerRoute);
+
+  const rowMenu = (t: TRow, close: () => void) => {
+    const r = t.route;
+    const item = (label: string, fn: () => void, danger = false) =>
+      <button key={label} className={`menu-item ${danger ? "danger" : ""}`} onClick={() => { close(); fn(); }}>{label}</button>;
+    if (t.kind === "order") {
+      return [
+        item("Szczegóły trasy", () => setDrawerRoute(r.route_id)),
+        item("Usuń zlecenie z trasy", () => confirm(`Usunąć zlecenie ${t.orderId} z trasy ${r.code}?`) &&
+          run(() => api.removeOrder(r.variant_id, t.orderId!, r.version, scope), "Usunięto zlecenie z trasy."), true),
+      ];
+    }
+    const pos = routes.findIndex((x) => x.route_id === r.route_id);
+    return [
+      item("Szczegóły i koszty", () => setDrawerRoute(r.route_id)),
+      item("Dodaj zlecenie do tej trasy", () => setAddFor(r.route_id)),
+      item("Nowy wariant (kopia tego)", () => run(async () => {
+        const v = await api.addVariant(r.route_id, r.variant_id, scope);
+        setSelected((s) => ({ ...s, [r.route_id]: v.variant_id }));
+      }, "Dodano wariant.")),
+      r.variant_id !== r.active_variant_id ? item("Ustaw ten wariant jako aktywny", () => run(() => api.activate(r.route_id, r.variant_id), "Wariant aktywny.")) : null,
+      r.variants.length > 1 ? item("Usuń ten wariant", () => confirm(`Usunąć wariant „${r.label}”?`) &&
+        run(async () => { await api.deleteVariant(r.variant_id); setSelected((s) => { const n = { ...s }; delete n[r.route_id]; return n; }); }, "Usunięto wariant."), true) : null,
+      pos > 0 ? item("Przesuń trasę wcześniej", () => run(() => api.moveRoute(r.route_id, -1))) : null,
+      pos < routes.length - 1 ? item("Przesuń trasę później", () => run(() => api.moveRoute(r.route_id, 1))) : null,
+      item("Usuń trasę", () => confirm(`Usunąć trasę ${r.code} razem ze wszystkimi wariantami?`) &&
+        run(() => api.deleteRoute(r.route_id), "Usunięto trasę."), true),
+    ];
+  };
+
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <div className="top-title"><Search size={16} /> <b>Trasy/Zlecenia</b></div>
+        <div className="top-right">
+          <div className="seg" title="Praca osobista widoczna jest tylko dla Ciebie (po imieniu); grupowa - dla całej firmy.">
+            <button className={scope === "personal" ? "on" : ""} onClick={() => setScope("personal")}>Osobista</button>
+            <button className={scope === "group" ? "on" : ""} onClick={() => setScope("group")}>Grupowa</button>
+          </div>
+          <label className="user-box"><User size={15} /><input placeholder="Twoje imię" value={user} onChange={(e) => setUser(e.target.value)} /></label>
+          <select className="sel" value={effFmt} onChange={(e) => setFmt(e.target.value)} title="Format ustawień (koszty i silnik tras)">
+            {(config.data?.formats ?? []).map((f) => <option key={f}>{f}</option>)}
+          </select>
+          <button className="icon-btn outline" title="Koszty: paliwo, spalanie, myto i dzień pracy bierzemy z formatu ustawień Kalkulatora"><HelpCircle size={16} /></button>
+          <button className="icon-btn outline"><Bell size={16} /></button>
+        </div>
+      </header>
+
+      <main className="page">
+        <nav className="crumbs"><a>Pulpit</a> <span>/</span> Trasy/Zlecenia</nav>
+        <div className="page-head">
+          <div>
+            <h1>Trasy/Zlecenia</h1>
+            <p>Planuj trasy, warianty i marżę każdego zlecenia z jednej listy.</p>
+          </div>
+          <div className="head-actions">
+            <button className="btn" onClick={() => setVehiclesOpen(true)}><Truck size={16} /> Pojazdy</button>
+            <button className="btn" disabled={!vehicle} onClick={() => run(() => api.createRoute(vid!, scope), "Utworzono nową trasę.")}><Plus size={16} /> Nowa trasa</button>
+            <button className="btn primary" disabled={!vehicle} onClick={() => setAddFor(routes[routes.length - 1]?.route_id ?? "new")}><Plus size={16} /> Dodaj zlecenie</button>
+          </div>
+        </div>
+
+        <div className="vehicle-bar">
+          <label>Auto
+            <select className="sel wide" value={vid ?? ""} onChange={(e) => { setVehicleId(Number(e.target.value)); setSelected({}); }}>
+              {vehicleList.map((v) => <option key={v.id} value={v.id}>{v.name} · tras: {v.n_routes} · zleceń: {v.n_orders}</option>)}
+            </select>
+          </label>
+          {vehicle && <span className="small muted">Limit {vehicle.max_ldm} LDM / {vehicle.max_weight_t} t · start: {[vehicle.start_country, vehicle.start_postal, vehicle.start_city].filter(Boolean).join(" ") || "—"}</span>}
+          {fleet.isFetching && <span className="small muted">Odświeżanie…</span>}
+        </div>
+
+        <div className="tabs">
+          <button className={tab === "lista" ? "on" : ""} onClick={() => setTab("lista")}><List size={15} /> Lista</button>
+          <button className={tab === "kalendarz" ? "on" : ""} onClick={() => setTab("kalendarz")}><CalendarDays size={15} /> Kalendarz</button>
+          <button className={tab === "mapa" ? "on" : ""} onClick={() => setTab("mapa")}><MapIcon size={15} /> Mapa</button>
+        </div>
+
+        {needName ? <div className="card"><div className="empty">Wpisz swoje imię (u góry), aby korzystać z pracy osobistej.</div></div>
+          : vehicles.isSuccess && vehicleList.length === 0 ? (
+            <div className="card"><div className="empty">Najpierw dodaj pojazdy. <button className="btn-sm primary" onClick={() => setVehiclesOpen(true)}>Dodaj auto</button></div></div>
+          ) : fleet.isError ? <div className="card"><div className="empty">Nie udało się wczytać tras: {(fleet.error as Error).message}</div></div>
+          : (
+            <>
+              {tab === "lista" && ctx && (
+                <Ctx.Provider value={ctx}>
+                  {routes.length === 0 && fleet.isSuccess && <div className="hint">To auto nie ma jeszcze tras. Użyj „Nowa trasa” albo „Dodaj zlecenie”.</div>}
+                  <RoutesTable rows={rows} onOpen={(t) => setDrawerRoute(t.route.route_id)} rowMenu={rowMenu} />
+                </Ctx.Provider>
+              )}
+              {tab === "kalendarz" && <CalendarTab routes={routes} />}
+              {tab === "mapa" && <MapTab routes={routes} fmt={effFmt} />}
+            </>
+          )}
+      </main>
+
+      {drawer && config.data && (
+        <RouteDrawer route={drawer} config={config.data} onClose={() => setDrawerRoute(null)}
+          onSavePaid={(s) => run(() => api.paidSections(drawer.variant_id, drawer.version, s, scope), "Zapisano płatne odcinki.")}
+          onSaveSettings={(b) => run(() => api.settings(drawer.variant_id, drawer.version, b, scope), "Zapisano ustawienia wariantu.")} />
+      )}
+      {addFor !== null && (
+        <AddDialog routes={routes} fmt={effFmt} defaultRouteId={addFor} onClose={() => setAddFor(null)}
+          onSubmit={(target, orderIds, manual) => {
+            setAddFor(null);
+            run(async () => {
+              let t = target;
+              if (!t) {
+                const created = await api.createRoute(vid!, scope);
+                t = { variantId: created.variant_id, version: 1 };
+              }
+              await api.addOrders(t.variantId, t.version, orderIds, manual, effFmt, scope);
+            }, "Dodano zlecenia.");
+          }} />
+      )}
+      {vehiclesOpen && (
+        <VehiclesDialog vehicles={vehicleList} onClose={() => setVehiclesOpen(false)}
+          onSave={(d, id) => run(() => api.saveVehicle(d, id), "Zapisano pojazd.")}
+          onRetire={(id) => run(() => api.retireVehicle(id), "Wycofano pojazd.")} />
+      )}
+      <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.level}`}>{t.text}</div>)}</div>
+    </div>
+  );
+}
+
+function Login({ onDone }: { onDone: () => void }) {
+  const [pw, setPw] = useState("");
+  const [err, setErr] = useState("");
+  return (
+    <div className="boot">
+      <form className="login card" onSubmit={async (e) => {
+        e.preventDefault();
+        try { await api.login(pw); onDone(); } catch { setErr("Nieprawidłowe hasło."); }
+      }}>
+        <h2>🚛 Symulator tras LTL</h2>
+        <input type="password" placeholder="Hasło" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus />
+        <button className="btn primary">Zaloguj</button>
+        {err && <div className="alert warn">{err}</div>}
+      </form>
+    </div>
+  );
+}

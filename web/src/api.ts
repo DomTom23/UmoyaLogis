@@ -1,0 +1,56 @@
+import type { Config, MapData, PoolOrder, RouteSheet, Scope, Vehicle } from "./types";
+
+export class ApiError extends Error {
+  constructor(public status: number, public data: any) {
+    super(data?.message ?? data?.detail ?? `Błąd ${status}`);
+  }
+  get conflict() { return this.status === 409 && (this.data?.code === "conflict" || this.data?.code === "gone"); }
+}
+
+let user = "";
+export const setApiUser = (u: string) => { user = u.trim(); };
+
+async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (user) headers["X-User"] = encodeURIComponent(user);        // nagłówki HTTP: tylko ASCII
+  const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : {};
+  if (!res.ok) throw new ApiError(res.status, data);
+  return data as T;
+}
+const q = (o: Record<string, string | undefined>) =>
+  "?" + Object.entries(o).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => `${k}=${encodeURIComponent(v!)}`).join("&");
+
+export const api = {
+  session: () => req<{ password_required: boolean; authenticated: boolean }>("GET", "/api/session"),
+  login: (password: string) => req<{ ok: boolean }>("POST", "/api/login", { password }),
+  config: (fmt?: string) => req<Config>("GET", "/api/config" + q({ fmt })),
+  vehicles: (scope: Scope) => req<Vehicle[]>("GET", "/api/vehicles" + q({ scope })),
+  fleet: (vid: number, scope: Scope, fmt: string, selected: string) =>
+    req<{ routes: RouteSheet[] }>("GET", `/api/vehicles/${vid}/fleet` + q({ scope, fmt, selected })),
+  variant: (id: number, fmt: string) => req<RouteSheet>("GET", `/api/variants/${id}` + q({ fmt })),
+  map: (id: number, fmt: string) => req<MapData>("GET", `/api/variants/${id}/map` + q({ fmt })),
+  pool: (fmt: string) => req<{ format: string; saved_at: string; orders: PoolOrder[] }>("GET", "/api/pool" + q({ fmt })),
+  createRoute: (vid: number, scope: Scope) =>
+    req<{ route_id: number; variant_id: number }>("POST", `/api/vehicles/${vid}/routes` + q({ scope })),
+  deleteRoute: (rid: number) => req("DELETE", `/api/routes/${rid}`),
+  moveRoute: (rid: number, delta: number) => req("POST", `/api/routes/${rid}/move`, { delta }),
+  addVariant: (rid: number, copyFrom: number | null, scope: Scope) =>
+    req<{ variant_id: number }>("POST", `/api/routes/${rid}/variants` + q({ scope }), { copy_from: copyFrom }),
+  activate: (rid: number, variantId: number) => req("POST", `/api/routes/${rid}/activate`, { variant_id: variantId }),
+  deleteVariant: (id: number) => req("DELETE", `/api/variants/${id}`),
+  editOrders: (id: number, version: number, edits: Record<string, unknown>[], scope: Scope) =>
+    req<{ version: number }>("PATCH", `/api/variants/${id}/orders` + q({ scope }), { version, edits }),
+  addOrders: (id: number, version: number, orderIds: string[], manual: Record<string, unknown>[], fmt: string, scope: Scope) =>
+    req<{ version: number }>("POST", `/api/variants/${id}/orders` + q({ scope }), { version, order_ids: orderIds, manual, format: fmt }),
+  removeOrder: (id: number, orderId: string, version: number, scope: Scope) =>
+    req<{ version: number }>("DELETE", `/api/variants/${id}/orders/${encodeURIComponent(orderId)}` + q({ version: String(version), scope })),
+  paidSections: (id: number, version: number, sections: unknown[], scope: Scope) =>
+    req<{ version: number }>("PUT", `/api/variants/${id}/paid-sections` + q({ scope }), { version, sections }),
+  settings: (id: number, version: number, body: { label?: string; note?: string; start_at?: string | null }, scope: Scope) =>
+    req<{ version: number }>("PUT", `/api/variants/${id}/settings` + q({ scope }), { version, ...body }),
+  saveVehicle: (v: Partial<Vehicle> & { name: string }, id?: number) =>
+    req<{ id: number }>(id ? "PUT" : "POST", id ? `/api/vehicles/${id}` : "/api/vehicles", v),
+  retireVehicle: (id: number) => req("DELETE", `/api/vehicles/${id}`),
+};

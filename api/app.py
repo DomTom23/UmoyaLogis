@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import os
 from pathlib import Path
+from urllib.parse import unquote
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
@@ -95,7 +96,7 @@ class Scope:
     def __init__(self, scope: str = "group", x_user: str = Header(default="")):
         if scope not in ("group", "personal"):
             raise HTTPException(422, "scope: group albo personal")
-        self.user = " ".join(x_user.split())
+        self.user = " ".join(unquote(x_user).split())          # frontend koduje imię (nagłówki HTTP: tylko ASCII)
         if scope == "personal" and not self.user:
             raise HTTPException(400, "Tryb osobisty wymaga imienia (nagłówek X-User)")
         self.scope = scope
