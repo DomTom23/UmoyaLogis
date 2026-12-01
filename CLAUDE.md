@@ -21,6 +21,14 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   Build: `cd web && npm run build` (API serwi `web/dist`). Testy API: `tests/test_api.py` (TestClient, bez serwera).
 - Pula zleceń z Kalkulatora trafia do bazy (`Store.save_pool`, klucz = nazwa formatu), skąd czyta ją API (`/api/pool`).
 - Docker: jeden kontener, dwa procesy (`scripts/start.sh`): Streamlit 8501 + uvicorn 8502 (wspólna baza SQLite).
+- **Konta i logowanie** (`ltl/accounts.py`, tabele `users`/`sessions`): hasła scrypt, sesja w ciasteczku `ltl_session` (host-only, więc
+  wspólne dla portów 8501 i 8502). Tryby: `open` (brak kont i APP_PASSWORD), `setup` (brak kont, APP_PASSWORD = hasło do założenia
+  pierwszego admina), `login`. Logowanie/wylogowanie robi API (`/login`, `/api/logout?next=`); Streamlit czyta ciasteczko przez
+  `st.context.cookies` (router `app.py`) i linkuje do API. Konto = `display_name` (podpis i dyspozytor), `username` (klucz planów
+  osobistych, casefold), `format_name` (własny format ustawień). Z kontem nagłówek `X-User` jest ignorowany. Dostęp do cudzych planów
+  osobistych blokują `_guard_route/_guard_variant`. CLI: `scripts/manage_users.py`.
+- Funkcje Workspace w React (API): kolejność punktów (`PUT /stops`), punkty dodatkowe (`/waypoints`), punkty pośrednie na mapie
+  (`/vias`: add_via/move_via/remove_via/reset), dane zlecenia (`PATCH /orders/{id}/data`), kopiowanie (`/copy`), czyszczenie (`/clear`).
 
 ## Struktura
 - `app.py` - tylko router: `st.navigation` z dwiema stronami, hasło, CSS. Nie dodawaj tu logiki.

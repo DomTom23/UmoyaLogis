@@ -191,6 +191,7 @@ class WorkspaceService:
             "row": route_row, "children": children, "evaluated": e is not None, "why": why, "problems": problems,
             "route_info": info, "cost": cost, "schedule": sched, "crossings": crossings,
             "paid_sections": plan.get("paid_sections", []), "end": end,
+            "orders": [{k: od.get(k) for k in ("id",) + self.ORDER_DATA_FIELDS} for od in plan["orders"]],
             "limits": {"max_ldm": vehicle["max_ldm"], "max_weight_t": vehicle["max_weight_t"]},
         })
 

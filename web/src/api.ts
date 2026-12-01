@@ -1,4 +1,4 @@
-import type { Account, Config, MapData, PoolOrder, RouteSheet, Scope, SessionInfo, Vehicle } from "./types";
+import type { Account, Config, MapData, PoolOrder, RouteSheet, Scope, SessionInfo, StopsData, Vehicle } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, public data: any) {
@@ -39,6 +39,20 @@ export const api = {
     req<{ routes: RouteSheet[] }>("GET", `/api/vehicles/${vid}/fleet` + q({ scope, fmt, selected })),
   variant: (id: number, fmt: string) => req<RouteSheet>("GET", `/api/variants/${id}` + q({ fmt })),
   map: (id: number, fmt: string) => req<MapData>("GET", `/api/variants/${id}/map` + q({ fmt })),
+  stops: (id: number, fmt: string) => req<StopsData>("GET", `/api/variants/${id}/stops` + q({ fmt })),
+  setStops: (id: number, version: number, order: number[], remove: number[], notes: Record<string, string>, scope: Scope) =>
+    req<{ version: number }>("PUT", `/api/variants/${id}/stops` + q({ scope }), { version, order, remove, notes }),
+  addWaypoint: (id: number, version: number, w: { country: string; postal: string; city: string; note: string; position: number | null },
+                fmt: string, scope: Scope) =>
+    req<{ version: number }>("POST", `/api/variants/${id}/waypoints` + q({ scope }), { version, ...w, format: fmt }),
+  via: (id: number, version: number, ev: { action: string; leg?: number; id?: number; lat?: number; lon?: number }, fmt: string, scope: Scope) =>
+    req<{ version: number }>("POST", `/api/variants/${id}/vias` + q({ scope }), { version, ...ev, format: fmt }),
+  orderData: (id: number, orderId: string, version: number, fields: Record<string, unknown>, fmt: string, scope: Scope) =>
+    req<{ version: number }>("PATCH", `/api/variants/${id}/orders/${encodeURIComponent(orderId)}/data` + q({ scope }), { version, fields, format: fmt }),
+  clearVariant: (id: number, version: number, scope: Scope) =>
+    req<{ version: number }>("POST", `/api/variants/${id}/clear` + q({ scope }), { version }),
+  copyVariant: (id: number, toScope: Scope, scope: Scope) =>
+    req<{ route_id: number; variant_id: number }>("POST", `/api/variants/${id}/copy` + q({ scope }), { to_scope: toScope }),
   pool: (fmt: string) => req<{ format: string; saved_at: string; orders: PoolOrder[] }>("GET", "/api/pool" + q({ fmt })),
   createRoute: (vid: number, scope: Scope) =>
     req<{ route_id: number; variant_id: number }>("POST", `/api/vehicles/${vid}/routes` + q({ scope })),

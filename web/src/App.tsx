@@ -222,15 +222,24 @@ export default function App() {
                 </Ctx.Provider>
               )}
               {tab === "kalendarz" && <CalendarTab routes={routes} />}
-              {tab === "mapa" && <MapTab routes={routes} fmt={effFmt} />}
+              {tab === "mapa" && <MapTab routes={routes} fmt={effFmt}
+                onVia={(r, ev) => run(() => api.via(r.variant_id, r.version, ev, effFmt, scope))} />}
             </>
           )}
       </main>
 
       {drawer && config.data && (
-        <RouteDrawer route={drawer} config={config.data} onClose={() => setDrawerRoute(null)}
-          onSavePaid={(s) => run(() => api.paidSections(drawer.variant_id, drawer.version, s, scope), "Zapisano płatne odcinki.")}
-          onSaveSettings={(b) => run(() => api.settings(drawer.variant_id, drawer.version, b, scope), "Zapisano ustawienia wariantu.")} />
+        <RouteDrawer route={drawer} config={config.data} fmt={effFmt} scope={scope} canPersonal={!!account || !!user.trim()}
+          onClose={() => setDrawerRoute(null)}
+          actions={{
+            onSavePaid: (s) => run(() => api.paidSections(drawer.variant_id, drawer.version, s, scope), "Zapisano płatne odcinki."),
+            onSaveSettings: (b) => run(() => api.settings(drawer.variant_id, drawer.version, b, scope), "Zapisano ustawienia wariantu."),
+            onStops: (order, remove, notes) => run(() => api.setStops(drawer.variant_id, drawer.version, order, remove, notes, scope), "Zapisano kolejność punktów."),
+            onWaypoint: (w) => run(() => api.addWaypoint(drawer.variant_id, drawer.version, w, effFmt, scope), "Dodano punkt dodatkowy."),
+            onOrderData: (oid, f) => run(() => api.orderData(drawer.variant_id, oid, drawer.version, f, effFmt, scope), "Zapisano dane zlecenia."),
+            onClear: () => run(() => api.clearVariant(drawer.variant_id, drawer.version, scope), "Wyczyszczono wariant."),
+            onCopy: (to) => run(() => api.copyVariant(drawer.variant_id, to, scope), to === "group" ? "Skopiowano do pracy grupowej." : "Skopiowano do pracy osobistej."),
+          }} />
       )}
       {addFor !== null && (
         <AddDialog routes={routes} fmt={effFmt} defaultRouteId={addFor} onClose={() => setAddFor(null)}

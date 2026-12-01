@@ -1,0 +1,85 @@
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { ArrowDown, ArrowUp, MapPin, Plus, Trash2 } from "lucide-react";
+import { api } from "./api";
+import type { RouteSheet, StopRow } from "./types";
+
+export interface StopActions {
+  onStops: (order: number[], remove: number[], notes: Record<string, string>) => void;
+  onWaypoint: (w: { country: string; postal: string; city: string; note: string; position: number | null }) => void;
+}
+
+const KIND: Record<string, { icon: React.ReactNode; label: string }> = {
+  L: { icon: <span className="k-load">▲</span>, label: "Załadunek" },
+  U: { icon: <span className="k-unload">▼</span>, label: "Rozładunek" },
+  W: { icon: <MapPin size={14} />, label: "Punkt dodatkowy" },
+};
+
+/** Kolejność punktów trasy: przestawianie (▲▼), usuwanie, punkty dodatkowe; z harmonogramem, gdy trasę da się policzyć. */
+export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: string; actions: StopActions }) {
+  const q = useQuery({ queryKey: ["stops", route.variant_id, route.version, fmt], queryFn: () => api.stops(route.variant_id, fmt) });
+  const [wp, setWp] = useState({ country: "PL", postal: "", city: "", note: "", position: "end" });
+  const stops = q.data?.stops ?? [];
+  const n = stops.length;
+  const ident = stops.map((s) => s.index);
+  const move = (i: number, d: number) => {
+    const o = [...ident];
+    [o[i], o[i + d]] = [o[i + d], o[i]];
+    actions.onStops(o, [], {});
+  };
+  const remove = (s: StopRow) => {
+    const what = s.kind === "W" ? `punkt dodatkowy ${s.order_id}` : `całe zlecenie ${s.order_id} (załadunek i rozładunek)`;
+    if (confirm(`Usunąć ${what}?`)) actions.onStops(ident.filter((x) => x !== s.index), [s.index], {});
+  };
+  return (
+    <div>
+      {q.data?.problems.map((p, i) => <div key={i} className="alert warn">{p}</div>)}
+      <p className="small muted">Przestaw punkty strzałkami (mniejszy numer = wcześniej). Usunięcie załadunku lub rozładunku usuwa całe zlecenie.
+        Zmiana kolejności czyści punkty pośrednie na mapie.</p>
+      {q.isLoading && <p className="small muted">Wczytywanie…</p>}
+      {n === 0 && !q.isLoading && <p className="muted">Wariant nie ma jeszcze punktów. Dodaj zlecenia („Dodaj zlecenie”).</p>}
+      <table className="mini stops">
+        <thead><tr><th>#</th><th>Typ</th><th>Zlecenie</th><th>Miejsce</th><th>Przyjazd</th><th>Status</th><th /></tr></thead>
+        <tbody>
+          {stops.map((s, i) => (
+            <tr key={s.index}>
+              <td>{i + 1}</td>
+              <td><span className="k-type">{KIND[s.kind].icon} {KIND[s.kind].label}</span></td>
+              <td>{s.kind === "W" ? s.order_id : <><b>{s.order_id}</b><div className="small muted">{s.client}</div></>}</td>
+              <td>{s.place}
+                {s.kind === "W" && <input className="note-in" defaultValue={s.note} placeholder="uwaga" onBlur={(e) => e.target.value !== s.note && actions.onStops(ident, [], { [String(s.index)]: e.target.value })} />}
+                {s.kind !== "W" && s.date && <div className="small muted">{s.date}</div>}
+              </td>
+              <td className="small">{String(s.info["Przyjazd"] ?? "—")}<div className="muted">{String(s.info["Okno"] ?? "")}</div></td>
+              <td className="small">{String(s.info["Status"] ?? "")}<div className="muted">{String(s.info["Do następnego"] ?? "")}</div></td>
+              <td className="nowrap">
+                <button className="icon-btn sm" title="Wcześniej" disabled={i === 0} onClick={() => move(i, -1)}><ArrowUp size={14} /></button>
+                <button className="icon-btn sm" title="Później" disabled={i === n - 1} onClick={() => move(i, 1)}><ArrowDown size={14} /></button>
+                <button className="icon-btn sm" title="Usuń" onClick={() => remove(s)}><Trash2 size={14} /></button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      <h3>Punkt dodatkowy</h3>
+      <p className="small muted">Miejsce do zahaczenia po drodze: magazyn, warsztat, odbiór. Współrzędne ustalamy z kodu pocztowego.</p>
+      <div className="form-grid">
+        <label className="field">Kraj<input maxLength={2} value={wp.country} onChange={(e) => setWp({ ...wp, country: e.target.value })} /></label>
+        <label className="field">Kod pocztowy<input value={wp.postal} onChange={(e) => setWp({ ...wp, postal: e.target.value })} /></label>
+        <label className="field">Miejscowość / opis<input value={wp.city} onChange={(e) => setWp({ ...wp, city: e.target.value })} /></label>
+        <label className="field">Uwaga<input value={wp.note} onChange={(e) => setWp({ ...wp, note: e.target.value })} /></label>
+        <label className="field">Miejsce w trasie
+          <select value={wp.position} onChange={(e) => setWp({ ...wp, position: e.target.value })}>
+            <option value="end">Na końcu trasy</option>
+            {stops.map((_, i) => <option key={i} value={i}>Przed krokiem {i + 1}</option>)}
+          </select></label>
+      </div>
+      <div className="row-actions">
+        <button className="btn-sm primary" disabled={wp.country.length !== 2 || !wp.postal.trim()}
+                onClick={() => { actions.onWaypoint({ country: wp.country, postal: wp.postal, city: wp.city, note: wp.note, position: wp.position === "end" ? null : Number(wp.position) }); setWp({ ...wp, postal: "", city: "", note: "" }); }}>
+          <Plus size={14} /> Dodaj punkt dodatkowy</button>
+      </div>
+    </div>
+  );
+}

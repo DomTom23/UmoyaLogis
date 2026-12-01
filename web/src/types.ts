@@ -14,6 +14,7 @@ export interface RouteSheet {
   schedule: { feasible: boolean; max_late_h: number; wait_h: number; rest_h: number; start: string; end: string; total_h: number;
               late: { order_id: string; kind: string; late_h: number }[] } | null;
   crossings: { kind: string; name: string }[]; paid_sections: PaidSection[];
+  orders: Record<string, string | number | null>[];
   end: { place: string; date: string | null }; limits: { max_ldm: number; max_weight_t: number };
 }
 
@@ -38,6 +39,11 @@ export interface PoolOrder {
 }
 export interface MapData {
   stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];
-  legs: [number, number][][]; vias: { leg: number; lat: number; lon: number }[]; straight_legs?: number[]; why: string;
+  legs: [number, number][][]; vias: { id: number; leg: number; lat: number; lon: number }[]; straight_legs?: number[]; why: string;
 }
 export type Scope = "group" | "personal";
+export interface StopRow {
+  index: number; kind: "L" | "U" | "W"; order_id: string; place: string; note: string; client: string; date: string | null;
+  info: Record<string, string | number | null>;
+}
+export interface StopsData { stops: StopRow[]; problems: string[]; evaluated: boolean; why: string }
