@@ -28,10 +28,9 @@ from ltl.sample import SAMPLE_TEXT
 from ltl.settings import DEFAULT_FORMAT, PROVIDERS, RULES_KEY, SETTING_KEYS, sanitize, snapshot
 from ltl.ui import STAGES, STAGE_KEY, account_bar, cards, empty_state, go_to, hero, kpis, next_button, step, workspace_url
 from ltl.variant_detail import order_table, route_chain_html, stop_table
-from ltl.keepstate import remember
 from ltl.resources import geocoder as _geocoder, route_store as _route_store, store as _store
 from ltl.storage import OUTCOMES, InvalidName, NameExists
-from ltl.workspace_ui import send_variant_ui
+from ltl.send_ui import send_variant_ui
 
 
 
@@ -339,7 +338,7 @@ hero_slot = st.empty()          # nagłówek ze wskaźnikami; dopisujemy je na k
 with hero_slot:
     hero(HERO_TITLE, HERO_SUB)
 
-account_bar(("🧰 Otwórz Workspace (React)", workspace_url()))
+account_bar(("🧰 Otwórz Workspace", workspace_url()))
 
 # etapy pracy: zakładki (wszystkie są zawsze „narysowane”, więc wpisane dane nie giną przy przełączaniu)
 tab_data, tab_orders, tab_start, tab_variants, tab_route = st.tabs(STAGES, key=STAGE_KEY, on_change="rerun")
@@ -613,13 +612,19 @@ def _no_data_tabs(reason: str, tabs: tuple = ()) -> None:
             empty_state("📥", reason)
 
 
-# ------------------------------------------------------------ współpraca z Workspace (osobna strona)
-def _stop_early(keep_pool: bool = False) -> None:
-    """Zatrzymuje skrypt (brak danych albo wyników). Pula zleceń dla Workspace zostaje tylko, gdy są poprawne zlecenia."""
-    if not keep_pool:
-        st.session_state.pop("ws_pool", None)
-    remember(st.session_state, "Kalkulator")        # po st.stop() nie wolno już dotykać stanu sesji
+# ------------------------------------------------------------ współpraca z Workspace (osobna aplikacja)
+def _stop_early() -> None:
+    """Zatrzymuje skrypt (brak danych albo wyników)."""
     st.stop()
+
+
+def _save_pool(df: pd.DataFrame) -> None:
+    """Zlecenia z bieżącego wyszukiwania zapisujemy w bazie (pod nazwą formatu konta) - Workspace dodaje z nich zlecenia do tras.
+    Zapis tylko po zmianie zestawu zleceń lub cen."""
+    sig = (st.session_state.get("fmt_active"), tuple(df["id"]), tuple(df["price_eur"].round(2)))
+    if st.session_state.get("ws_pool_sig") != sig:
+        _store().save_pool(st.session_state.get("fmt_active", DEFAULT_FORMAT), df)
+        st.session_state["ws_pool_sig"] = sig
 
 
 def _unlocated_codes(bad: pd.DataFrame, geocoder: Geocoder) -> None:
@@ -869,8 +874,7 @@ with tab_orders:
     next_button("Dalej: start i punkty dodatkowe →", 2, "next_2")
 
 orders_opt = orders[use].assign(price_eur=orders.loc[use, "price_used_eur"])    # cena z oferty lub szacunkowa
-# zlecenia z bieżącego wyszukiwania - Workspace (osobna strona) może z nich dodawać zlecenia do tras
-st.session_state["ws_pool"] = (orders_opt, tuple(set(orders.loc[orders["price_kind"] == "szacunek", "id"])))
+_save_pool(orders_opt)
 client_map = dict(zip(orders["id"], orders["client"].fillna("")))
 est_ids = set(orders.loc[orders["price_kind"] == "szacunek", "id"])
 price_map = dict(zip(orders["id"], orders["price_used_eur"]))
@@ -992,7 +996,7 @@ with tab_variants:
                    "odbioru (zlecenia z giełdy muszą mieć załadunek w limicie dni od niej), miejsce zrzutu i LDM."
                    if forced_ids else ""))
         _no_data_tabs("Nie ma wariantu do pokazania - zobacz wskazówki w zakładce „Warianty”.", (tab_route,))
-        _stop_early(keep_pool=True)
+        _stop_early()
 
     # ranking po trasach rzeczywistych: liczony od razu, pamiętany do zmiany danych lub ustawień
     sig = (analysis["id"], hash(orders.drop(columns=["start_geo", "end_geo"]).to_csv()), cost, opt, provider,
@@ -1271,10 +1275,4 @@ with tab_route:
                                                      help="Cena zlecenia / jego własny dystans (z oferty lub szacowany)."),
             "Cena z": st.column_config.TextColumn("Cena z", width=70)})
 
-st.session_state["ws_pool"] = (orders_opt, tuple(est_ids))     # po dołączeniu własnych ładunków
-# pula zleceń także w bazie (pod nazwą formatu użytkownika) - Workspace w React czyta ją przez API; zapis tylko po zmianie
-_pool_sig = (st.session_state.get("fmt_active"), tuple(orders_opt["id"]), tuple(orders_opt["price_eur"].round(2)))
-if st.session_state.get("ws_pool_sig") != _pool_sig:
-    _store().save_pool(st.session_state.get("fmt_active", DEFAULT_FORMAT), orders_opt)
-    st.session_state["ws_pool_sig"] = _pool_sig
-remember(st.session_state, "Kalkulator")
+_save_pool(orders_opt)                       # po dołączeniu własnych ładunków

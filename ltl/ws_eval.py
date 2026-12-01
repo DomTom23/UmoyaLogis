@@ -1,4 +1,4 @@
-"""Wyliczenia planu (trasa, koszty, harmonogram) wspólne dla interfejsów: Streamlit (workspace_ui) i API (React).
+"""Wyliczenia planu (trasa, koszty, harmonogram) wspólne dla interfejsów: API (React) i testy.
 
 Bez zależności od Streamlita. ``ctx`` to dowolny obiekt z polami: ``geocode(kraj, kod) -> (lat, lon)``, ``cost`` (CostParams),
 ``make_sched(start_at) -> ScheduleParams`` i ``get_route(variant, vias) -> RouteResult``."""

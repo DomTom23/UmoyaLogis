@@ -1,0 +1,71 @@
+"""Kalkulator: wysyłanie wybranego wariantu do Workspace (jako nowa trasa auta albo nowy wariant istniejącej trasy).
+
+Workspace to osobna aplikacja (React, port 8502); tu tylko zapisujemy dane do wspólnej bazy i linkujemy do niej."""
+from __future__ import annotations
+
+import pandas as pd
+import streamlit as st
+
+from . import workspace as ws
+from .storage import Store
+from .ui import workspace_url
+
+MODES = {"👤 Praca osobista": "personal", "👥 Praca grupowa": "group"}
+
+
+def _identity() -> tuple[str, str]:
+    """(nazwa do podpisu i dyspozytora, klucz właściciela planów osobistych). Z kontem: nazwa i login; bez kont - puste
+    (praca osobista wymaga konta albo imienia wpisanego w Workspace)."""
+    acct = st.session_state.get("account")
+    return (acct["display_name"], acct["username"].casefold()) if acct else ("", "")
+
+
+def _vehicle_label(v, overview: dict) -> str:
+    info = overview.get(v.id)
+    return v.name if not info else f"{v.name} · tras: {info['n_routes']} · zlec.: {info['n_orders']}"
+
+
+def send_variant_ui(store: Store, variant, orders: pd.DataFrame, key: str) -> None:
+    vehicles = store.vehicles()
+    if vehicles.empty:
+        st.caption("Aby wysłać wariant do Workspace, dodaj najpierw pojazdy w Workspace (przycisk „Pojazdy”).")
+        st.link_button("🧰 Otwórz Workspace", workspace_url())
+        return
+    user, owner_key = _identity()
+    modes = {k: v for k, v in MODES.items() if v == "group" or user}
+    c1, c2 = st.columns([2, 3])
+    label = c1.radio("Gdzie zapisać", list(modes), key=f"send_mode_{key}", horizontal=True,
+                     help="Praca osobista wymaga konta (zaloguj się)." if not user else None)
+    scope = modes[label]
+    owner = owner_key if scope == "personal" else ""
+    overview = store.routes_overview(scope, owner)
+    ids = list(vehicles["id"])
+    names = {v.id: _vehicle_label(v, overview) for v in vehicles.itertuples()}
+    vid = c2.selectbox("Auto", ids, key=f"send_vehicle_{key}", format_func=names.get)
+    routes = store.list_routes(scope, owner, vid)
+    target = {0: "➕ Nowa trasa"}
+    for r in routes:
+        target[r["id"]] = f"Nowy wariant w trasie {r['code']}"
+    choice = st.selectbox("Dodaj jako", list(target), key=f"send_target_{key}_{scope}_{vid}", format_func=target.get)
+    done_key = f"send_done_{key}"
+
+    def do_send():
+        plan = ws.from_variant(variant, orders, ws.new_plan(f"Wariant {' + '.join(variant.order_ids)}"))
+        for o in plan["orders"]:
+            o["dispatcher"] = o["dispatcher"] or user
+        try:
+            if choice == 0:
+                store.create_route(scope, owner, vid, plan, by=user or "—")
+            else:
+                store.add_variant(choice, plan, label="", by=user or "—")
+        except Exception:                                     # trasa mogła zostać usunięta przez kogoś innego
+            st.session_state[done_key] = ("warning", "Nie udało się zapisać (trasa mogła zostać zmieniona) - spróbuj ponownie.")
+            return
+        st.session_state[done_key] = ("success", f"Wysłano wariant do auta {names[vid].split(' · ')[0]}.")
+
+    st.button("🧰 Wyślij do Workspace", key=f"send_btn_{key}", on_click=do_send, type="primary")
+    if done_key in st.session_state:
+        level, msg = st.session_state[done_key]
+        getattr(st, level)(msg)
+        if level == "success":
+            st.link_button("🧰 Otwórz Workspace", workspace_url())
