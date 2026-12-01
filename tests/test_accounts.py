@@ -80,7 +80,15 @@ def test_register_approval_flow(acc):
     with pytest.raises(AuthError):
         acc.register("jan", "Jan", "haslo1234")                                       # najpierw administrator
     acc.create_user("adm", "Adm", "haslo1234", role="admin")
-    assert acc.registration_mode() == "approval"
+    assert acc.registration_mode() == "approval"                                       # bez APP_PASSWORD nie ma kodu firmy
+    import os
+    os.environ["APP_PASSWORD"] = "firma-1"
+    try:
+        assert acc.registration_mode() == "code"                                        # z APP_PASSWORD domyślnie kod firmy
+        acc.set_registration_mode("approval")                                           # wybór administratora wygrywa z domyślnym
+        assert acc.registration_mode() == "approval"
+    finally:
+        del os.environ["APP_PASSWORD"]
     u = acc.register("jan", "Jan Kowalski", "haslo5678")
     assert u["pending"] and not u["active"] and u["role"] == "user" and acc.pending_count() == 1
     assert "Jan Kowalski" in acc.store.list_formats()                                   # własny format ustawień od razu

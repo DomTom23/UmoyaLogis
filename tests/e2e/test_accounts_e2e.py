@@ -76,7 +76,11 @@ def test_self_registration_approval_and_company_code(make_stack, browser):
     req = urllib.request.Request(s.api_url + "/api/setup", data=json.dumps({"setup_password": "firma-1", "username": "adm", "display_name": "Admin Główny", "password": "haslo1234"}).encode(),
                                  headers={"Content-Type": "application/json"})
     cookie = urllib.request.urlopen(req).headers["Set-Cookie"].split(";")[0]
-    # nowa osoba zakłada konto (tryb domyślny: z zatwierdzeniem) - w osobnym kontekście, bez ciasteczka
+    assert s.api("/api/settings/registration", headers={"Cookie": cookie})["mode"] == "code"      # domyślnie kod firmy
+    put = urllib.request.Request(s.api_url + "/api/settings/registration", data=b'{"mode":"approval"}', method="PUT",
+                                 headers={"Content-Type": "application/json", "Cookie": cookie})
+    urllib.request.urlopen(put)
+    # nowa osoba zakłada konto (tryb z zatwierdzeniem) - w osobnym kontekście, bez ciasteczka
     ctx = browser.new_context(viewport={"width": 1500, "height": 1000})
     p = ctx.new_page()
     p.goto(s.api_url + "/")

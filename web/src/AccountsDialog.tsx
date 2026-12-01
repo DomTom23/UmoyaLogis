@@ -28,8 +28,8 @@ export function AccountsDialog({ formats, onClose, notify }: {
           <div className="reg-box">
             <label className="field">Zakładanie kont przez użytkowników
               <select value={reg.mode} onChange={(e) => act(() => api.setRegistration(e.target.value as RegistrationMode), "Zmieniono tryb rejestracji.")}>
-                <option value="approval">z zatwierdzeniem przez administratora</option>
                 <option value="code">z kodem firmy (konto działa od razu)</option>
+                <option value="approval">z zatwierdzeniem przez administratora</option>
                 <option value="closed">wyłączone</option>
               </select></label>
             {reg.mode === "code" && !reg.code_set && <div className="alert warn">Na serwerze nie ustawiono APP_PASSWORD (kodu firmy) - rejestracja z kodem nie zadziała.</div>}

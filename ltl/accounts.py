@@ -5,8 +5,8 @@
   logowanie w jednej aplikacji (port 8502) obowiązuje też w drugiej (port 8501) na tym samym serwerze.
 * Każde konto ma swój format ustawień (``format_name``) - koszty i parametry zapisują się w nim automatycznie - oraz nazwę
   (``display_name``), która jest dyspozytorem zleceń i podpisem zmian.
-* Samodzielne zakładanie kont (rejestracja), tryb ustawia administrator: ``approval`` (domyślny: konto czeka, aż administrator je zatwierdzi),
-  ``code`` (wystarczy kod firmy = APP_PASSWORD z pliku .env, konto działa od razu) albo ``closed``. Konto z rejestracji ma rolę ``user``.
+* Samodzielne zakładanie kont (rejestracja), tryb ustawia administrator: ``code`` (domyślny, gdy ustawiono APP_PASSWORD: wystarczy kod firmy, konto działa od razu),
+  ``approval`` (konto czeka, aż administrator je zatwierdzi; domyślny bez APP_PASSWORD) albo ``closed``. Konto z rejestracji ma rolę ``user``.
 * Tryb: ``open`` (brak kont i brak APP_PASSWORD - jak dotąd), ``setup`` (brak kont, ale ustawiono APP_PASSWORD: pierwsze konto
   administratora zakłada się, podając to hasło serwera), ``login`` (są konta - logowanie obowiązkowe).
 """
@@ -243,7 +243,9 @@ class Accounts:
     def registration_mode(self) -> str:
         with self.store._conn() as c:
             row = c.execute("SELECT value FROM meta WHERE key='registration'").fetchone()
-        return row[0] if row and row[0] in REGISTRATION_MODES else "approval"
+        if row and row[0] in REGISTRATION_MODES:
+            return row[0]
+        return "code" if os.environ.get("APP_PASSWORD") else "approval"      # domyślnie kod firmy (gdy serwer ma APP_PASSWORD)
 
     def set_registration_mode(self, mode: str) -> None:
         if mode not in REGISTRATION_MODES:

@@ -15,7 +15,7 @@ export function nextUrl(): string | null {
 /** Logowanie albo - gdy nie ma jeszcze kont - założenie konta administratora. */
 export function AuthScreen({ session, onDone }: { session: SessionInfo; onDone: () => void }) {
   const setup = session.mode === "setup";
-  const regMode = session.registration ?? "approval";
+  const regMode = session.registration ?? "code";
   const [reg, setReg] = useState(false);                // formularz zakładania własnego konta
   const [waiting, setWaiting] = useState(false);        // konto założone, czeka na administratora
   const [f, setF] = useState({ setup_password: "", username: "", display_name: "", password: "", password2: "", code: "" });

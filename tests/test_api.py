@@ -197,7 +197,8 @@ def test_api_registration_flows(client, monkeypatch):
     assert c.post("/api/register", json={"username": "x", "display_name": "X", "password": "haslo1234"}).status_code == 400   # brak administratora
     c.post("/api/setup", json={"setup_password": "firma-1", "username": "adm", "display_name": "Adm", "password": "haslo1234"})
     s = c.get("/api/session").json()
-    assert s["registration"] == "approval" and s["pending_count"] == 0
+    assert s["registration"] == "code" and s["pending_count"] == 0                       # domyślnie kod firmy (jest APP_PASSWORD)
+    assert c.put("/api/settings/registration", json={"mode": "approval"}).status_code == 200
     c.post("/api/logout")
     assert c.get("/api/session").json()["registration"] == "approval"                 # ekran logowania widzi tryb
     # tryb z zatwierdzeniem: konto czeka, logowanie odrzucone z komunikatem

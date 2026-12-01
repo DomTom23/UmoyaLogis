@@ -47,8 +47,9 @@ Kalkulatora (port 8501) i Workspace (port 8502), bo ciasteczko sesji obowiązuje
 format ustawień (zapisuje się w nim paliwo, koszty itd.), a jego nazwa jest podpisem zmian i dyspozytorem dodawanych
 zleceń. **Samodzielne zakładanie kont.** Na ekranie logowania każdy może kliknąć „Nie masz konta? Załóż konto” (login, imię i
 nazwisko, hasło). Tryb ustawia administrator w oknie „Konta użytkowników” (lista „Zakładanie kont przez użytkowników”):
-**z zatwierdzeniem** (domyślny - konto czeka, aż administrator kliknie „Zatwierdź”; liczba oczekujących widnieje przy pozycji menu),
-**z kodem firmy** (kod = `APP_PASSWORD` z `.env`; konto działa od razu) albo **wyłączone**. Konta z rejestracji mają rolę
+**z kodem firmy** (domyślny, gdy w `.env` jest `APP_PASSWORD`: nowa osoba podaje ten kod i konto działa od razu),
+**z zatwierdzeniem** (konto czeka, aż administrator kliknie „Zatwierdź”; liczba oczekujących widnieje przy pozycji menu;
+domyślny, gdy `APP_PASSWORD` nie ustawiono) albo **wyłączone**. Kod firmy przekaż pracownikom - kto go zna, może założyć konto. Konta z rejestracji mają rolę
 „użytkownik”; rolę administratora nadaje tylko administrator. Utrata hasła administratora: `docker compose exec app python scripts/manage_users.py passwd LOGIN`
 (`list`, `add`, `disable`, `enable`, `admin`, `user` - patrz nagłówek skryptu). Istniejące dane osobiste zachowują się,
 jeśli login nowego konta jest taki sam jak dotychczasowe imię (małymi literami), np. imię „Ania” → login `ania`.
