@@ -11,6 +11,17 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   `APP_PASSWORD` (opcjonalne wspólne hasło), `ORS_API_KEY`.
 - Test w przeglądarce: Playwright z Chromium; do trasowania bez serwera użyj atrapy `tests/fake_valhalla.py`.
 
+## Workspace w React (w budowie - zastępuje Workspace ze Streamlita)
+- `api/app.py` - FastAPI (port 8502), używa `ltl/ws_service.py` (usługa bez frameworka) i `ltl/ws_eval.py` (wyliczenia wspólne
+  ze Streamlitem). Tożsamość: nagłówek `X-User` (kodowany), zakres `scope=group|personal`; wersjonowanie: `version` w body, błąd 409.
+- `web/` - React + TypeScript (Vite), tabela `@tanstack/react-table` (drzewo trasa → zlecenia, filtry pod nagłówkami, edycja
+  inline), Leaflet. Wygląd ma być jak wzorzec użytkownika (lista „Trasy/Zlecenia”: nagłówki wielkimi literami, filtry
+  „Wszystko”, chipy kraj+miejscowość, awatary, odznaki płatności). Kolumny wg `ltl/route_sheet.COLUMNS`.
+- Uruchomienie dev: `uvicorn api.app:app --port 8502` oraz `cd web && npm ci && npm run dev` (proxy `/api` na 8502).
+  Build: `cd web && npm run build` (API serwi `web/dist`). Testy API: `tests/test_api.py` (TestClient, bez serwera).
+- Pula zleceń z Kalkulatora trafia do bazy (`Store.save_pool`, klucz = nazwa formatu), skąd czyta ją API (`/api/pool`).
+- Docker: jeden kontener, dwa procesy (`scripts/start.sh`): Streamlit 8501 + uvicorn 8502 (wspólna baza SQLite).
+
 ## Struktura
 - `app.py` - tylko router: `st.navigation` z dwiema stronami, hasło, CSS. Nie dodawaj tu logiki.
 - `calculator.py` - strona **Kalkulator** (wyszukiwanie doładunków, etapy 1-5 w zakładkach).
