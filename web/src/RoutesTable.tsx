@@ -1,9 +1,12 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ColumnDef, ColumnFiltersState, ExpandedState, PaginationState, SortingState, VisibilityState, flexRender,
   getCoreRowModel, getExpandedRowModel, getFilteredRowModel, getPaginationRowModel, getSortedRowModel, useReactTable,
 } from "@tanstack/react-table";
-import { ArrowDownUp, ChevronDown, ChevronRight, Columns3, Eye, MoreVertical, Rows3, Search } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowDownUp, ChevronDown, ChevronRight, Columns3, Download, Eye, MoreVertical, Rows3, Search, Star } from "lucide-react";
+import { api } from "./api";
+import type { TableView } from "./types";
 import { COLS, displayText } from "./columns";
 import { CellView } from "./Cells";
 import { parsePlDate } from "./format";
@@ -13,6 +16,9 @@ interface Props {
   rows: TRow[];
   onOpen: (row: TRow) => void;
   rowMenu: (row: TRow, close: () => void) => React.ReactNode;
+  /** Eksport do Excela wszystkich tras auta (serwer); undefined = brak przycisku. */
+  onExportXlsx?: () => void;
+  notify?: (level: "ok" | "warn" | "err", text: string) => void;
 }
 
 const sortValue = (row: TRow, key: string, kind: string) => {
@@ -22,13 +28,36 @@ const sortValue = (row: TRow, key: string, kind: string) => {
   return displayText(v).toLowerCase();
 };
 
-export function RoutesTable({ rows, onOpen, rowMenu }: Props) {
+export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify }: Props) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [filters, setFilters] = useState<ColumnFiltersState>([]);
   const [expanded, setExpanded] = useState<ExpandedState>(true);
   const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 25 });
   const [visibility, setVisibility] = useState<VisibilityState>({});        // domyślnie wszystkie kolumny arkusza
   const [colMenu, setColMenu] = useState(false);
+  const [expMenu, setExpMenu] = useState(false);
+  const [viewName, setViewName] = useState("");
+  const qc = useQueryClient();
+  const views = useQuery({ queryKey: ["views"], queryFn: api.views });
+  const [defaultApplied, setDefaultApplied] = useState(false);
+  const applyView = (v: TableView) => {
+    setVisibility(v.visibility ?? {}); setFilters((v.filters ?? []) as ColumnFiltersState); setSorting((v.sorting ?? []) as SortingState);
+    setPagination({ pageIndex: 0, pageSize: v.pageSize || 25 });
+  };
+  const current = (): TableView => ({ visibility, filters: filters as TableView["filters"], sorting: sorting as TableView["sorting"], pageSize: pagination.pageSize });
+  useEffect(() => {                                         // widok domyślny stosujemy raz, po wejściu na stronę
+    if (defaultApplied || !views.data) return;
+    setDefaultApplied(true);
+    const d = views.data.find((v) => v.is_default);
+    if (d) { applyView(d.data); setViewName(d.name); }
+  }, [views.data]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const viewAct = async (fn: () => Promise<unknown>, ok: string) => {
+    try { await fn(); await qc.invalidateQueries({ queryKey: ["views"] }); notify?.("ok", ok); } catch (e) { notify?.("err", e instanceof Error ? e.message : String(e)); }
+  };
+  const saveView = () => {
+    const name = prompt("Nazwa widoku (kolumny, filtry i sortowanie zapiszą się dla Twojego konta):", viewName || "");
+    if (name && name.trim()) viewAct(async () => { const r = await api.saveView(name.trim(), current(), false); setViewName(r.name); }, "Zapisano widok.");
+  };
   const [menuRow, setMenuRow] = useState<string | null>(null);
 
   const columns = useMemo<ColumnDef<TRow>[]>(() => COLS.map((c) => ({
@@ -50,6 +79,25 @@ export function RoutesTable({ rows, onOpen, rowMenu }: Props) {
     filterFromLeafRows: true, paginateExpandedRows: false, autoResetPageIndex: false, autoResetExpanded: false,
   });
 
+  const exportCsv = () => {
+    const cols = table.getVisibleLeafColumns();
+    const esc = (v: unknown) => {
+      const t = typeof v === "number" ? String(v).replace(".", ",") : v === null || v === undefined ? "" : typeof v === "boolean" ? (v ? "TAK" : "") : String(v);
+      return /[;"\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+    };
+    const lines = [cols.map((c) => esc((c.columnDef.meta as typeof COLS[number]).label)).join(";")];
+    for (const r of table.getSortedRowModel().rows) {
+      const walk = (x: typeof r) => { lines.push(cols.map((c) => esc(x.original.cells[c.id])).join(";")); x.subRows.forEach(walk); };
+      walk(r);
+    }
+    const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `trasy_widok_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
   const total = rows.length;
   const filteredTop = table.getFilteredRowModel().rows.length;       // wiersze najwyższego poziomu po filtrowaniu
   const from = filteredTop === 0 ? 0 : pagination.pageIndex * pagination.pageSize + 1;
@@ -63,6 +111,32 @@ export function RoutesTable({ rows, onOpen, rowMenu }: Props) {
       <div className="card-head">
         <span className="small">Wyświetlanie {from} do {to} z {filteredTop} {filteredTop === total ? "wpisów" : `wpisów (z ${total})`}</span>
         <div className="toolbar">
+          <span className="small">Widok</span>
+          <select className="sel" value={viewName} title="Zapisane widoki tabeli (kolumny, filtry, sortowanie)"
+                  onChange={(e) => { const v = views.data?.find((x) => x.name === e.target.value); setViewName(e.target.value); if (v) applyView(v.data); else { setVisibility({}); setFilters([]); setSorting([]); } }}>
+            <option value="">— domyślny układ —</option>
+            {views.data?.map((v) => <option key={v.name} value={v.name}>{v.is_default ? "★ " : ""}{v.name}</option>)}
+          </select>
+          <button className="btn-sm" onClick={saveView} title="Zapisz bieżące kolumny, filtry i sortowanie jako widok">{viewName ? "Zapisz widok…" : "Zapisz jako widok…"}</button>
+          {viewName && (
+            <>
+              <button className="icon-btn sm" title="Ustaw jako widok startowy (stosowany po wejściu na stronę)"
+                      onClick={() => viewAct(() => api.defaultView(views.data?.find((v) => v.name === viewName)?.is_default ? null : viewName), "Zmieniono widok startowy.")}>
+                <Star size={14} className={views.data?.find((v) => v.name === viewName)?.is_default ? "star" : ""} /></button>
+              <button className="btn-sm" onClick={() => confirm(`Usunąć widok „${viewName}”?`) && viewAct(async () => { await api.deleteView(viewName); setViewName(""); }, "Usunięto widok.")}>Usuń</button>
+            </>
+          )}
+          <span className="sep" />
+          <div className="pop-wrap">
+            <button className={`btn-sm ${expMenu ? "on" : ""}`} onClick={() => setExpMenu(!expMenu)}><Download size={14} /> Eksport</button>
+            {expMenu && (
+              <div className="popover right" onMouseLeave={() => setExpMenu(false)}>
+                {onExportXlsx && <button className="menu-item" onClick={() => { setExpMenu(false); onExportXlsx(); }}>Excel (.xlsx) - wszystkie trasy auta</button>}
+                <button className="menu-item" onClick={() => { setExpMenu(false); exportCsv(); }}>CSV - bieżący widok (filtry i kolumny)</button>
+              </div>
+            )}
+          </div>
+          <span className="sep" />
           <span className="small">Wierszy na stronę</span>
           <select className="sel" value={pagination.pageSize} onChange={(e) => setPagination({ pageIndex: 0, pageSize: Number(e.target.value) })}>
             {[10, 25, 50, 100].map((n) => <option key={n}>{n}</option>)}

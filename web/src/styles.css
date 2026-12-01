@@ -172,3 +172,6 @@ table.mini { width: 100%; border-collapse: collapse; } .mini th { text-align: le
 
 .map-bar { display: flex; align-items: center; gap: 14px; padding: 10px 14px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
 .via-dot { background: #fff; border: 3px solid #f59e0b; border-radius: 50%; box-shadow: 0 1px 4px rgba(0,0,0,.4); cursor: grab; }
+
+.toolbar .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; } .btn-sm.on { border-color: var(--blue); color: var(--blue); }
+.card-head { flex-wrap: wrap; gap: 8px; }

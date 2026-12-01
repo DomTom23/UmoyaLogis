@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Bell, CalendarDays, HelpCircle, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, Truck, User, Users } from "lucide-react";
 import { ApiError, api, setApiUser } from "./api";
 import { AccountsDialog, PasswordDialog } from "./AccountsDialog";
@@ -63,7 +63,9 @@ export default function App() {
   const fleet = useQuery({
     queryKey: ["fleet", vid, scope, user, effFmt, selStr],
     queryFn: () => api.fleet(vid!, scope, effFmt, selStr),
-    enabled: authed && !needName && vid !== null && !!config.data, placeholderData: keepPreviousData,
+    enabled: authed && !needName && vid !== null && !!config.data,
+    // poprzednie dane zostają na ekranie tylko przy odświeżeniu tego samego auta i trybu (nie pokazujemy tras z innego trybu/auta)
+    placeholderData: (prev, prevQuery) => (prevQuery && prevQuery.queryKey[1] === vid && prevQuery.queryKey[2] === scope && prevQuery.queryKey[3] === user ? prev : undefined),
     refetchInterval: 8000,                                    // zmiany innych osób (praca grupowa) pojawiają się same
   });
   const routes: RouteSheet[] = fleet.data?.routes ?? [];
@@ -92,16 +94,31 @@ export default function App() {
     }
   }, [qc, toast]);
 
+  // Zmiany wariantu idą po kolei (jedna po drugiej) i każda używa wersji zwróconej przez poprzednią - dzięki temu dwie szybkie
+  // zmiany tej samej osoby (np. status i termin płatności) nie kończą się fałszywym konfliktem wersji.
+  const queues = useRef<Record<number, Promise<unknown>>>({});
+  const versions = useRef<Record<number, number>>({});
+  const mutate = useCallback((r: RouteSheet, call: (version: number) => Promise<{ version: number }>, ok?: string) =>
+    run(() => {
+      const next = (queues.current[r.variant_id] ?? Promise.resolve()).catch(() => undefined).then(async () => {
+        const res = await call(Math.max(r.version, versions.current[r.variant_id] ?? 0));
+        versions.current[r.variant_id] = res.version;
+        return res;
+      });
+      queues.current[r.variant_id] = next;
+      return next;
+    }, ok), [run]);
+
   const ctx = useMemo(() => config.data && ({
     config: config.data,
     onEdit: (row: TRow, field: string, value: string | number | boolean | null) =>
-      run(() => api.editOrders(row.route.variant_id, row.route.version, [{ order_id: row.orderId, [field]: value }], scope)),
+      mutate(row.route, (v) => api.editOrders(row.route.variant_id, v, [{ order_id: row.orderId, [field]: value }], scope)),
     onOpenRoute: (row: TRow) => setDrawerRoute(row.route.route_id),
     onSavePaid: (r: RouteSheet, sections: PaidSection[]) =>
-      run(() => api.paidSections(r.variant_id, r.version, sections, scope), "Zapisano płatne odcinki."),
+      mutate(r, (v) => api.paidSections(r.variant_id, v, sections, scope), "Zapisano płatne odcinki."),
     dispatchers: [...new Set(routes.flatMap((r) => r.children.map((c) => String(c["Dyspozytor"] ?? ""))).concat(user.trim() ? [user.trim()] : []).filter(Boolean))],
     onSelectVariant: (routeId: number, variantId: number) => setSelected((s) => ({ ...s, [routeId]: variantId })),
-  }), [config.data, run, scope, routes, user]);
+  }), [config.data, run, mutate, scope, routes, user]);
 
   if (session.isLoading) return <div className="boot">Ładowanie…</div>;
   if (session.data && !authed) return <AuthScreen session={session.data} onDone={() => qc.invalidateQueries({ queryKey: ["session"] })} />;
@@ -119,7 +136,7 @@ export default function App() {
       return [
         item("Szczegóły trasy", () => setDrawerRoute(r.route_id)),
         item("Usuń zlecenie z trasy", () => confirm(`Usunąć zlecenie ${t.orderId} z trasy ${r.code}?`) &&
-          run(() => api.removeOrder(r.variant_id, t.orderId!, r.version, scope), "Usunięto zlecenie z trasy."), true),
+          mutate(r, (v) => api.removeOrder(r.variant_id, t.orderId!, v, scope), "Usunięto zlecenie z trasy."), true),
       ];
     }
     const pos = routes.findIndex((x) => x.route_id === r.route_id);
@@ -218,12 +235,20 @@ export default function App() {
                 <Ctx.Provider value={ctx}>
                   <datalist id="dispatchers">{ctx.dispatchers.map((d) => <option key={d} value={d} />)}</datalist>
                   {routes.length === 0 && fleet.isSuccess && <div className="hint">To auto nie ma jeszcze tras. Użyj „Nowa trasa” albo „Dodaj zlecenie”.</div>}
-                  <RoutesTable rows={rows} onOpen={(t) => setDrawerRoute(t.route.route_id)} rowMenu={rowMenu} />
+                  <RoutesTable rows={rows} onOpen={(t) => setDrawerRoute(t.route.route_id)} rowMenu={rowMenu} notify={toast}
+                    onExportXlsx={() => run(async () => {
+                      const blob = await api.exportFleet(vid!, scope, effFmt, selStr);
+                      const a = document.createElement("a");
+                      a.href = URL.createObjectURL(blob);
+                      a.download = `trasy_${(vehicle?.name ?? "auto").replace(/[^A-Za-z0-9]+/g, "_")}_${new Date().toISOString().slice(0, 10)}.xlsx`;
+                      a.click();
+                      URL.revokeObjectURL(a.href);
+                    }, "Pobrano plik Excel.")} />
                 </Ctx.Provider>
               )}
               {tab === "kalendarz" && <CalendarTab routes={routes} />}
               {tab === "mapa" && <MapTab routes={routes} fmt={effFmt}
-                onVia={(r, ev) => run(() => api.via(r.variant_id, r.version, ev, effFmt, scope))} />}
+                onVia={(r, ev) => mutate(r, (v) => api.via(r.variant_id, v, ev, effFmt, scope))} />}
             </>
           )}
       </main>
@@ -232,12 +257,12 @@ export default function App() {
         <RouteDrawer route={drawer} config={config.data} fmt={effFmt} scope={scope} canPersonal={!!account || !!user.trim()}
           onClose={() => setDrawerRoute(null)}
           actions={{
-            onSavePaid: (s) => run(() => api.paidSections(drawer.variant_id, drawer.version, s, scope), "Zapisano płatne odcinki."),
-            onSaveSettings: (b) => run(() => api.settings(drawer.variant_id, drawer.version, b, scope), "Zapisano ustawienia wariantu."),
-            onStops: (order, remove, notes) => run(() => api.setStops(drawer.variant_id, drawer.version, order, remove, notes, scope), "Zapisano kolejność punktów."),
-            onWaypoint: (w) => run(() => api.addWaypoint(drawer.variant_id, drawer.version, w, effFmt, scope), "Dodano punkt dodatkowy."),
-            onOrderData: (oid, f) => run(() => api.orderData(drawer.variant_id, oid, drawer.version, f, effFmt, scope), "Zapisano dane zlecenia."),
-            onClear: () => run(() => api.clearVariant(drawer.variant_id, drawer.version, scope), "Wyczyszczono wariant."),
+            onSavePaid: (s) => mutate(drawer, (v) => api.paidSections(drawer.variant_id, v, s, scope), "Zapisano płatne odcinki."),
+            onSaveSettings: (b) => mutate(drawer, (v) => api.settings(drawer.variant_id, v, b, scope), "Zapisano ustawienia wariantu."),
+            onStops: (order, remove, notes) => mutate(drawer, (v) => api.setStops(drawer.variant_id, v, order, remove, notes, scope), "Zapisano kolejność punktów."),
+            onWaypoint: (w) => mutate(drawer, (v) => api.addWaypoint(drawer.variant_id, v, w, effFmt, scope), "Dodano punkt dodatkowy."),
+            onOrderData: (oid, f) => mutate(drawer, (v) => api.orderData(drawer.variant_id, oid, v, f, effFmt, scope), "Zapisano dane zlecenia."),
+            onClear: () => mutate(drawer, (v) => api.clearVariant(drawer.variant_id, v, scope), "Wyczyszczono wariant."),
             onCopy: (to) => run(() => api.copyVariant(drawer.variant_id, to, scope), to === "group" ? "Skopiowano do pracy grupowej." : "Skopiowano do pracy osobistej."),
           }} />
       )}

@@ -42,6 +42,10 @@ export interface MapData {
   legs: [number, number][][]; vias: { id: number; leg: number; lat: number; lon: number }[]; straight_legs?: number[]; why: string;
 }
 export type Scope = "group" | "personal";
+export interface TableView {
+  visibility: Record<string, boolean>; filters: { id: string; value: unknown }[]; sorting: { id: string; desc: boolean }[]; pageSize: number;
+}
+export interface SavedView { name: string; data: TableView; is_default: boolean }
 export interface StopRow {
   index: number; kind: "L" | "U" | "W"; order_id: string; place: string; note: string; client: string; date: string | null;
   info: Record<string, string | number | null>;

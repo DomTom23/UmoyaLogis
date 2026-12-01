@@ -11,10 +11,12 @@ from urllib.parse import unquote, urlparse
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import Response as RawResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ltl import workspace as ws
+from ltl.export import fleet_to_xlsx
 from ltl.accounts import COOKIE, SESSION_DAYS, Accounts, AuthError, owner_of
 from ltl.storage import InvalidName, NameExists, PlanConflict, Store
 from ltl.ws_service import WorkspaceService, jsonable
@@ -340,6 +342,28 @@ def fleet(vid: int, fmt: str | None = None, selected: str = "", scope: Scope = D
     return {"routes": svc.fleet(svc.ctx(fmt), _vehicle(vid), scope.scope, scope.owner, sel)}
 
 
+@app.get("/api/vehicles/{vid}/export.xlsx", dependencies=[Depends(auth)])
+def export_fleet(vid: int, fmt: str | None = None, selected: str = "", scope: Scope = Depends()):
+    """Excel z trasami auta (wiersz trasy + jej zlecenia, jak w arkuszu), podsumowaniem i płatnymi odcinkami."""
+    from datetime import date as _date
+    from urllib.parse import quote
+    svc = service()
+    sel = {}
+    for part in filter(None, selected.split(",")):
+        try:
+            r, v = part.split(":")
+            sel[int(r)] = int(v)
+        except ValueError:
+            raise HTTPException(422, "selected: trasa:wariant,...")
+    vehicle = _vehicle(vid)
+    routes = svc.fleet(svc.ctx(fmt), vehicle, scope.scope, scope.owner, sel)
+    data = fleet_to_xlsx(vehicle, routes, "osobista" if scope.scope == "personal" else "grupowa", scope.user)
+    safe = "".join(ch if ch.isalnum() else "_" for ch in vehicle["name"]) or "auto"
+    return RawResponse(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       headers={"Content-Disposition": f"attachment; filename=\"trasy_{safe}_{_date.today():%Y-%m-%d}.xlsx\"; "
+                                                       f"filename*=UTF-8''{quote('trasy_' + vehicle['name'] + '.xlsx')}"})
+
+
 @app.post("/api/vehicles/{vid}/routes", dependencies=[Depends(auth)])
 def create_route(vid: int, scope: Scope = Depends()):
     _vehicle(vid)
@@ -615,6 +639,35 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
 def remove_order(variant_id: int, order_id: str, version: int, request: Request, scope: Scope = Depends()):
     _guard_variant(variant_id, request)
     return {"version": service().edit_variant(variant_id, version, lambda p: ws.remove_order(p, order_id), scope.user or "—")}
+
+
+# ------------------------------------------------------------------ zapisane widoki tabeli
+class ViewBody(BaseModel):
+    data: dict
+    is_default: bool = False
+
+
+@app.get("/api/views", dependencies=[Depends(auth)])
+def list_views(scope: Scope = Depends()):
+    """Widoki tabeli (kolumny, filtry, sortowanie) bieżącego użytkownika; bez konta i imienia - wspólne."""
+    return service().store.list_views(scope.key)
+
+
+@app.put("/api/views/{name}", dependencies=[Depends(auth)])
+def save_view(name: str, b: ViewBody, scope: Scope = Depends()):
+    return {"name": service().store.save_view(scope.key, name, b.data, b.is_default)}
+
+
+@app.post("/api/views/default", dependencies=[Depends(auth)])
+def default_view(b: dict, scope: Scope = Depends()):
+    service().store.set_default_view(scope.key, b.get("name") or None)
+    return {"ok": True}
+
+
+@app.delete("/api/views/{name}", dependencies=[Depends(auth)])
+def delete_view(name: str, scope: Scope = Depends()):
+    service().store.delete_view(scope.key, name)
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ frontend (zbudowany React), jeśli jest

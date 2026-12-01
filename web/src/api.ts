@@ -1,4 +1,4 @@
-import type { Account, Config, MapData, PoolOrder, RouteSheet, Scope, SessionInfo, StopsData, Vehicle } from "./types";
+import type { Account, Config, MapData, PoolOrder, RouteSheet, SavedView, Scope, SessionInfo, StopsData, TableView, Vehicle } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, public data: any) {
@@ -53,6 +53,17 @@ export const api = {
     req<{ version: number }>("POST", `/api/variants/${id}/clear` + q({ scope }), { version }),
   copyVariant: (id: number, toScope: Scope, scope: Scope) =>
     req<{ route_id: number; variant_id: number }>("POST", `/api/variants/${id}/copy` + q({ scope }), { to_scope: toScope }),
+  views: () => req<SavedView[]>("GET", "/api/views"),
+  saveView: (name: string, data: TableView, isDefault: boolean) => req<{ name: string }>("PUT", `/api/views/${encodeURIComponent(name)}`, { data, is_default: isDefault }),
+  defaultView: (name: string | null) => req("POST", "/api/views/default", { name }),
+  deleteView: (name: string) => req("DELETE", `/api/views/${encodeURIComponent(name)}`),
+  /** Pobiera Excel z trasami auta (z nagłówkiem tożsamości jak pozostałe zapytania) i zwraca plik do zapisania. */
+  exportFleet: async (vid: number, scope: Scope, fmt: string, selected: string): Promise<Blob> => {
+    const headers: Record<string, string> = user ? { "X-User": encodeURIComponent(user) } : {};
+    const res = await fetch(`/api/vehicles/${vid}/export.xlsx` + q({ scope, fmt, selected }), { headers });
+    if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => ({})));
+    return res.blob();
+  },
   pool: (fmt: string) => req<{ format: string; saved_at: string; orders: PoolOrder[] }>("GET", "/api/pool" + q({ fmt })),
   createRoute: (vid: number, scope: Scope) =>
     req<{ route_id: number; variant_id: number }>("POST", `/api/vehicles/${vid}/routes` + q({ scope })),

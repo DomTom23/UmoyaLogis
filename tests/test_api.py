@@ -238,3 +238,38 @@ def test_stops_waypoints_vias_order_data_clear_copy(client):
     assert c.post(f"/api/variants/{var}/copy", json={"to_scope": "personal"}).status_code == 400            # bez imienia
     ver = c.post(f"/api/variants/{var}/clear", json={"version": ver}).json()["version"]
     assert c.get(f"/api/variants/{var}").json()["children"] == []
+
+
+# ---------------------------------------------------------------- eksport do Excela i zapisane widoki
+def test_export_xlsx_layout_and_views(client):
+    import io
+    from openpyxl import load_workbook
+    c, store, vid = client
+    r = c.get(f"/api/vehicles/{vid}/export.xlsx?scope=group")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/vnd.openxmlformats")
+    assert "attachment" in r.headers["content-disposition"] and ".xlsx" in r.headers["content-disposition"]
+    wb = load_workbook(io.BytesIO(r.content))
+    assert wb.sheetnames == ["Trasy i zlecenia", "Podsumowanie", "Płatne odcinki"]
+    ws = wb["Trasy i zlecenia"]
+    header = [c_.value for c_ in ws[1]]
+    from ltl.route_sheet import COLUMNS
+    assert header == COLUMNS and len(header) == 27
+    assert ws.cell(row=2, column=1).value.startswith("TR-") and ws.cell(row=3, column=1).value.endswith("-01")
+    assert ws.cell(row=2, column=1).font.bold and not ws.cell(row=3, column=1).font.bold          # wiersz trasy pogrubiony
+    col = {name: i for i, name in enumerate(header, start=1)}
+    assert ws.cell(row=2, column=col["Frachty (€)"]).value == 2500 and ws.cell(row=3, column=col["Frachty (€)"]).value == 1500
+    assert ws.cell(row=3, column=col["Start/Załadunek"]).value.year == 2026                         # daty jako prawdziwe daty Excela
+    assert ws.freeze_panes == "B2" and ws.auto_filter.ref.startswith("A1:")
+    sm = wb["Podsumowanie"]
+    assert sm["B1"].value == "WX 1" and any(str(c_.value).startswith("=SUM") for c_ in sm[sm.max_row])
+    # widoki tabeli: osobno dla każdego użytkownika, jeden domyślny
+    v1 = {"visibility": {"Paliwo (€)": False}, "filters": [{"id": "Skąd", "value": "DE"}], "sorting": [], "pageSize": 50}
+    assert c.put("/api/views/Moj%20widok", json={"data": v1, "is_default": True}, headers={"X-User": "Ania"}).status_code == 200
+    assert c.put("/api/views/Drugi", json={"data": v1}, headers={"X-User": "Ania"}).status_code == 200
+    views = c.get("/api/views", headers={"X-User": "Ania"}).json()
+    assert [(v["name"], v["is_default"]) for v in views] == [("Drugi", False), ("Moj widok", True)] and views[1]["data"] == v1
+    assert c.get("/api/views", headers={"X-User": "Ewa"}).json() == []
+    c.post("/api/views/default", json={"name": "Drugi"}, headers={"X-User": "Ania"})
+    assert [v["name"] for v in c.get("/api/views", headers={"X-User": "Ania"}).json() if v["is_default"]] == ["Drugi"]
+    c.delete("/api/views/Drugi", headers={"X-User": "Ania"})
+    assert [v["name"] for v in c.get("/api/views", headers={"X-User": "Ania"}).json()] == ["Moj widok"]

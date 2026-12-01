@@ -14,7 +14,7 @@ const COLORS = ["#2563eb", "#16a34a", "#d97706", "#9333ea", "#0891b2", "#dc2626"
 function Fit({ points }: { points: [number, number][] }) {
   const map = useMap();
   useEffect(() => {
-    if (points.length) map.fitBounds(L.latLngBounds(points), { padding: [30, 30] });
+    if (points.length) map.fitBounds(L.latLngBounds(points), { padding: [30, 30], animate: false });
   }, [points.length, map]);   // eslint-disable-line react-hooks/exhaustive-deps
   return null;
 }
@@ -43,7 +43,7 @@ export function MapTab({ routes, fmt, onVia }: { routes: RouteSheet[]; fmt: stri
       </div>
       {routes.length === 0 && <div className="empty">Brak tras do pokazania na mapie.</div>}
       {loading && <div className="small muted pad">Wyznaczanie tras…</div>}
-      <MapContainer center={[50, 10]} zoom={5} className="map" scrollWheelZoom>
+      <MapContainer center={[50, 10]} zoom={5} className="map" scrollWheelZoom zoomAnimation={false} fadeAnimation={false} markerZoomAnimation={false}>
         <TileLayer attribution="&copy; OpenStreetMap" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
         {results.map((q, i) => {
           const r = routes[i], d = q.data;

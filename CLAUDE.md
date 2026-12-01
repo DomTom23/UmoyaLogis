@@ -6,7 +6,12 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
 
 ## Uruchamianie i testy
 - Uruchomienie lokalne: `pip install -r requirements.txt && streamlit run app.py` (trasy: publiczny Valhalla, domyślnie).
-- Testy: `pip install -r requirements-dev.txt && python -m pytest tests -q` (ok. 20 s, 95 testów). Muszą przechodzić po każdej zmianie.
+- Testy: `pip install -r requirements-dev.txt && python -m pytest tests -q` (ok. 25 s, ponad 100 testów). Muszą przechodzić po każdej zmianie.
+- Testy przeglądarkowe (Playwright, prawdziwe procesy Streamlit + API na wolnych portach, tymczasowa baza, atrapa Valhalli): wymagają
+  `cd web && npm ci && npm run build` oraz `python -m playwright install chromium`; uruchomienie `python -m pytest -m e2e tests/e2e -q`
+  (domyślnie wyłączone w `pytest.ini`). Własna przeglądarka: `PLAYWRIGHT_CHROMIUM_EXECUTABLE`; diagnostyka Streamlita: `E2E_KEEP_LOGS=1`.
+  Po zmianach w `web/` lub `api/` uruchom je przed merge. Scenariusze: `tests/e2e/test_react_list.py` (lista, filtry, listy rozwijane,
+  widoki, eksport), `test_react_features.py` (punkty, mapa, konflikt), `test_integration.py`, `test_accounts_e2e.py`.
 - Zmienne środowiskowe: `LTL_DB_PATH` (baza SQLite, domyślnie `data/umoyalogis.db`), `LTL_GEOCACHE_PATH`, `VALHALLA_URL`,
   `APP_PASSWORD` (opcjonalne wspólne hasło), `ORS_API_KEY`.
 - Test w przeglądarce: Playwright z Chromium; do trasowania bez serwera użyj atrapy `tests/fake_valhalla.py`.
@@ -27,6 +32,11 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   `st.context.cookies` (router `app.py`) i linkuje do API. Konto = `display_name` (podpis i dyspozytor), `username` (klucz planów
   osobistych, casefold), `format_name` (własny format ustawień). Z kontem nagłówek `X-User` jest ignorowany. Dostęp do cudzych planów
   osobistych blokują `_guard_route/_guard_variant`. CLI: `scripts/manage_users.py`.
+- **Widoki tabeli** (`table_views`, `/api/views`): kolumny, filtry, sortowanie, rozmiar strony zapisane per konto (w trybie otwartym per imię),
+  jeden widok startowy. **Eksport**: `GET /api/vehicles/{id}/export.xlsx` (`ltl/export.py`: arkusze „Trasy i zlecenia”, „Podsumowanie”,
+  „Płatne odcinki”) i CSV bieżącego widoku po stronie przeglądarki.
+- Zmiany wariantu w React idą kolejką z wersją zwracaną przez poprzednią zmianę (`mutate` w `App.tsx`) - nie obchodź jej, bo dwie szybkie
+  zmiany tej samej osoby skończą się fałszywym konfliktem 409.
 - Funkcje Workspace w React (API): kolejność punktów (`PUT /stops`), punkty dodatkowe (`/waypoints`), punkty pośrednie na mapie
   (`/vias`: add_via/move_via/remove_via/reset), dane zlecenia (`PATCH /orders/{id}/data`), kopiowanie (`/copy`), czyszczenie (`/clear`).
 
@@ -69,5 +79,6 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   gdy trwa budowa map (`add_maps.ps1 -Status`). Szczegóły: `DEPLOY.md`.
 
 ## Hooki (`.claude/settings.json`)
-- Po edycji pliku `.py` sprawdzana jest składnia; na koniec tury, jeśli zmieniono kod, odpalane są testy (`pytest`).
+- Po edycji pliku `.py` sprawdzana jest składnia, a po edycji `web/src/*.ts(x)` - typy TypeScript (`tsc --noEmit`, gdy jest `node_modules`);
+  na koniec tury, jeśli zmieniono kod, odpalane są szybkie testy (`pytest`, bez przeglądarkowych).
 - Zablokowana jest edycja plików danych (`*.db`, `data/*.json`, `backups/`, `.env`).
