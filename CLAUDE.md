@@ -1,0 +1,54 @@
+# Symulator tras LTL (UmoyaLogis)
+
+Aplikacja Streamlit dla firmy transportowej: wczytuje oferty z giełd (Timocom, Trans.eu), szuka opłacalnych doładunków
+LTL (naczepa 13,6 LDM / 24 t), liczy trasy po drogach dla ciężarówek (Valhalla), a w osobnym **Workspace** pozwala układać
+trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są po polsku; zmienne i komentarze w kodzie też.
+
+## Uruchamianie i testy
+- Uruchomienie lokalne: `pip install -r requirements.txt && streamlit run app.py` (trasy: publiczny Valhalla, domyślnie).
+- Testy: `pip install -r requirements-dev.txt && python -m pytest tests -q` (ok. 20 s, 95 testów). Muszą przechodzić po każdej zmianie.
+- Zmienne środowiskowe: `LTL_DB_PATH` (baza SQLite, domyślnie `data/umoyalogis.db`), `LTL_GEOCACHE_PATH`, `VALHALLA_URL`,
+  `APP_PASSWORD` (opcjonalne wspólne hasło), `ORS_API_KEY`.
+- Test w przeglądarce: Playwright z Chromium; do trasowania bez serwera użyj atrapy `tests/fake_valhalla.py`.
+
+## Struktura
+- `app.py` - tylko router: `st.navigation` z dwiema stronami, hasło, CSS. Nie dodawaj tu logiki.
+- `calculator.py` - strona **Kalkulator** (wyszukiwanie doładunków, etapy 1-5 w zakładkach).
+- `workspace_page.py` - strona **Workspace** (auta → trasy → warianty); osobna od obliczeń Kalkulatora.
+- `ltl/` - cała logika bez zależności od interfejsu (to ma tak zostać): `optimizer`, `duplicates`, `pipeline`, `routing`,
+  `route_edit`, `costs`, `schedule`, `geo`, `ingest`/`parsers`, `storage` (SQLite), `workspace` (model planu),
+  `route_sheet` (tabela w układzie arkusza), `runtime` (koszty z formatu ustawień), `keepstate`, `resources`.
+- `ltl/workspace_ui.py`, `ltl/ui.py` - warstwa Streamlit. `ltl/map_component/` - komponent mapy Leaflet.
+- Dane: SQLite (`vehicles`, `routes`, `variants`, `settings_formats`, historia ofert…). Plany zapisuje się z kontrolą
+  wersji (`save_variant(..., expected_version)`, `PlanConflict`) - nie obchodź jej.
+
+## Zasady, które obowiązują w tym projekcie
+- **Duplikaty ofert:** te same punkty (kody odbioru i zrzutu, ewent. ten sam punkt na mapie) = duplikat, **niezależnie od wagi
+  i LDM**. Daty załadunku nie mogą się wykluczać.
+- **Zlecenie anulowane:** liczy się tylko „dodatkowe wynagrodzenie”, bez frachtu (`workspace.order_revenue`).
+- **Marża zlecenia** liczona osobno (przychód minus km zlecenia × średni koszt trasy na km); marża trasy liczy całość.
+- Zmiany logiki obliczeń zawsze z testem; optymalizacje muszą dawać **te same wyniki** (testy porównują z `tests/ref_*.py`).
+- Nazwy plików/gałęzi: gałąź wdrożeniowa to `Optymalizator_tras_LTL_serwer4` (domyślna dla `install.ps1`, **nie zmieniaj**).
+  Nowe funkcje na osobnych gałęziach; do `serwer4` merge dopiero na wyraźne polecenie użytkownika. Bez PR, jeśli nie poproszono.
+
+## Pułapki Streamlita (naprawdę nam się zdarzyły)
+- Streamlit usuwa stan kontrolek, których bieżąca strona nie rysuje (przed startem skryptu). Dlatego strony wołają
+  `ltl.keepstate.remember(...)` na końcu przebiegu (i przed `st.stop()`), a router `restore_inputs`.
+- Po `st.stop()` nie wolno dotykać `st.session_state` (rzuca ponownie `StopException`).
+- Pól w `st.form` nie ma w stanie sesji do czasu wysłania formularza. Przycisków i `data_editor` nie można ustawiać przez
+  `session_state` (stąd lista kluczy z AST w `keepstate`).
+- W callbacku (`on_click`) nie czytaj stanu `st.radio` z formatowaniem (bywa tekstem etykiety) - przekaż wartość przez `args`.
+- Kontrolki z kluczem nie dostają `value=` razem z ustawieniem w `session_state` (ostrzeżenie Streamlita).
+- Klucze edytorów tabel zawierają licznik (`nonce`), żeby po zapisie pokazały świeże dane; klucze formularzy są stałe.
+- Edycji komórek `st.data_editor` (canvas) nie da się wiarygodnie sterować Playwrightem - logikę testuj funkcjami.
+
+## Serwer biurowy i skrypty PowerShell (`deploy/`)
+- Windows 11, Docker Desktop (WSL2), PowerShell **5.1**: skrypty `*.ps1` tylko w **ASCII** (bez polskich znaków), uwaga na stderr
+  poleceń natywnych. Uruchamianie: `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force`.
+- Kopia zapasowa bazy codziennie 15:30 (`scripts/backup_db.py`). Valhalla: wolumen `umoyalogis_valhalla_data`, mapy
+  scalane jednym plikiem (kilka PBF naraz zabija budowę przy pierwszym „Failed tile”). Nie uruchamiaj `install.ps1`,
+  gdy trwa budowa map (`add_maps.ps1 -Status`). Szczegóły: `DEPLOY.md`.
+
+## Hooki (`.claude/settings.json`)
+- Po edycji pliku `.py` sprawdzana jest składnia; na koniec tury, jeśli zmieniono kod, odpalane są testy (`pytest`).
+- Zablokowana jest edycja plików danych (`*.db`, `data/*.json`, `backups/`, `.env`).
