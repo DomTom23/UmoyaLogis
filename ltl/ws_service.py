@@ -144,10 +144,11 @@ class WorkspaceService:
             hit = self._sheet_cache.get(key)
         if hit is None:
             hit = self._build_sheet(ctx, vehicle, route, vrow, plan, prev)
-            with self._lock:
-                if len(self._sheet_cache) > 400:
-                    self._sheet_cache.clear()
-                self._sheet_cache[key] = hit
+            if not (hit.get("route_info") or {}).get("straight_legs"):    # linia prosta po awarii serwera tras: arkusza nie zapamiętujemy
+                with self._lock:
+                    if len(self._sheet_cache) > 400:
+                        self._sheet_cache.clear()
+                    self._sheet_cache[key] = hit
         out = copy.deepcopy(hit)
         variants = self.store.list_variants(route["id"])
         out["route_id"], out["code"], out["seq"] = route["id"], route["code"], route["seq"]

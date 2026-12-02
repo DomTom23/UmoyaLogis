@@ -66,7 +66,8 @@ def make_route_fn(rcfg: RouteConfig, cache):
                tuple((x.leg, round(x.lat, 5), round(x.lon, 5)) for x in vias),
                rcfg.provider, rcfg.truck, rcfg.valhalla_url, rcfg.ors_key, rcfg.opts)
         hit = cache.get(sig)
-        if hit and (hit[1].has_real or time.time() - hit[0] < 120):
+        # trasa z odcinkami liczonymi linią prostą (serwer tras zawiódł) żyje w pamięci krótko, żeby po powrocie serwera wyliczyć ją od nowa
+        if hit and (not hit[1].straight_legs or time.time() - hit[0] < 30):
             return hit[1]
         res = route_for_variant(v, vias, rcfg.truck, rcfg.provider, rcfg.ors_key, rcfg.valhalla_url, rcfg.speed_kmh, rcfg.opts)
         cache[sig] = (time.time(), res)

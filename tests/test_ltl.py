@@ -1814,3 +1814,43 @@ def test_valhalla_retries_with_wider_snapping_when_start_cannot_be_routed(monkey
     R._LEG_CACHE._d.clear()
     res = R.route_valhalla(pts, R.TruckProfile(), "http://y.test")
     assert res.straight_legs == [0] and "nope" in res.error
+
+
+def test_route_cache_does_not_keep_partially_failed_routes_and_post_retries(monkeypatch):
+    """Trasa z odcinkiem liczonym linią prostą (serwer zawiódł) nie może zostać w pamięci na stałe - po powrocie serwera ma się
+    wyliczyć od nowa; chwilowe błędy serwera (503) są ponawiane."""
+    import time as _t
+    from ltl import routing as R
+    from ltl import ws_eval
+    from ltl.optimizer import Stop, Variant
+    leg = lambda: R.Leg(shape=[(0, 0), (1, 1)], km=10, hours=1)
+    results = [R.RouteResult(legs=[leg(), leg()], provider="x", is_real=False, straight_legs=[1]),
+               R.RouteResult(legs=[leg(), leg()], provider="x", is_real=True, straight_legs=[])]
+    calls = []
+    monkeypatch.setattr(ws_eval, "route_for_variant", lambda *a, **k: calls.append(1) or results[len(calls) - 1])
+    cache = R.LRUCache(10)
+    rcfg = type("C", (), {"provider": "valhalla", "truck": R.TruckProfile(), "valhalla_url": "u", "ors_key": "", "speed_kmh": 65.0,
+                          "opts": R.RouteOptions()})()
+    get = ws_eval.make_route_fn(rcfg, cache)
+    v = Variant(order_ids=[], stops=[Stop("S", "S", "PL", "1", "", 50.0, 19.0), Stop("A", "L", "DE", "2", "", 52.0, 10.0)],
+                revenue=0, cost={}, profit=0, total_km=0, loaded_km=0, empty_km=0, detour_km=0, days=0, drive_h=0, peak_ldm=0, peak_weight_t=0)
+    assert get(v, []).straight_legs == [1] and get(v, []).straight_legs == [1] and len(calls) == 1      # krótko pamięta
+    real_time = _t.time
+    monkeypatch.setattr(ws_eval.time, "time", lambda: real_time() + 60)
+    assert get(v, []).straight_legs == [] and len(calls) == 2                                            # po chwili liczy od nowa
+
+    import io, urllib.error
+    seen = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake_open(req, timeout=0):
+        seen.append(1)
+        if len(seen) < 3:
+            raise urllib.error.HTTPError("u", 503, "busy", {}, io.BytesIO(b"busy"))
+        return Resp(b'{"ok": true}')
+    monkeypatch.setattr(R.urllib.request, "urlopen", fake_open)
+    monkeypatch.setattr(R.time, "sleep", lambda s: None)
+    assert R._post("http://x", {}) == {"ok": True} and len(seen) == 3

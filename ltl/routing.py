@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from collections import OrderedDict
 import urllib.error
 import urllib.request
@@ -131,20 +132,27 @@ def encode_polyline(coords, precision: int = 6) -> str:
 
 # ----------------------------------------------------------- providers
 
+TRANSIENT_HTTP = (429, 502, 503, 504)          # chwilowe błędy serwera tras - warto spróbować ponownie
+
+
 def _post(url: str, payload: dict, headers: dict | None = None, timeout: float = 25.0) -> dict:
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode(), method="POST",
         headers={"Content-Type": "application/json", "User-Agent": "UmoyaLogis-LTL/1.0", **(headers or {})},
     )
-    try:
-        with _REQUESTS, urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.load(resp)
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode(errors="replace")[:200]
-        too_long = "max distance" in detail or '"error_code":154' in detail.replace(" ", "")
-        raise RoutingHTTPError(f"HTTP {e.code}: {detail}", too_long) from e
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        raise RoutingError(str(e)) from e
+    for attempt in range(3):
+        try:
+            with _REQUESTS, urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")[:200]
+            if e.code in TRANSIENT_HTTP and attempt < 2:           # serwer przeciążony (publiczna Valhalla): chwila przerwy i drugie podejście
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            too_long = "max distance" in detail or '"error_code":154' in detail.replace(" ", "")
+            raise RoutingHTTPError(f"HTTP {e.code}: {detail}", too_long) from e
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise RoutingError(str(e)) from e
 
 
 def _groups(points: list[dict]) -> list[list[dict]]:

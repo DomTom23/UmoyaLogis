@@ -78,6 +78,8 @@ export function RouteEditor({ route, fmt, onVia, onRecalc, onClose }: {
           <button className="icon-btn" onClick={onClose}><X size={18} /></button></header>
         <p className="small muted">Złap fragment <b>niebieskiej linii</b> i przeciągnij go na drogę, którą ma jechać ciężarówka - powstanie punkt pośredni, a trasa i koszty przeliczą się
           od razu. Punkt przesuniesz przeciągnięciem, a usuniesz dwuklikiem lub prawym przyciskiem myszy. Esc przerywa przeciąganie.</p>
+        {straight > 0 && <div className="alert warn">Odcinki {d!.straight_legs!.map((i) => i + 1).join(", ")} liczone linią prostą (przerywana){d?.error ? `: ${d.error}` : ""}.
+              Serwer tras nie wyznaczył dla nich drogi. Spróbuj „Przelicz trasę ponownie” (często to chwilowa awaria serwera) albo przeciągnij linię na drogę.</div>}
         <div className="editor-grid">
           <div className="map-wrap">
             {(busy || q.isFetching) && <div className="map-busy">{busy || "Przeliczanie trasy…"}</div>}
@@ -116,8 +118,6 @@ export function RouteEditor({ route, fmt, onVia, onRecalc, onClose }: {
               <div className="kpi"><span>Marża łącznie</span><b className={(c?.profit ?? 0) >= 0 ? "pos" : "neg"}>{c?.profit != null ? `${fmtInt(c.profit)} €` : "—"}</b>
                 <em>koszty {c?.total != null ? `${fmtInt(c.total)} €` : "—"}{Math.abs(dProfit) >= 1 ? ` · ${dProfit > 0 ? "+" : ""}${fmtInt(dProfit)} € po zmianach` : ""}</em></div>
             </div>
-            {straight > 0 && <div className="alert warn">Odcinki {d!.straight_legs!.map((i) => i + 1).join(", ")} liczone linią prostą (przerywana){d?.error ? `: ${d.error}` : ""}.
-              Przeciągnij ich linię na drogę albo użyj „Przelicz trasę ponownie”.</div>}
             {route.crossings.length > 0 && <p className="small">Na trasie: {route.crossings.map((x) => x.name).join("; ")}.</p>}
             <h4>Punkty pośrednie ({nVias})</h4>
             {nVias === 0 && <p className="small muted">Brak - trasa jedzie najkrótszą drogą wybraną przez serwer tras.</p>}
