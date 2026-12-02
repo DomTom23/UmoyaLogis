@@ -29,7 +29,7 @@ def test_calculator_pool_react_streamlit_workspace_and_back_buttons(make_stack, 
     rx.get_by_role("button", name="Dodaj wybrane").click()
     assert poll(lambda: len(s.fleet(2)) == 1 and len(s.fleet(2)[0]["children"]) == 2)
     # wysłanie wariantu z Kalkulatora widoczne w Workspace (nowa trasa auta WX 111)
-    st.get_by_role("tab", name="5 · Trasa").first.click()
+    st.get_by_role("tab", name="4 · Warianty i trasa").first.click()
     st.get_by_text("Wyślij ten wariant do Workspace").first.click()
     st.get_by_role("button", name="Wyślij do Workspace").click()                # domyślnie auto WX 111 (2 trasy -> 3)
     assert poll(lambda: len(s.fleet(1)) == 3, timeout=30)

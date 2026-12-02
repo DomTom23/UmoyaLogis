@@ -1764,7 +1764,7 @@ def test_calculator_page_loads_and_saves_pool_for_workspace(tmp_path, monkeypatc
     at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
     at.run()
     assert not at.exception
-    assert [t.label for t in at.tabs] == ["📥 1 · Dane", "📝 2 · Zlecenia", "🏁 3 · Start i punkty", "🏆 4 · Warianty", "🗺️ 5 · Trasa"]
+    assert [t.label for t in at.tabs] == ["📥 1 · Dane", "📝 2 · Zlecenia", "🏁 3 · Start i punkty", "🏆 4 · Warianty i trasa"]
     at.checkbox(key="opt_online").uncheck()
     next(b for b in at.button if "przykład" in (b.label or "")).click()
     at.run()
@@ -1883,3 +1883,16 @@ def test_valhalla_442_ladder_snaps_to_main_roads_then_drops_truck_limits(monkeyp
     assert res.straight_legs == [] and len(calls) == 4 and "bez ograniczeń wymiarów" in res.notes[0]
     res, calls = run(lambda p: False)
     assert res.straight_legs == [0] and "442" in res.error and not res.notes
+
+
+def test_ghost_routes_are_grey_labeled_and_light():
+    """Nieaktywne warianty rankingu: jedna uproszczona linia na wariant (wszystkie odcinki), podpis = numer z tabeli, limit liczby."""
+    from ltl.mapview import ghost_routes
+    from ltl.routing import Leg, RouteResult
+    import numpy as np
+    shape = [(50 + i * 0.001, 19 + i * 0.002) for i in range(2000)]
+    r = RouteResult(legs=[Leg(shape=shape, km=1, hours=1), Leg(shape=shape[::-1], km=1, hours=1)])
+    out = ghost_routes([("#2", "T1 + T2", r), ("#3", "T3", RouteResult()), ("#4", "T4", r)])
+    assert [g["label"] for g in out] == ["#2", "#4"]                       # pusta trasa pominięta
+    assert out[0]["title"] == "T1 + T2" and 2 <= len(out[0]["shape"]) < 400  # uproszczona, nie 4000 punktów
+    assert len(ghost_routes([(f"#{i}", "", r) for i in range(100)], limit=40)) == 40

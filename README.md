@@ -126,8 +126,8 @@ wczytuje i usuwa się w kroku 1 („Zapisane tabele zleceń”), rankingi ogląd
 
 Aplikacja ma dwie części, które łączą przyciski w nagłówkach (i wspólne logowanie kontami):
 
-* **🧮 Kalkulator** (Streamlit, port 8501) - wyszukiwanie doładunków. Pięć zakładek: **1 · Dane**, **2 · Zlecenia**, **3 · Start i punkty**,
-  **4 · Warianty**, **5 · Trasa**. Po „Szukaj doładunków” widok sam przechodzi do zakładki Zlecenia, a przyciski „Dalej →” prowadzą do
+* **🧮 Kalkulator** (Streamlit, port 8501) - wyszukiwanie doładunków. Cztery zakładki: **1 · Dane**, **2 · Zlecenia**, **3 · Start i punkty**,
+  **4 · Warianty i trasa** (ranking i mapa w jednym miejscu: trasa wybranego wariantu jest niebieska, pozostałe szare i podpisane numerem z tabeli). Po „Szukaj doładunków” widok sam przechodzi do zakładki Zlecenia, a przyciski „Dalej →” prowadzą do
   kolejnych etapów. Panel „Ustawienia” (koszty, szukanie, terminy, trasy) zapisuje się automatycznie w formacie ustawień konta.
   Wygląd ustawia `.streamlit/config.toml` oraz `ltl/ui.py`. Wymaga Streamlit ≥ 1.67.
 * **🧰 Workspace** (React + API, port 8502, katalog `web/` i `api/`) - jedyny panel do układania tras. Lista „Trasy/Zlecenia”:
@@ -138,7 +138,7 @@ Aplikacja ma dwie części, które łączą przyciski w nagłówkach (i wspólne
   kalendarz, **zapisane widoki tabeli** (per konto, z widokiem startowym), **eksport** do Excela (wszystkie trasy auta + podsumowanie
   + płatne odcinki) i CSV (bieżący widok), pojazdy (przycisk „Pojazdy”), praca **osobista** (widoczna tylko dla konta) i **grupowa**.
   Koszty i silnik tras bierze z formatu ustawień konta (zmieniasz je w Kalkulatorze). Zlecenia do dodawania pochodzą z ostatniego
-  wyszukiwania w Kalkulatorze (pula w bazie) albo wpisujesz je ręcznie. Wariant z zakładki „5 · Trasa” Kalkulatora wysyłasz do Workspace
+  wyszukiwania w Kalkulatorze (pula w bazie) albo wpisujesz je ręcznie. Wariant z zakładki „4 · Warianty i trasa” Kalkulatora wysyłasz do Workspace
   jako nową trasę auta albo nowy wariant istniejącej trasy.
 
 Trasy mają numery `TR-RRRR/MM-NNNN`, ich zlecenia `...-01`, `...-02`. Zmiany zapisują się od razu i przeliczają trasę, koszty,

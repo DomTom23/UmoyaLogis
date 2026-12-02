@@ -15,7 +15,7 @@ from ltl.pipeline import classify_orders, geo_duplicates, mark_duplicates
 from ltl.eligibility import ALL_BODIES, DEFAULT_BODIES, FleetProfile, check_eligibility
 from ltl.geo import ROAD_FACTOR, Geocoder, add_coordinates, haversine_km
 from ltl.ingest import UnreadableFile, append_orders, clean_edited, parse_sources_report, read_source
-from ltl.mapview import route_map
+from ltl.mapview import ghost_routes, route_map
 from ltl.optimizer import OptimizerParams, Stop, TimeCtx, find_best_combinations
 from ltl.ownpoints import build_extra_points
 from ltl.ordertable import code_match, filter_orders, merge_edits, parse_codes
@@ -341,7 +341,7 @@ with hero_slot:
 account_bar(("🧰 Otwórz Workspace", workspace_url()))
 
 # etapy pracy: zakładki (wszystkie są zawsze „narysowane”, więc wpisane dane nie giną przy przełączaniu)
-tab_data, tab_orders, tab_start, tab_variants, tab_route = st.tabs(STAGES, key=STAGE_KEY, on_change="rerun")
+tab_data, tab_orders, tab_start, tab_variants = st.tabs(STAGES, key=STAGE_KEY, on_change="rerun")
 
 
 # ------------------------------------------------------------ krok 1: dane
@@ -604,7 +604,7 @@ with tab_data:
     render_history()
 
 def _no_data_tabs(reason: str, tabs: tuple = ()) -> None:
-    for t in (tabs or (tab_orders, tab_start, tab_variants, tab_route)):
+    for t in (tabs or (tab_orders, tab_start, tab_variants)):
         with t:
             if t is tab_orders:
                 for level, msg in input_problems:
@@ -681,8 +681,8 @@ if not analysis:
                 "1. **Wklej oferty** z giełdy (lub kliknij *Wczytaj przykład*) i naciśnij **Szukaj doładunków**.\n"
                 "2. **Sprawdź zlecenia** - popraw błędy, uzupełnij brakujące ceny.\n"
                 "3. **Podaj start pojazdu** (kod pocztowy) i ewentualne **punkty dodatkowe** - lub pomiń.\n"
-                "4. **Wybierz wariant** z listy najlepszych doładunków (zakładka „Warianty”).\n"
-                "5. **Dopracuj trasę** na mapie: przeciągnij fragment linii, a koszty przeliczą się same.")
+                "4. **Wybierz wariant** z listy najlepszych doładunków (zakładka „Warianty i trasa”): jego trasa jest na mapie "
+                "niebieska, pozostałe szare. Dopracuj ją, przeciągając fragment linii - koszty przeliczą się same.")
     _no_data_tabs("Najpierw wczytaj oferty w zakładce „Dane”.")
     _stop_early()
 
@@ -782,7 +782,7 @@ with tab_orders:
         st.session_state.current_orders = orders.copy()       # baza do „Dopisz do wczytanych” (z ręcznymi poprawkami)
     if orders.empty:
         st.warning("Brak poprawnych wierszy - potrzebne są kraj i kod pocztowy załadunku oraz rozładunku.")
-        _no_data_tabs("Brak poprawnych zleceń - uzupełnij tabelę w zakładce „Zlecenia”.", (tab_start, tab_variants, tab_route))
+        _no_data_tabs("Brak poprawnych zleceń - uzupełnij tabelę w zakładce „Zlecenia”.", (tab_start, tab_variants))
         _stop_early()
 
     with st.form("save_orders_form", border=False):
@@ -980,8 +980,9 @@ candidates, stats = _search(orders_opt, cost, opt, origin, waypoints, forced_ids
 
 # ------------------------------------------------------- krok 3: warianty
 with tab_variants:
-    step(4, "Najlepsze doładunki", "Kombinacje zleceń na jednej naczepie, od najbardziej zyskownej - liczone po "
-                                   "rzeczywistych trasach. Kliknij wiersz, aby zobaczyć szczegóły i trasę.")
+    step(4, "Najlepsze doładunki i trasa", "Kombinacje zleceń na jednej naczepie, od najbardziej zyskownej - liczone po "
+                                          "rzeczywistych trasach. Kliknij wiersz: jego trasa pojawi się poniżej na mapie, "
+                                          "a pozostałe warianty zostaną szare.")
     if stats["truncated"]:
         st.info("Przy tylu ofertach sprawdzono najlepsze kombinacje, a nie wszystkie możliwe (limit czasu obliczeń). "
                 "Wyniki są wiarygodne, ale żeby nie przeoczyć nic ciekawego, zawęź dane (np. filtr, mniejsze odchylenie "
@@ -995,7 +996,6 @@ with tab_variants:
                 + (" Masz własny ładunek w punkcie dodatkowym: jest w każdym wariancie, więc sprawdź jego datę "
                    "odbioru (zlecenia z giełdy muszą mieć załadunek w limicie dni od niej), miejsce zrzutu i LDM."
                    if forced_ids else ""))
-        _no_data_tabs("Nie ma wariantu do pokazania - zobacz wskazówki w zakładce „Warianty”.", (tab_route,))
         _stop_early()
 
     # ranking po trasach rzeczywistych: liczony od razu, pamiętany do zmiany danych lub ustawień
@@ -1128,14 +1128,11 @@ with tab_variants:
                 _store().delete("ranking", rk_pick)
                 st.rerun()
 
-with tab_variants:
-    st.write("")
-    next_button("Pokaż trasę i harmonogram wybranego wariantu →", 4, "next_4")
 with hero_slot:
     hero(HERO_TITLE, HERO_SUB, [f"{len(orders)} ofert", f"{n_use} w wyszukiwaniu",
                                 f"najlepszy wariant: {eur(bev['profit'])}", f"{len(ranked)} wariantów"])
-selected = event.selection.rows[0] if event.selection.rows else 0
-v = shown[min(selected, len(shown) - 1)].variant
+selected = min(event.selection.rows[0] if event.selection.rows else 0, len(shown) - 1)    # numer wiersza w tabeli (od 0)
+v = shown[selected].variant
 vkey = _variant_key(v)
 st.session_state.setdefault("vias", {})
 st.session_state.setdefault("seen_nonce", set())
@@ -1143,20 +1140,40 @@ st.session_state.setdefault("seen_nonce", set())
 via_key = (hash(orders_opt[["id", "start_lat", "start_lon", "end_lat", "end_lon"]].to_csv()), vkey)
 vias = st.session_state.vias.get(via_key, [])
 
-# ----------------------------------------------------- krok 4: trasa i koszty
-with tab_route:
-    step(5, f"Trasa i koszty: {' + '.join(v.order_ids)}",
+# ------------------------------- krok 4 (ciąg dalszy): trasa i koszty wybranego wariantu - w tej samej zakładce co ranking
+with tab_variants:
+    step(f"Wybrany wariant #{selected + 1}", f"Trasa i koszty: {' + '.join(v.order_ids)}",
          "Przeciągnij fragment niebieskiej linii, aby zmienić przebieg trasy. Punkt pośredni przesuniesz "
-         "przeciągnięciem, a usuniesz dwuklikiem.")
+         "przeciągnięciem, a usuniesz dwuklikiem. Szare linie z numerami to pozostałe warianty z tabeli.")
     v_clients = ", ".join(dict.fromkeys(c for i in v.order_ids if (c := client_map.get(i))))
     if v_clients:
         st.caption(f"Zleceniodawcy: {v_clients}")
-    with st.expander("🧰 Wyślij ten wariant do Workspace (trasa auta do dalszej edycji)"):
-        send_variant_ui(_store(), v, orders_opt, key=str(abs(hash(vkey)) % 10 ** 8))
     with st.spinner("Wyznaczanie trasy po drogach…"):
         route = get_route(v, vias)
     ev = evaluate_route(v, route, cost, time_ctx)
     sch = ev["schedule"]
+
+    st.markdown("<div class='chain'>" + route_chain_html(v) + "</div>", unsafe_allow_html=True)
+    ghosts = ghost_routes([(f"#{i + 1}", " + ".join(r.variant.order_ids), r.route) for i, r in enumerate(shown) if i != selected])
+    event_map = route_map(v, route, vias, map_id=vkey, fit_id=vkey, height=620, key=f"map_{vkey}", ghosts=ghosts)
+    if event_map and event_map.get("map_id") == vkey and event_map["nonce"] not in st.session_state.seen_nonce:
+        st.session_state.seen_nonce.add(event_map["nonce"])
+        st.session_state.vias[via_key] = apply_edit(vias, event_map, route)
+        st.rerun()
+    if vias:
+        st.caption(f"Punkty pośrednie: {len(vias)}. Koszty zostały przeliczone dla zmienionej trasy.")
+    # komunikaty pod mapą: ich pojawienie się nie może przesuwać mapy w trakcie edycji
+    if not route.has_real:
+        why = f" ({route.error})" if route.error else ""
+        st.warning(f"Brak routingu po drogach{why}. Trasa i koszty są orientacyjne (linia prosta × {ROAD_FACTOR}).")
+    elif route.straight_legs:
+        legs_txt = ", ".join(str(i + 1) for i in route.straight_legs)
+        st.warning(f"Odcinki {legs_txt} (pomarańczowe, przerywane) liczone linią prostą - serwer nie wyznaczył "
+                   f"drogi ({route.error}). Przeciągnij ich linię na drogę, by dodać punkt pośredni i podzielić "
+                   "odcinek, albo użyj własnego serwera Valhalla.")
+    else:
+        st.success(f"Trasa po drogach dla ciężarówek ({route.provider}): {route.km:,.0f} km, "
+                   f"{route.hours:.1f} h jazdy.")
 
     d_est = ev["profit"] - v.profit
     kpis([
@@ -1183,27 +1200,10 @@ with tab_route:
                f"({ev['days']:.1f} dnia × {day_cost:,.0f} EUR; {handling_h:g} h na każdy załadunek i rozładunek). Naczepa: maks. {v.peak_ldm:.1f} LDM, "
                f"{v.peak_weight_t:.1f} t.")
 
-    st.markdown("<div class='chain'>" + route_chain_html(v) + "</div>", unsafe_allow_html=True)
-    event_map = route_map(v, route, vias, map_id=vkey, fit_id=vkey, height=620, key=f"map_{vkey}")
-    if event_map and event_map.get("map_id") == vkey and event_map["nonce"] not in st.session_state.seen_nonce:
-        st.session_state.seen_nonce.add(event_map["nonce"])
-        st.session_state.vias[via_key] = apply_edit(vias, event_map, route)
-        st.rerun()
-    if vias:
-        st.caption(f"Punkty pośrednie: {len(vias)}. Koszty zostały przeliczone dla zmienionej trasy.")
-    # komunikaty pod mapą: ich pojawienie się nie może przesuwać mapy w trakcie edycji
-    if not route.has_real:
-        why = f" ({route.error})" if route.error else ""
-        st.warning(f"Brak routingu po drogach{why}. Trasa i koszty są orientacyjne (linia prosta × {ROAD_FACTOR}).")
-    elif route.straight_legs:
-        legs_txt = ", ".join(str(i + 1) for i in route.straight_legs)
-        st.warning(f"Odcinki {legs_txt} (pomarańczowe, przerywane) liczone linią prostą - serwer nie wyznaczył "
-                   f"drogi ({route.error}). Przeciągnij ich linię na drogę, by dodać punkt pośredni i podzielić "
-                   "odcinek, albo użyj własnego serwera Valhalla.")
-    else:
-        st.success(f"Trasa po drogach dla ciężarówek ({route.provider}): {route.km:,.0f} km, "
-                   f"{route.hours:.1f} h jazdy.")
-
+    with st.expander("🧰 Wyślij ten wariant do Workspace (trasa auta do dalszej edycji)"):
+        send_variant_ui(_store(), v, orders_opt, key=str(abs(hash(vkey)) % 10 ** 8))
+    if route.notes:
+        st.info("Trasę wyznaczono po uproszczeniu zapytania (" + "; ".join(route.notes) + ") - sprawdź przebieg na mapie.")
     if not sch.feasible:
         late = [f"{x.order_id} {'załadunek' if x.kind == 'L' else 'rozładunek'} (+{x.late_h:.1f} h)"
                 for x in sch.stops if x.late_h > 1e-9]
@@ -1233,8 +1233,8 @@ with tab_route:
         st.warning(f"Przychód zawiera ceny szacunkowe: {', '.join(est_in)} "
                    f"({eur(sum(price_map[i] for i in est_in))} z {eur(ev['revenue'])}). Zweryfikuj je przed ofertą.")
 
-    tab_steps, tab_orders = st.tabs(["Przebieg krok po kroku", "Zlecenia w wariancie"])
-    with tab_steps:
+    sub_steps, sub_orders = st.tabs(["Przebieg krok po kroku", "Zlecenia w wariancie"])
+    with sub_steps:
         stops_df = stop_table(v, route, orders_opt, sch)
         if (stops_df["Zleceniodawca"] == "—").all():
             stops_df = stops_df.drop(columns="Zleceniodawca")
@@ -1256,7 +1256,7 @@ with tab_route:
             "Do następnego": st.column_config.TextColumn("Do następnego", width=130,
                                                          help="Odcinek po drogach do kolejnego punktu."),
             "Od startu (km)": st.column_config.NumberColumn("Od startu (km)", format="%d", width=90)})
-    with tab_orders:
+    with sub_orders:
         st.caption("Kolumna „Kody do wyszukania” pozwala znaleźć ofertę na giełdzie bez nazwy zleceniodawcy "
                    "(pomagają też LDM, waga i cena).")
         ord_df = order_table(v, orders_opt, est_ids)

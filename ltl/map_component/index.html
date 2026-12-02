@@ -10,6 +10,7 @@
          font: 700 12px/22px system-ui; text-align: center; border: 2px solid #fff; white-space: nowrap;
          box-shadow: 0 1px 4px rgba(0,0,0,.5); }
   .pin.L { background: #1a9850; } .pin.U { background: #d73027; } .pin.M { background: #6a3d9a; } .pin.S { background: #1f4e9c; } .pin.W { background: #e08a00; }
+  .gtag { background: #eef0f3; color: #4b5563; border: 1px solid #9aa3af; border-radius: 9px; padding: 0 6px; font: 600 11px/16px sans-serif; opacity: .9; }
   .via { width: 14px; height: 14px; border-radius: 50%; background: #fff; border: 3px solid #1f4e9c;
          box-shadow: 0 1px 3px rgba(0,0,0,.5); cursor: grab; }
   .ghost { width: 14px; height: 14px; border-radius: 50%; background: #ffd24d; border: 3px solid #1f4e9c; }
@@ -92,7 +93,8 @@
                "<div class='row'><span class='dot' style='background:#fff;border:3px solid #1f4e9c;width:7px;height:7px'></span>via " +
                "<span class='dot' style='background:#1f4e9c'></span>🏁 start</div>" +
                "<div class='row'><span class='dot' style='background:#e08a00'></span>📍 punkt dodatkowy</div>" +
-               "<div class='row'><span class='bar'></span>trasa <span class='bar dash'></span>linia prosta</div>";
+               "<div class='row'><span class='bar'></span>trasa <span class='bar dash'></span>linia prosta</div>" +
+               ((args.ghosts || []).length ? "<div class='row'><span class='bar' style='border-top-color:#9aa3af'></span>pozostałe warianty (#)</div>" : "");
     if (args.banner) html += "<div class='banner'>" + esc(args.banner) + "</div>";
     if (helpOpen) {
       html += "<div>Przeciągnij fragment linii, aby zmienić przebieg trasy. Punkt pośredni: przeciągnij = przesuń, " +
@@ -178,9 +180,21 @@
     return line;
   }
 
+  // pozostałe warianty rankingu: szare, bez punktów, podpisane numerem z tabeli (rysowane pod aktywną trasą)
+  function ghosts() {
+    (args.ghosts || []).forEach((g) => {
+      L.polyline(g.shape, {color: "#9aa3af", weight: 3, opacity: .75, smoothFactor: 2, interactive: false}).addTo(layer);
+      const mid = g.shape[Math.floor(g.shape.length / 2)];
+      const m = L.marker(mid, {zIndexOffset: -200, icon: L.divIcon({className: "", iconSize: null, iconAnchor: [14, 10],
+        html: "<div class='gtag'>" + esc(g.label) + "</div>"})}).addTo(layer);
+      m.bindTooltip("Wariant " + esc(g.label) + (g.title ? ": " + esc(g.title) : "") + "<br><i>kliknij wiersz w tabeli, aby go wybrać</i>");
+    });
+  }
+
   function render() {
     cancelDrag();
     layer.clearLayers();
+    ghosts();
     const all = [];
     args.legs.forEach((shape, i) => {
       if (shape.length > 1) { legLine(shape, i); shape.forEach((p) => all.push(p)); }

@@ -6,7 +6,7 @@ import html
 import streamlit as st
 
 # etapy wyboru wariantu = zakładki u góry strony (kolejność = kolejność pracy)
-STAGES = ["📥 1 · Dane", "📝 2 · Zlecenia", "🏁 3 · Start i punkty", "🏆 4 · Warianty", "🗺️ 5 · Trasa"]
+STAGES = ["📥 1 · Dane", "📝 2 · Zlecenia", "🏁 3 · Start i punkty", "🏆 4 · Warianty i trasa"]
 STAGE_KEY = "stage"
 
 CSS = """

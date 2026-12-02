@@ -64,7 +64,8 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
 
 ## Struktura
 - `app.py` - tylko router: logowanie kontami (`ltl.accounts`), CSS i jedna strona (`st.navigation` z ukrytym menu). Nie dodawaj tu logiki.
-- `calculator.py` - strona **Kalkulator** (wyszukiwanie doładunków, etapy 1-5 w zakładkach).
+- `calculator.py` - strona **Kalkulator** (wyszukiwanie doładunków, etapy 1-4 w zakładkach; etap 4 „Warianty i trasa" to ranking + mapa
+  w jednej zakładce: wybrany wariant niebieski, pozostałe z tabeli szare i podpisane numerem `#` - `mapview.ghost_routes`).
 - Workspace to osobna aplikacja: `api/app.py` + `web/` (patrz wyżej). Streamlit zostaje tylko z Kalkulatorem i linkami do niej.
 - `ltl/` - cała logika bez zależności od interfejsu (to ma tak zostać): `optimizer`, `duplicates`, `pipeline`, `routing`,
   `route_edit`, `costs`, `schedule`, `geo`, `ingest`/`parsers`, `storage` (SQLite), `workspace` (model planu),
