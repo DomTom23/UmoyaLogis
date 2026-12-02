@@ -1896,3 +1896,46 @@ def test_ghost_routes_are_grey_labeled_and_light():
     assert [g["label"] for g in out] == ["#2", "#4"]                       # pusta trasa pominięta
     assert out[0]["title"] == "T1 + T2" and 2 <= len(out[0]["shape"]) < 400  # uproszczona, nie 4000 punktów
     assert len(ghost_routes([(f"#{i}", "", r) for i in range(100)], limit=40)) == 40
+
+
+def test_calculator_removing_variants_and_orders_recomputes_ranking(tmp_path, monkeypatch):
+    """Usuwanie z wyszukiwania: wariant (zestaw zleceń) ginie z rankingu, usunięte zlecenie znika ze wszystkich wariantów
+    i z puli dla Workspace; „Przywróć wszystko" wraca do pełnej listy."""
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from ltl.storage import Store
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    at.run()
+    at.checkbox(key="opt_online").uncheck()
+    next(b for b in at.button if "przykład" in (b.label or "")).click()
+    at.run()
+    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    sets = lambda: ["+".join(sorted(r.variant.order_ids)) for r in at.session_state["ranked"]["ranked"]]
+    start = sets()
+    assert len(start) >= 3
+    # 1) usuń tylko pierwszy wariant: znika z rankingu, jego zlecenia zostają
+    next(b for b in at.button if (b.label or "").startswith("🗑️ Usuń tylko ten wariant")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["removed"]["variants"] == [start[0]] and start[0] not in sets() and not at.session_state["removed"]["orders"]
+    assert len(sets()) >= len(start) - 1
+    # 2) usuń zlecenie z kolejnego pierwszego wariantu: nie ma go w żadnym wariancie ani w puli dla Workspace
+    victim = at.session_state["ranked"]["ranked"][0].variant.order_ids[0]
+    at.multiselect[next(i for i, m in enumerate(at.multiselect) if (m.label or "") == "Zlecenia do usunięcia")].select(victim)
+    at.run()
+    next(b for b in at.button if (b.label or "").startswith("🗑️ Usuń zaznaczone zlecenia")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["removed"]["orders"] == [victim]
+    assert all(victim not in s.split("+") for s in sets())
+    assert victim not in {o["id"] for o in Store().get_pool("Domyślny")[0]}
+    # 3) przywróć wszystko
+    next(b for b in at.button if "Przywróć wszystko" in (b.label or "")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["removed"] == {"aid": at.session_state["removed"]["aid"], "orders": [], "variants": []}
+    assert sets() == start

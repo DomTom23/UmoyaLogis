@@ -1,6 +1,7 @@
 """Symulator Tras LTL - strona „Kalkulator” (wyszukiwanie doładunków). Uruchamia ją app.py (streamlit run app.py)."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import time
 from datetime import date, datetime, time as dtime
@@ -613,6 +614,36 @@ def _no_data_tabs(reason: str, tabs: tuple = ()) -> None:
 
 
 # ------------------------------------------------------------ współpraca z Workspace (osobna aplikacja)
+# ------------------------------------------------ usuwanie zleceń i wariantów z wyszukiwania (do końca danej analizy)
+def _removed_state(aid) -> dict:
+    """Co użytkownik usunął z wyszukiwania w bieżącej analizie: numery zleceń i warianty (zestaw zleceń). Nowa analiza = czysta lista."""
+    r = st.session_state.get("removed")
+    if not r or r["aid"] != aid:
+        r = st.session_state["removed"] = {"aid": aid, "orders": [], "variants": []}
+    return r
+
+
+def _variant_set(order_ids) -> str:
+    """Klucz wariantu do usuwania: zestaw zleceń (kolejność punktów wybiera optymalizator, więc nie jest częścią klucza)."""
+    return "+".join(sorted(order_ids))
+
+
+def _remove_cb(aid, order_ids=(), variant_sets=()) -> None:
+    r = _removed_state(aid)
+    r["orders"] = sorted(set(r["orders"]) | set(order_ids))
+    r["variants"] = sorted(set(r["variants"]) | set(variant_sets))
+
+
+def _restore_cb(aid, order_ids=None, variant_sets=None) -> None:
+    """Przywraca wskazane zlecenia/warianty; bez argumentów - wszystko."""
+    r = _removed_state(aid)
+    if order_ids is None and variant_sets is None:
+        r["orders"], r["variants"] = [], []
+        return
+    r["orders"] = [i for i in r["orders"] if i not in set(order_ids or ())]
+    r["variants"] = [x for x in r["variants"] if x not in set(variant_sets or ())]
+
+
 def _stop_early() -> None:
     """Zatrzymuje skrypt (brak danych albo wyników)."""
     st.stop()
@@ -805,6 +836,15 @@ with tab_orders:
             st.warning(f"Tabela „{save_name.strip()}” już istnieje - zaznacz „Nadpisz” albo wybierz inną nazwę.")
         except InvalidName as e:
             st.warning(str(e))
+    # usunięte ręcznie zlecenia znikają z wyszukiwania (przed oceną duplikatów: bliźniacza oferta może wtedy wejść na ich miejsce)
+    removed = _removed_state(analysis["id"])
+    if removed["orders"]:
+        orders = orders[~orders["id"].isin(removed["orders"])].reset_index(drop=True)
+        if orders.empty:
+            st.warning("Usunięto wszystkie zlecenia z wyszukiwania.")
+            st.button("♻️ Przywróć usunięte zlecenia", key="restore_all_empty", on_click=_restore_cb, args=(analysis["id"],))
+            _no_data_tabs("Wszystkie zlecenia usunięto z wyszukiwania - przywróć je w zakładce „Zlecenia”.", (tab_start, tab_variants))
+            _stop_early()
     # 1) ceny (z oferty / szacunkowe), kwalifikacja ofert dla naszego zestawu i duplikaty - jeszcze bez geokodowania
     #    (wynik pamiętany, dopóki dane i ustawienia się nie zmienią)
     orders = _classify(orders, price_rules, use_est, fleet, dup_params)
@@ -976,13 +1016,31 @@ sched_params = ScheduleParams(
     handling_h=cost.handling_h_per_stop, waypoint_h=cost.waypoint_stop_h, open_h=float(open_h), close_h=float(close_h),
     tolerance_h=tol_h, charge_idle_days=charge_idle, start_at=start_at)
 time_ctx = TimeCtx(sched_params, order_windows(orders_opt, sched_params))
-candidates, stats = _search(orders_opt, cost, opt, origin, waypoints, forced_ids, time_ctx)
+# usunięte warianty: szukamy o tyle więcej kandydatów, ile usunięto, żeby lista znów miała komplet (na miejsce usuniętych wchodzą kolejne)
+banned = frozenset(removed["variants"])
+candidates, stats = _search(orders_opt, cost, dataclasses.replace(opt, top_n=opt.top_n + len(banned)) if banned else opt,
+                            origin, waypoints, forced_ids, time_ctx)
+candidates = [c for c in candidates if _variant_set(c.order_ids) not in banned][:opt.top_n]
 
 # ------------------------------------------------------- krok 3: warianty
 with tab_variants:
     step(4, "Najlepsze doładunki i trasa", "Kombinacje zleceń na jednej naczepie, od najbardziej zyskownej - liczone po "
                                           "rzeczywistych trasach. Kliknij wiersz: jego trasa pojawi się poniżej na mapie, "
                                           "a pozostałe warianty zostaną szare.")
+    if removed["orders"] or removed["variants"]:
+        with st.expander(f"♻️ Usunięte z wyszukiwania: {len(removed['orders'])} zleceń, {len(removed['variants'])} wariantów"):
+            if removed["orders"]:
+                st.write("**Zlecenia:** " + ", ".join(removed["orders"]))
+                back_o = st.multiselect("Przywróć zlecenia", removed["orders"], key="restore_orders_pick")
+                st.button("♻️ Przywróć zaznaczone zlecenia", key="restore_orders_btn", disabled=not back_o,
+                          on_click=_restore_cb, args=(analysis["id"], back_o, ()))
+            if removed["variants"]:
+                st.write("**Warianty (zestawy zleceń):** " + "; ".join(removed["variants"]))
+                back_v = st.multiselect("Przywróć warianty", removed["variants"], key="restore_variants_pick")
+                st.button("♻️ Przywróć zaznaczone warianty", key="restore_variants_btn", disabled=not back_v,
+                          on_click=_restore_cb, args=(analysis["id"], (), back_v))
+            st.button("♻️ Przywróć wszystko", key="restore_all_btn", on_click=_restore_cb, args=(analysis["id"],),
+                      help="Wraca do pełnej listy zleceń i wariantów; ranking przeliczy się od nowa.")
     if stats["truncated"]:
         st.info("Przy tylu ofertach sprawdzono najlepsze kombinacje, a nie wszystkie możliwe (limit czasu obliczeń). "
                 "Wyniki są wiarygodne, ale żeby nie przeoczyć nic ciekawego, zawęź dane (np. filtr, mniejsze odchylenie "
@@ -1002,7 +1060,7 @@ with tab_variants:
     sig = (analysis["id"], hash(orders.drop(columns=["start_geo", "end_geo"]).to_csv()), cost, opt, provider,
            valhalla_url, ors_key, truck, route_opts, top_n, origin_sig,
            tuple((w.country, w.postal, round(w.lat, 4), round(w.lon, 4)) for w in waypoints),
-           hash(own_orders.to_csv()) if len(own_orders) else 0, sched_params)
+           hash(own_orders.to_csv()) if len(own_orders) else 0, sched_params, tuple(removed["variants"]))
     cache = st.session_state.get("ranked")
     if not cache or cache["sig"] != sig:
         bar = st.progress(0.0, text="Wyznaczanie tras po drogach dla najlepszych wariantów…")
@@ -1078,7 +1136,7 @@ with tab_variants:
         core.append("Przeprawy i tunele")
     shown_cols = [c for c in frame.columns if c not in blank] if all_cols else [c for c in core if c in frame.columns]
     event = st.dataframe(frame[shown_cols], width="stretch", hide_index=True, on_select="rerun", selection_mode="single-row",
-                         key=f"variants_table_{abs(hash((tuple(sel_vc), vq, vcodes_txt)))}", column_config={
+                         key=f"variants_table_{abs(hash((tuple(sel_vc), vq, vcodes_txt, tuple(removed['orders']), tuple(removed['variants']))))}", column_config={
                              "#": st.column_config.NumberColumn("#", width="small"),
                              "Liczba": st.column_config.NumberColumn("Liczba", width="small",
                                                                      help="Ile zleceń jedzie na naczepie."),
@@ -1148,6 +1206,24 @@ with tab_variants:
     v_clients = ", ".join(dict.fromkeys(c for i in v.order_ids if (c := client_map.get(i))))
     if v_clients:
         st.caption(f"Zleceniodawcy: {v_clients}")
+    own_ids = set(forced_ids)
+    removable = [i for i in v.order_ids if i not in own_ids]
+    with st.expander("🗑️ Usuń zlecenia lub ten wariant z wyszukiwania"):
+        st.caption("Usunięcie przelicza wszystkie warianty od nowa na zmniejszonej liście zleceń (na miejsce usuniętych wchodzą kolejne). "
+                   "Możesz to cofnąć w sekcji „Usunięte z wyszukiwania” nad tabelą.")
+        vkey_ui = abs(hash(vkey)) % 10 ** 8
+        pick = st.multiselect("Zlecenia do usunięcia", removable, key=f"rm_pick_{vkey_ui}",
+                              format_func=lambda i: f"{i} · {client_map.get(i) or '—'}",
+                              help="Zlecenia znikną ze wszystkich wariantów (np. oferta już nieaktualna).")
+        c1, c2, c3 = st.columns(3)
+        c1.button(f"🗑️ Usuń zaznaczone zlecenia ({len(pick)})", key=f"rm_orders_{vkey_ui}", disabled=not pick,
+                  on_click=_remove_cb, args=(analysis["id"], pick), width="stretch")
+        c2.button("🗑️ Usuń tylko ten wariant", key=f"rm_variant_{vkey_ui}", on_click=_remove_cb,
+                  args=(analysis["id"], (), (_variant_set(v.order_ids),)), width="stretch",
+                  help="Ukrywa tę kombinację zleceń; same zlecenia zostają dostępne w innych wariantach.")
+        c3.button("🗑️ Usuń wariant razem ze zleceniami", key=f"rm_variant_orders_{vkey_ui}", disabled=not removable,
+                  on_click=_remove_cb, args=(analysis["id"], removable), width="stretch",
+                  help="Usuwa wszystkie zlecenia tego wariantu - znikną też z innych wariantów, które ich używają.")
     with st.spinner("Wyznaczanie trasy po drogach…"):
         route = get_route(v, vias)
     ev = evaluate_route(v, route, cost, time_ctx)
@@ -1156,6 +1232,10 @@ with tab_variants:
     st.markdown("<div class='chain'>" + route_chain_html(v) + "</div>", unsafe_allow_html=True)
     ghosts = ghost_routes([(f"#{i + 1}", " + ".join(r.variant.order_ids), r.route) for i, r in enumerate(shown) if i != selected])
     event_map = route_map(v, route, vias, map_id=vkey, fit_id=vkey, height=620, key=f"map_{vkey}", ghosts=ghosts)
+    if len(shown) > 1:
+        st.caption(f"Szare linie z numerami: {len(ghosts)} z {len(shown) - 1} pozostałych wariantów z tabeli"
+                   + ("" if len(ghosts) == len(shown) - 1 else " (reszta nie ma trasy do narysowania)")
+                   + ". Warianty jadące prawie tą samą drogą co wybrany widać jako szary obrys po bokach niebieskiej linii.")
     if event_map and event_map.get("map_id") == vkey and event_map["nonce"] not in st.session_state.seen_nonce:
         st.session_state.seen_nonce.add(event_map["nonce"])
         st.session_state.vias[via_key] = apply_edit(vias, event_map, route)
