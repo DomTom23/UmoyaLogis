@@ -46,6 +46,10 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   i sortowaniem; „Dodaj” jedno kliknięcie do wybranej trasy (przez kolejkę `mutate`) albo do nowej. **Porównanie wariantów**
   (`CompareDialog.tsx`, `GET /api/routes/{id}/compare` = arkusze wszystkich wariantów trasy): tabela z najlepszym/najsłabszym w wierszu,
   zalety i wady, wykresy; otwierane z menu trasy i z panelu szczegółów.
+- **Punkt startowy trasy** (`plan["start"]` = kraj/kod/miejscowość/współrzędne, `PUT /api/variants/{id}/start`, panel „Przebieg trasy” w szufladzie):
+  własny start wariantu albo - bez niego - start pojazdu (`workspace.plan_start`). Data wyjazdu z punktu startowego = `plan["start_at"]` =
+  początek trasy; puste = automatycznie (harmonogram). W tabeli „Start/Załadunek” trasy to ta data (`build_sheet(depart=...)`), „Skąd” - własny start,
+  a bez niego koniec poprzedniej trasy. Zmiana startu czyści punkty pośrednie pierwszego odcinka.
 - **Linia przerywana na mapie** = odcinek, którego Valhalla nie wyznaczyła (`straight_legs`); powód widać na mapie i w panelu trasy
   (`map_data.error`). `routing._post_snap` po błędzie ponawia zapytanie z `radius` 2 km (punkt na drodze zamkniętej dla ciężarówek).
 - Funkcje Workspace w React (API): kolejność punktów (`PUT /stops`), punkty dodatkowe (`/waypoints`), punkty pośrednie na mapie

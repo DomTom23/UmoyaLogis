@@ -39,7 +39,7 @@ def evaluate_plan(ctx, plan: dict, vehicle: dict):
     problems = ws.validate(plan, vehicle["max_ldm"], vehicle["max_weight_t"]) if (plan["orders"] or plan["stops"]) else []
     if not plan["orders"] and not plan["stops"]:
         return None, "empty", problems
-    start = ws.vehicle_start(vehicle, ctx.geocode)
+    start = ws.plan_start(plan, vehicle, ctx.geocode)
     v = ws.to_variant(plan, start, ctx.cost)
     if v is None:
         return None, "few", problems

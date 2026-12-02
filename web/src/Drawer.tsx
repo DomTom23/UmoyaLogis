@@ -16,7 +16,7 @@ export interface DrawerActions extends StopActions {
 
 const eur = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${fmtMoney(v)} €`);
 type Tab = "summary" | "stops" | "orders" | "settings";
-const TABS: [Tab, string][] = [["summary", "Podsumowanie"], ["stops", "Kolejność punktów"], ["orders", "Dane zleceń"], ["settings", "Ustawienia"]];
+const TABS: [Tab, string][] = [["summary", "Podsumowanie"], ["stops", "Przebieg trasy"], ["orders", "Dane zleceń"], ["settings", "Ustawienia"]];
 
 export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, onClose, onCompare }: {
   route: RouteSheet; config: Config; fmt: string; scope: Scope; canPersonal: boolean; actions: DrawerActions; onClose: () => void; onCompare: () => void;
@@ -24,8 +24,7 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
   const [tab, setTab] = useState<Tab>("summary");
   const [label, setLabel] = useState(route.label);
   const [note, setNote] = useState(route.note);
-  const [startAt, setStartAt] = useState(route.start_at ?? "");
-  useEffect(() => { setLabel(route.label); setNote(route.note); setStartAt(route.start_at ?? ""); }, [route.variant_id, route.version]);
+  useEffect(() => { setLabel(route.label); setNote(route.note); }, [route.variant_id, route.version]);
   const c = route.cost, s = route.schedule, info = route.route_info;
   const margin = c?.profit ?? null;
   const other: Scope = scope === "group" ? "personal" : "group";
@@ -86,10 +85,9 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
         {tab === "settings" && (
           <>
             <label className="field">Nazwa wariantu<input value={label} maxLength={60} onChange={(e) => setLabel(e.target.value)} /></label>
-            <label className="field">Wyjazd (data i godzina) - puste = automatycznie
-              <input type="datetime-local" value={startAt} onChange={(e) => setStartAt(e.target.value)} /></label>
+            <p className="small muted">Punkt startowy i datę wyjazdu ustawisz w zakładce „Przebieg trasy”.</p>
             <label className="field">Notatka<textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} /></label>
-            <div className="row-actions"><button className="btn-sm primary" onClick={() => actions.onSaveSettings({ label, note, start_at: startAt || null })}>Zapisz ustawienia</button></div>
+            <div className="row-actions"><button className="btn-sm primary" onClick={() => actions.onSaveSettings({ label, note, start_at: route.start_at })}>Zapisz ustawienia</button></div>
 
             <h3>Kopiowanie</h3>
             <p className="small muted">Kopia tego wariantu jako nowa trasa tego samego auta w {other === "group" ? "pracy grupowej (widocznej dla wszystkich)" : "pracy osobistej (widocznej tylko dla Ciebie)"}.</p>

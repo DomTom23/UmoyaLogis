@@ -104,11 +104,14 @@ def warm_places(plans: list[dict], namer: Callable[[str, str], str], workers: in
 
 
 def build_sheet(code: str, plan: dict, ev: dict | None, km: float | None, calendar_days: float | None,
-                prev_end: dict | None, namer: Callable[[str, str], str] | None = None) -> tuple[dict, list[dict], dict]:
+                prev_end: dict | None, namer: Callable[[str, str], str] | None = None,
+                depart: date | None = None) -> tuple[dict, list[dict], dict]:
     """(wiersz trasy, wiersze zleceń, {"place", "date"} końca trasy - do łączenia z następną trasą).
 
     ``ev`` - wynik ``evaluate_route`` (None, gdy trasy nie dało się policzyć), ``km`` - długość całej trasy,
-    ``calendar_days`` - dni trasy z harmonogramu, ``prev_end`` - koniec poprzedniej trasy pojazdu (lub miejsce startu)."""
+    ``calendar_days`` - dni trasy z harmonogramu, ``prev_end`` - koniec poprzedniej trasy pojazdu (lub miejsce startu),
+    ``depart`` - data wyjazdu z punktu startowego (początek trasy); bez niej data końca poprzedniej trasy."""
+    start_place = place_label(plan["start"]["country"], plan["start"]["postal"], plan["start"].get("city", ""), namer) if plan.get("start") else None
     orders = plan["orders"]
     revenue = sum(o["price_eur"] for o in orders if not o.get("cancelled"))          # frachty zleceń nieanulowanych
     extras = sum(o.get("extra_pay_eur") or 0.0 for o in orders if o.get("cancelled"))  # dodatkowe: tylko anulowane
@@ -150,9 +153,9 @@ def build_sheet(code: str, plan: dict, ev: dict | None, km: float | None, calend
         sum(r["Dni trasy"] or 0 for r in order_rows) or None)
     route_row = {
         "Nr trasy/zlecenia": code,
-        "Skąd": (prev_end or {}).get("place") or "—", "Dokąd": end_place,
+        "Skąd": start_place or (prev_end or {}).get("place") or "—", "Dokąd": end_place,
         "Dni trasy": int(math.ceil(days - 1e-9)) if days else None,
-        "Start/Załadunek": fmt_date((prev_end or {}).get("date")), "Koniec/Rozładunek": fmt_date(end_date),
+        "Start/Załadunek": fmt_date(depart or (prev_end or {}).get("date")), "Koniec/Rozładunek": fmt_date(end_date),
         "Zleceniodawca": None,
         "Frachty (€)": revenue, "Anulowane": False, "Dodatkowe wynagrodzenie (€)": extras, "Łącznie (€)": total_rev,
         "Dyspozytor": None, "Płatność status": None, "Termin płatności": None, "Płatność do": None,

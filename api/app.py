@@ -570,8 +570,8 @@ def variant_settings(variant_id: int, b: SettingsBody, request: Request, scope: 
 @app.get("/api/variants/{variant_id}/stops", dependencies=[Depends(auth)])
 def variant_stops(variant_id: int, request: Request, fmt: str | None = None):
     svc = service()
-    vrow, _route, _routes, vehicle = _context(variant_id, request)
-    return svc.stops_data(svc.ctx(fmt), vehicle, vrow)
+    vrow, route, routes, vehicle = _context(variant_id, request)
+    return svc.stops_data(svc.ctx(fmt), vehicle, vrow, routes, route)
 
 
 class StopsBody(BaseModel):
@@ -585,6 +585,23 @@ class StopsBody(BaseModel):
 def set_stops(variant_id: int, b: StopsBody, request: Request, scope: Scope = Depends()):
     _guard_variant(variant_id, request)
     return {"version": service().apply_stops(variant_id, b.version, b.order, b.remove, b.notes, scope.user or "—")}
+
+
+class StartBody(BaseModel):
+    version: int
+    country: str | None = None            # brak kraju i kodu = start pojazdu z rejestru
+    postal: str | None = None
+    city: str = ""
+    start_at: str | None = None           # data i godzina wyjazdu z punktu startowego (puste = automatycznie)
+    format: str | None = None
+
+
+@app.put("/api/variants/{variant_id}/start", dependencies=[Depends(auth)])
+def set_start(variant_id: int, b: StartBody, request: Request, scope: Scope = Depends()):
+    _guard_variant(variant_id, request)
+    svc = service()
+    start = {"country": b.country, "postal": b.postal, "city": b.city} if (b.country or b.postal) else None
+    return {"version": svc.set_start(svc.ctx(b.format), variant_id, b.version, start, b.start_at, scope.user or "—")}
 
 
 class WaypointBody(BaseModel):

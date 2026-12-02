@@ -11,15 +11,15 @@ def test_stops_waypoints_order_data_in_drawer(make_stack, page):
     page.goto(s.api_url + "/")
     page.wait_for_selector("tr.row-route")
     page.get_by_title("Szczegóły trasy").first.click()
-    page.get_by_role("button", name="Kolejność punktów").click()
+    page.get_by_role("button", name="Przebieg trasy").click()
     page.wait_for_selector(".drawer table.stops tbody tr")
     rows = page.locator(".drawer table.stops tbody tr")
     assert rows.count() == 4
     before = [x["order_id"] for x in stops(s)]
     rows.nth(1).get_by_title("Później").click()
     assert poll(lambda: [x["order_id"] for x in stops(s)] != before)
-    page.locator(".drawer label.field:has-text('Kod pocztowy') input").fill("00-001")
-    page.locator(".drawer label.field:has-text('Miejscowość') input").fill("Warszawa")
+    page.locator(".drawer .wp-box label.field:has-text('Kod pocztowy') input").fill("00-001")
+    page.locator(".drawer .wp-box label.field:has-text('Miejscowość') input").fill("Warszawa")
     page.get_by_role("button", name="Dodaj punkt dodatkowy").click()
     assert poll(lambda: stops(s)[-1]["kind"] == "W" and stops(s)[-1]["place"].endswith("Warszawa"))
     page.once("dialog", lambda d: d.accept())

@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { ArrowDown, ArrowUp, MapPin, Plus, Trash2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowDown, ArrowUp, Flag, MapPin, Plus, Trash2 } from "lucide-react";
 import { api } from "./api";
 import type { RouteSheet, StopRow } from "./types";
 
 export interface StopActions {
   onStops: (order: number[], remove: number[], notes: Record<string, string>) => void;
+  onStart: (b: { country?: string; postal?: string; city?: string; start_at: string | null }) => void;
   onWaypoint: (w: { country: string; postal: string; city: string; note: string; position: number | null }) => void;
 }
 
@@ -15,10 +16,15 @@ const KIND: Record<string, { icon: React.ReactNode; label: string }> = {
   W: { icon: <MapPin size={14} />, label: "Punkt dodatkowy" },
 };
 
-/** Kolejność punktów trasy: przestawianie (▲▼), usuwanie, punkty dodatkowe; z harmonogramem, gdy trasę da się policzyć. */
+/** Przebieg trasy: punkt startowy z datą wyjazdu, kolejność punktów: przestawianie (▲▼), usuwanie, punkty dodatkowe; z harmonogramem, gdy trasę da się policzyć. */
 export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: string; actions: StopActions }) {
   const q = useQuery({ queryKey: ["stops", route.variant_id, route.version, fmt], queryFn: () => api.stops(route.variant_id, fmt) });
   const [wp, setWp] = useState({ country: "PL", postal: "", city: "", note: "", position: "end" });
+  const start = q.data?.start;
+  const [sp, setSp] = useState({ country: "", postal: "", city: "", at: "" });
+  useEffect(() => {
+    if (start) setSp({ country: start.country, postal: start.postal, city: start.city, at: start.start_at ?? "" });
+  }, [start?.place, start?.start_at, route.version]);   // eslint-disable-line react-hooks/exhaustive-deps
   const stops = q.data?.stops ?? [];
   const n = stops.length;
   const ident = stops.map((s) => s.index);
@@ -34,6 +40,29 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
   return (
     <div>
       {q.data?.problems.map((p, i) => <div key={i} className="alert warn">{p}</div>)}
+      <div className="start-box">
+        <h3><Flag size={15} /> Punkt startowy i wyjazd</h3>
+        <p className="small muted">Trasa zaczyna się w punkcie startowym - to jedyna data, jaką dla niego podajesz: data i godzina wyjazdu
+          jest początkiem trasy. {start?.custom ? "Ten wariant ma własny punkt startowy." : `Bez własnego punktu trasa startuje ze startu pojazdu (${start?.vehicle || "—"}).`}</p>
+        <div className="form-grid">
+          <label className="field">Kraj<input maxLength={2} value={sp.country} onChange={(e) => setSp({ ...sp, country: e.target.value })} /></label>
+          <label className="field">Kod pocztowy<input value={sp.postal} onChange={(e) => setSp({ ...sp, postal: e.target.value })} /></label>
+          <label className="field">Miejscowość<input value={sp.city} onChange={(e) => setSp({ ...sp, city: e.target.value })} /></label>
+          <label className="field">Wyjazd z punktu startowego
+            <input type="datetime-local" value={sp.at} onChange={(e) => setSp({ ...sp, at: e.target.value })} /></label>
+        </div>
+        <p className="small muted">{sp.at ? "Wyjazd ustawiony ręcznie." : `Puste = automatycznie${start?.auto_depart ? ` (teraz: ${start.auto_depart.replace("T", " ")}, tak by zdążyć na pierwszy załadunek)` : ""}.`}</p>
+        <div className="row-actions" style={{ justifyContent: "flex-start", flexWrap: "wrap" }}>
+          <button className="btn-sm primary" disabled={sp.country.length !== 2 || !sp.postal.trim()}
+                  onClick={() => actions.onStart({ country: sp.country, postal: sp.postal, city: sp.city, start_at: sp.at || null })}>Zapisz punkt startowy</button>
+          {start?.prev_end && <button className="btn-sm" title="Trasa zaczyna się tam, gdzie skończyła się poprzednia"
+                  onClick={() => setSp({ ...sp, country: start.prev_end!.country, postal: start.prev_end!.postal, city: start.prev_end!.city })}>
+            Użyj końca poprzedniej trasy ({start.prev_end.country} {start.prev_end.postal})</button>}
+          {start?.custom && <button className="btn-sm" onClick={() => actions.onStart({ start_at: sp.at || null })}>Wróć do startu pojazdu</button>}
+          {!start?.custom && <button className="btn-sm" disabled={!sp.at && !start?.start_at} onClick={() => actions.onStart({ start_at: sp.at || null })}>Zapisz tylko datę wyjazdu</button>}
+        </div>
+      </div>
+      <h3>Punkty trasy</h3>
       <p className="small muted">Przestaw punkty strzałkami (mniejszy numer = wcześniej). Usunięcie załadunku lub rozładunku usuwa całe zlecenie.
         Zmiana kolejności czyści punkty pośrednie na mapie.</p>
       {q.isLoading && <p className="small muted">Wczytywanie…</p>}
@@ -62,6 +91,7 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
         </tbody>
       </table>
 
+      <div className="wp-box">
       <h3>Punkt dodatkowy</h3>
       <p className="small muted">Miejsce do zahaczenia po drodze: magazyn, warsztat, odbiór. Współrzędne ustalamy z kodu pocztowego.</p>
       <div className="form-grid">
@@ -79,6 +109,7 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
         <button className="btn-sm primary" disabled={wp.country.length !== 2 || !wp.postal.trim()}
                 onClick={() => { actions.onWaypoint({ country: wp.country, postal: wp.postal, city: wp.city, note: wp.note, position: wp.position === "end" ? null : Number(wp.position) }); setWp({ ...wp, postal: "", city: "", note: "" }); }}>
           <Plus size={14} /> Dodaj punkt dodatkowy</button>
+      </div>
       </div>
     </div>
   );

@@ -55,5 +55,9 @@ export interface StopRow {
   index: number; kind: "L" | "U" | "W"; order_id: string; place: string; note: string; client: string; date: string | null;
   info: Record<string, string | number | null>;
 }
-export interface StopsData { stops: StopRow[]; problems: string[]; evaluated: boolean; why: string }
+export interface StartInfo {
+  custom: boolean; start_at: string | null; auto_depart: string | null; country: string; postal: string; city: string; place: string;
+  vehicle: string; prev_end: { country: string; postal: string; city: string } | null;
+}
+export interface StopsData { stops: StopRow[]; problems: string[]; evaluated: boolean; why: string; start: StartInfo }
 export interface CompareData { route_id: number; code: string; active_variant_id: number | null; variants: RouteSheet[] }

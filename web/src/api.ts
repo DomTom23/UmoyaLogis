@@ -48,6 +48,8 @@ export const api = {
   stops: (id: number, fmt: string) => req<StopsData>("GET", `/api/variants/${id}/stops` + q({ fmt })),
   setStops: (id: number, version: number, order: number[], remove: number[], notes: Record<string, string>, scope: Scope) =>
     req<{ version: number }>("PUT", `/api/variants/${id}/stops` + q({ scope }), { version, order, remove, notes }),
+  setStart: (id: number, version: number, b: { country?: string; postal?: string; city?: string; start_at?: string | null }, fmt: string, scope: Scope) =>
+    req<{ version: number }>("PUT", `/api/variants/${id}/start` + q({ scope }), { version, ...b, format: fmt }),
   addWaypoint: (id: number, version: number, w: { country: string; postal: string; city: string; note: string; position: number | null },
                 fmt: string, scope: Scope) =>
     req<{ version: number }>("POST", `/api/variants/${id}/waypoints` + q({ scope }), { version, ...w, format: fmt }),

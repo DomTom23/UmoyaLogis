@@ -210,3 +210,5 @@ table.mini { width: 100%; border-collapse: collapse; } .mini th { text-align: le
 .bar { display: block; height: 100%; } .bar-val { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .chart-legend { margin-top: 4px; } .chart-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 4px 0 10px; }
 @media (max-width: 760px) { .charts { grid-template-columns: 1fr; } .cmp-cards { grid-template-columns: 1fr !important; } }
+.start-box { background: #f8fafc; border: 1px solid var(--line); border-radius: 8px; padding: 4px 14px 12px; margin-bottom: 8px; }
+.start-box h3 { display: flex; align-items: center; gap: 6px; margin-top: 12px; }

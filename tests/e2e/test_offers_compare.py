@@ -71,3 +71,22 @@ def test_compare_variants_dialog(make_stack, page):
     assert page.get_by_text("Najwyższy zysk").count() >= 1
     page.get_by_role("button", name="Pokaż w tabeli").last.click()
     page.wait_for_selector(".cmp-table", state="detached")
+
+
+def test_edit_route_start_point_and_departure(make_stack, page):
+    s = make_stack()
+    page.goto(s.api_url + "/")
+    page.wait_for_selector("tr.row-route")
+    page.get_by_title("Szczegóły trasy").first.click()
+    page.get_by_role("button", name="Przebieg trasy").click()
+    page.wait_for_selector(".start-box:has-text('62-800')")                # domyślnie start pojazdu
+    box = page.locator(".start-box")
+    box.get_by_label("Kraj").fill("DE")
+    box.get_by_label("Kod pocztowy").fill("10115")
+    box.get_by_label("Miejscowość").fill("Berlin")
+    box.get_by_label("Wyjazd z punktu startowego").fill("2026-12-03T06:00")
+    box.get_by_role("button", name="Zapisz punkt startowy").click()
+    assert poll(lambda: s.fleet()[0]["row"]["Start/Załadunek"] == "03.12.2026" and "Berlin" in s.fleet()[0]["row"]["Skąd"])
+    page.wait_for_selector(".start-box:has-text('własny punkt startowy')")
+    box.get_by_role("button", name="Wróć do startu pojazdu").click()
+    assert poll(lambda: "Kalisz" in s.fleet()[0]["row"]["Skąd"] or "62-800" in s.fleet()[0]["row"]["Skąd"])

@@ -333,3 +333,30 @@ def test_compare_variants_and_map_error(client):
     assert all(v["cost"] and v["route_info"]["km"] > 0 and v["schedule"] for v in data["variants"])
     assert c.get("/api/routes/99999/compare").status_code == 404
     assert "error" in c.get(f"/api/variants/{route['variant_id']}/map").json()          # powód linii prostej widoczny na mapie
+
+
+def test_route_start_point_and_departure_date(client):
+    c, store, vid = client
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    vidv = route["variant_id"]
+    st = c.get(f"/api/variants/{vidv}/stops").json()["start"]
+    assert st["custom"] is False and "62-800" in st["vehicle"] and st["auto_depart"]            # domyślnie start pojazdu, wyjazd automatyczny
+    assert route["row"]["Start/Załadunek"] == st["auto_depart"][8:10] + "." + st["auto_depart"][5:7] + "." + st["auto_depart"][:4]
+    r = c.put(f"/api/variants/{vidv}/start", json={"version": route["version"], "country": "de", "postal": "10115", "city": "Berlin",
+                                                    "start_at": "2026-12-03T06:00"})
+    assert r.status_code == 200
+    sheet = c.get(f"/api/variants/{vidv}").json()
+    assert sheet["row"]["Start/Załadunek"] == "03.12.2026" and "Berlin" in sheet["row"]["Skąd"] and sheet["start_at"] == "2026-12-03T06:00"
+    st = c.get(f"/api/variants/{vidv}/stops").json()["start"]
+    assert st["custom"] is True and st["country"] == "DE" and st["place"].startswith("DE 10115") and st["start_at"] == "2026-12-03T06:00"
+    assert c.get(f"/api/variants/{vidv}/map").json()["stops"][0]["kind"] == "S"
+    # błędne dane i powrót do startu pojazdu
+    assert c.put(f"/api/variants/{vidv}/start", json={"version": r.json()["version"], "country": "DEU", "postal": "1"}).status_code == 400
+    assert c.put(f"/api/variants/{vidv}/start", json={"version": r.json()["version"], "start_at": "nie-data"}).status_code == 400
+    r2 = c.put(f"/api/variants/{vidv}/start", json={"version": r.json()["version"]})
+    assert r2.status_code == 200
+    st = c.get(f"/api/variants/{vidv}/stops").json()["start"]
+    assert st["custom"] is False and st["start_at"] is None
+    # kolejna trasa podpowiada koniec poprzedniej jako start
+    second = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    assert c.get(f"/api/variants/{second['variant_id']}/stops").json()["start"]["prev_end"]["country"] == "FR"

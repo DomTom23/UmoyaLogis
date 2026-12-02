@@ -162,8 +162,13 @@ class WorkspaceService:
         error = ""
         if plan["orders"]:
             rsh.warm_places([plan], ctx.place)
+        depart = None                                  # data wyjazdu z punktu startowego = początek trasy
+        if plan.get("start_at"):
+            depart = datetime.fromisoformat(plan["start_at"]).date()
+        elif e is not None:
+            depart = from_h(e.sch.start_h).date()
         route_row, order_rows, end = rsh.build_sheet(route["code"], plan, e.ev if e else None, e.route.km if e else None,
-                                                     calendar_days(e), prev, ctx.place)
+                                                     calendar_days(e), prev, ctx.place, depart)
         info = None
         cost = None
         sched = None
@@ -278,7 +283,46 @@ class WorkspaceService:
         side = "start" if s["kind"] == "L" else "end"
         return f"{o[f'{side}_country']} {o[f'{side}_postal']} {o[f'{side}_city']}".strip()
 
-    def stops_data(self, ctx: WsCtx, vehicle: dict, vrow: dict) -> dict:
+    def _prev_end_point(self, routes: list[dict], route: dict, selected: dict | None = None) -> dict | None:
+        """Kraj, kod i miejscowość ostatniego rozładunku poprzedniej trasy auta (propozycja punktu startowej następnej)."""
+        prev = None
+        for r in routes:
+            if r["id"] == route["id"]:
+                break
+            prev = r
+        vid = ((selected or {}).get(prev["id"]) or prev["active_variant_id"]) if prev else None
+        row = self.store.get_variant(vid) if vid else None
+        if not row:
+            return None
+        plan = self._plan(row)
+        by_id = {o["id"]: o for o in plan["orders"]}
+        for s in reversed(plan["stops"]):
+            if s["kind"] == "U" and s["order_id"] in by_id:
+                o = by_id[s["order_id"]]
+                return {"country": o["end_country"], "postal": o["end_postal"], "city": o["end_city"]}
+        return None
+
+    def set_start(self, ctx: WsCtx, variant_id: int, version: int, start: dict | None, start_at: str | None, user: str) -> int:
+        """Punkt startowy trasy i data wyjazdu z niego. ``start`` = {country, postal, city} albo None (wraca start pojazdu);
+        ``start_at`` = data i godzina wyjazdu (puste = automatycznie, tak by zdążyć na pierwszy załadunek)."""
+        new = None
+        if start:
+            country, postal = str(start.get("country", "")).strip().upper(), str(start.get("postal", "")).strip()
+            if len(country) != 2 or not postal:
+                raise ValueError("Podaj dwuliterowy kod kraju i kod pocztowy punktu startowego.")
+            lat, lon = ctx.geocode(country, postal)
+            new = {"country": country, "postal": postal, "city": str(start.get("city", "")).strip(), "lat": lat, "lon": lon}
+        if start_at:
+            datetime.fromisoformat(start_at)                      # zła data = ValueError (400)
+
+        def mutate(plan: dict) -> None:
+            if new != plan.get("start"):
+                plan["start"] = new
+                plan["vias"] = [v for v in plan["vias"] if int(v["leg"]) != 0]   # punkty pośrednie pierwszego odcinka dotyczyły starej drogi
+            plan["start_at"] = start_at or None
+        return self.edit_variant(variant_id, version, mutate, user)
+
+    def stops_data(self, ctx: WsCtx, vehicle: dict, vrow: dict, routes: list[dict] | None = None, route: dict | None = None) -> dict:
         """Punkty trasy w kolejności planu (z harmonogramem, gdy trasę da się policzyć) - do widoku „Kolejność punktów”."""
         plan = self._plan(vrow)
         e, why, problems = evaluate_plan(ctx, plan, vehicle) if (plan["orders"] or plan["stops"]) else (None, "empty", [])
@@ -298,7 +342,15 @@ class WorkspaceService:
             rows.append({"index": i, "kind": st_["kind"], "order_id": st_["order_id"], "place": self._stop_place(plan, st_),
                          "note": st_.get("note", ""), "client": (o or {}).get("client", ""),
                          "date": (o or {}).get("load_date" if st_["kind"] == "L" else "unload_date"), "info": info})
-        return jsonable({"stops": rows, "problems": problems, "evaluated": e is not None, "why": why})
+        s0 = e.v.stops[0] if e is not None and e.v.stops and e.v.stops[0].kind == "S" else None
+        custom = plan.get("start")
+        start = {"custom": bool(custom), "start_at": plan.get("start_at"),
+                 "auto_depart": from_h(e.sch.start_h).isoformat(timespec="minutes") if e is not None else None,
+                 "country": (s0.country if s0 else (custom or {}).get("country", "")), "postal": s0.postal if s0 else "",
+                 "city": s0.city if s0 else "", "place": f"{s0.country} {s0.postal} {s0.city}".strip() if s0 else "",
+                 "vehicle": f"{vehicle.get('start_country', '')} {vehicle.get('start_postal', '')} {vehicle.get('start_city', '')}".strip(),
+                 "prev_end": self._prev_end_point(routes, route) if routes and route else None}
+        return jsonable({"stops": rows, "problems": problems, "evaluated": e is not None, "why": why, "start": start})
 
     def apply_stops(self, variant_id: int, version: int, order: list[int], remove: list[int], notes: dict, user: str) -> int:
         """Nowa kolejność punktów (``order`` = dotychczasowe indeksy w nowej kolejności), usunięcia (``remove``) i uwagi punktów dodatkowych."""
