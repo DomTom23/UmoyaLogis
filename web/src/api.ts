@@ -1,4 +1,4 @@
-import type { Account, Config, MapData, PoolOrder, RegistrationMode, RegistrationSettings, RouteSheet, SavedView, Scope, SessionInfo, StopsData, TableView, Vehicle } from "./types";
+import type { Account, CompareData, Config, MapData, PoolOrder, RegistrationMode, RegistrationSettings, RouteSheet, SavedView, Scope, SessionInfo, StopsData, TableView, Vehicle } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, public data: any) {
@@ -43,6 +43,7 @@ export const api = {
   fleet: (vid: number, scope: Scope, fmt: string, selected: string) =>
     req<{ routes: RouteSheet[] }>("GET", `/api/vehicles/${vid}/fleet` + q({ scope, fmt, selected })),
   variant: (id: number, fmt: string) => req<RouteSheet>("GET", `/api/variants/${id}` + q({ fmt })),
+  compare: (rid: number, fmt: string) => req<CompareData>("GET", `/api/routes/${rid}/compare` + q({ fmt })),
   map: (id: number, fmt: string) => req<MapData>("GET", `/api/variants/${id}/map` + q({ fmt })),
   stops: (id: number, fmt: string) => req<StopsData>("GET", `/api/variants/${id}/stops` + q({ fmt })),
   setStops: (id: number, version: number, order: number[], remove: number[], notes: Record<string, string>, scope: Scope) =>

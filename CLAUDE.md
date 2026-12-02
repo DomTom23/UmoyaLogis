@@ -11,7 +11,8 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   `cd web && npm ci && npm run build` oraz `python -m playwright install chromium`; uruchomienie `python -m pytest -m e2e tests/e2e -q`
   (domyślnie wyłączone w `pytest.ini`). Własna przeglądarka: `PLAYWRIGHT_CHROMIUM_EXECUTABLE`; diagnostyka Streamlita: `E2E_KEEP_LOGS=1`.
   Po zmianach w `web/` lub `api/` uruchom je przed merge. Scenariusze: `tests/e2e/test_react_list.py` (lista, filtry, listy rozwijane,
-  widoki, eksport), `test_react_features.py` (punkty, mapa, konflikt), `test_integration.py`, `test_accounts_e2e.py`.
+  widoki, eksport), `test_react_features.py` (punkty, mapa, konflikt), `test_offers_compare.py` (lista zleceń z wyszukiwania, porównanie wariantów),
+  `test_integration.py`, `test_accounts_e2e.py`.
 - Zmienne środowiskowe: `LTL_DB_PATH` (baza SQLite, domyślnie `data/umoyalogis.db`), `LTL_GEOCACHE_PATH`, `VALHALLA_URL`,
   `APP_PASSWORD` (opcjonalne wspólne hasło), `ORS_API_KEY`.
 - Test w przeglądarce: Playwright z Chromium; do trasowania bez serwera użyj atrapy `tests/fake_valhalla.py`.
@@ -41,6 +42,12 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   „Płatne odcinki”) i CSV bieżącego widoku po stronie przeglądarki.
 - Zmiany wariantu w React idą kolejką z wersją zwracaną przez poprzednią zmianę (`mutate` w `App.tsx`) - nie obchodź jej, bo dwie szybkie
   zmiany tej samej osoby skończą się fałszywym konfliktem 409.
+- **Zakładka „Zlecenia z wyszukiwania”** (`OffersTab.tsx`): cała pula z Kalkulatora (`/api/pool`, tylko oferty spełniające warunki) z filtrami
+  i sortowaniem; „Dodaj” jedno kliknięcie do wybranej trasy (przez kolejkę `mutate`) albo do nowej. **Porównanie wariantów**
+  (`CompareDialog.tsx`, `GET /api/routes/{id}/compare` = arkusze wszystkich wariantów trasy): tabela z najlepszym/najsłabszym w wierszu,
+  zalety i wady, wykresy; otwierane z menu trasy i z panelu szczegółów.
+- **Linia przerywana na mapie** = odcinek, którego Valhalla nie wyznaczyła (`straight_legs`); powód widać na mapie i w panelu trasy
+  (`map_data.error`). `routing._post_snap` po błędzie ponawia zapytanie z `radius` 2 km (punkt na drodze zamkniętej dla ciężarówek).
 - Funkcje Workspace w React (API): kolejność punktów (`PUT /stops`), punkty dodatkowe (`/waypoints`), punkty pośrednie na mapie
   (`/vias`: add_via/move_via/remove_via/reset), dane zlecenia (`PATCH /orders/{id}/data`), kopiowanie (`/copy`), czyszczenie (`/clear`).
 

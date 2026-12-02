@@ -78,6 +78,10 @@ export function MapTab({ routes, fmt, onVia }: { routes: RouteSheet[]; fmt: stri
         })}
         <Fit points={pts} />
       </MapContainer>
+      {results.some((q) => (q.data?.straight_legs?.length ?? 0) > 0) && (
+        <div className="alert warn">Linia przerywana = odcinek liczony jako linia prosta, bo serwer tras nie wyznaczył dla niego drogi.
+          {results.map((q, i) => (q.data?.straight_legs?.length ? ` ${routes[i].code}: ${q.data.error || "brak szczegółów"}` : "")).join("")}</div>
+      )}
       <div className="legend small">
         {routes.map((r, i) => <span key={r.route_id}><i style={{ background: COLORS[i % COLORS.length] }} />{r.code}</span>)}
         <span><i className="g" /> załadunek</span><span><i className="r" /> rozładunek</span>

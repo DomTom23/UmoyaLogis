@@ -1774,3 +1774,43 @@ def test_calculator_page_loads_and_saves_pool_for_workspace(tmp_path, monkeypatc
     pool, _ = Store().get_pool("Domyślny")                                   # zlecenia z wyszukiwania dla Workspace (React) w bazie
     assert len(pool) >= 2 and {"id", "start_postal", "price_eur"} <= set(pool[0])
     assert not any("Workspace" == t.label for t in at.tabs)                  # Workspace nie jest już częścią Streamlita
+
+
+def test_valhalla_retries_with_wider_snapping_when_start_cannot_be_routed(monkeypatch):
+    """Start na drodze zamkniętej dla ciężarówek / w odciętym kawałku sieci: serwer odpowiada błędem, ale z szerszym promieniem
+    szukania drogi trasa się wyznacza (zamiast linii prostej)."""
+    from ltl import routing as R
+    calls = []
+
+    def fake_post(url, payload, headers=None, timeout=25.0):
+        calls.append(payload)
+        if not payload["locations"][0].get("radius"):
+            raise R.RoutingHTTPError('HTTP 400: {"error_code":442,"error":"No path could be found for input"}')
+        shape = R.encode_polyline([(51.7, 18.0), (52.5, 13.4)], 6) if hasattr(R, "encode_polyline") else None
+        return {"trip": {"legs": [{"shape": shape, "summary": {"length": 420.0, "time": 18000.0}, "maneuvers": []}]}}
+
+    if not hasattr(R, "encode_polyline"):
+        def enc(points, precision=6):
+            out, plat, plon = "", 0, 0
+            for lat, lon in points:
+                for v, p in ((round(lat * 10 ** precision), plat), (round(lon * 10 ** precision), plon)):
+                    d = v - p
+                    d = ~(d << 1) if d < 0 else d << 1
+                    while d >= 0x20:
+                        out += chr((0x20 | (d & 0x1F)) + 63)
+                        d >>= 5
+                    out += chr(d + 63)
+                plat, plon = round(lat * 10 ** precision), round(lon * 10 ** precision)
+            return out
+        R.encode_polyline = enc
+    monkeypatch.setattr(R, "_post", fake_post)
+    R._LEG_CACHE._d.clear()
+    pts = [{"lat": 51.7, "lon": 18.0, "type": "break"}, {"lat": 52.5, "lon": 13.4, "type": "break"}]
+    res = R.route_valhalla(pts, R.TruckProfile(), "http://x.test")
+    assert res.straight_legs == [] and res.is_real and abs(res.km - 420.0) < 1e-6
+    assert len(calls) == 2 and calls[1]["locations"][0]["radius"] == R.SNAP_RADIUS_M
+    # gdy i szersze szukanie nie pomaga - linia prosta z opisem błędu
+    monkeypatch.setattr(R, "_post", lambda *a, **k: (_ for _ in ()).throw(R.RoutingHTTPError("HTTP 400: nope")))
+    R._LEG_CACHE._d.clear()
+    res = R.route_valhalla(pts, R.TruckProfile(), "http://y.test")
+    assert res.straight_legs == [0] and "nope" in res.error

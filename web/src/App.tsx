@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Bell, CalendarDays, HelpCircle, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, Truck, User, Users } from "lucide-react";
+import { ArrowLeft, Bell, CalendarDays, HelpCircle, Inbox, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, Truck, User, Users } from "lucide-react";
 import { ApiError, api, setApiUser } from "./api";
 import { AccountsDialog, PasswordDialog } from "./AccountsDialog";
 import { AddDialog } from "./AddDialog";
 import { AuthScreen, nextUrl } from "./AuthScreen";
 import { CalendarTab } from "./CalendarTab";
+import { CompareDialog } from "./CompareDialog";
+import { OffersTab } from "./OffersTab";
 import { Ctx } from "./ctx";
 import { RouteDrawer } from "./Drawer";
 import { MapTab } from "./MapTab";
@@ -23,7 +25,7 @@ function usePersisted<T>(key: string, init: T): [T, (v: T) => void] {
 }
 
 interface Toast { id: number; level: "ok" | "warn" | "err"; text: string }
-type Tab = "lista" | "kalendarz" | "mapa";
+type Tab = "lista" | "zlecenia" | "kalendarz" | "mapa";
 
 export default function App() {
   const qc = useQueryClient();
@@ -36,6 +38,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("lista");
   const [drawerRoute, setDrawerRoute] = useState<number | null>(null);
   const [addFor, setAddFor] = useState<number | "new" | null>(null);
+  const [compareRoute, setCompareRoute] = useState<number | null>(null);
   const [vehiclesOpen, setVehiclesOpen] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [accountsOpen, setAccountsOpen] = useState(false);
@@ -91,6 +94,7 @@ export default function App() {
       qc.invalidateQueries({ queryKey: ["fleet"] });
       qc.invalidateQueries({ queryKey: ["vehicles"] });
       qc.invalidateQueries({ queryKey: ["map"] });
+      qc.invalidateQueries({ queryKey: ["compare"] });
     }
   }, [qc, toast]);
 
@@ -108,6 +112,24 @@ export default function App() {
       queues.current[r.variant_id] = next;
       return next;
     }, ok), [run]);
+
+  /** Dodanie zleceń z listy wyszukiwania jednym kliknięciem: do wybranej trasy (kolejka wersji) albo do nowej trasy. */
+  const addFromPool = useCallback(async (target: number | "new", orderIds: string[]): Promise<number | null> => {
+    const r = target === "new" ? undefined : routes.find((x) => x.route_id === target);
+    const what = orderIds.length === 1 ? `Dodano zlecenie ${orderIds[0]}` : `Dodano zlecenia (${orderIds.length})`;
+    if (r) {
+      await mutate(r, (v) => api.addOrders(r.variant_id, v, orderIds, [], effFmt, scope), `${what} do ${r.code}.`);
+      qc.invalidateQueries({ queryKey: ["pool"] });
+      return null;
+    }
+    let newId: number | null = null;
+    await run(async () => {
+      const created = await api.createRoute(vid!, scope);
+      newId = created.route_id;
+      await api.addOrders(created.variant_id, 1, orderIds, [], effFmt, scope);
+    }, `${what} do nowej trasy.`);
+    return newId;
+  }, [routes, mutate, run, effFmt, scope, vid, qc]);
 
   const ctx = useMemo(() => config.data && ({
     config: config.data,
@@ -143,6 +165,7 @@ export default function App() {
     return [
       item("Szczegóły i koszty", () => setDrawerRoute(r.route_id)),
       item("Dodaj zlecenie do tej trasy", () => setAddFor(r.route_id)),
+      item("Porównanie wariantów", () => setCompareRoute(r.route_id)),
       item("Nowy wariant (kopia tego)", () => run(async () => {
         const v = await api.addVariant(r.route_id, r.variant_id, scope);
         setSelected((s) => ({ ...s, [r.route_id]: v.variant_id }));
@@ -221,6 +244,7 @@ export default function App() {
 
         <div className="tabs">
           <button className={tab === "lista" ? "on" : ""} onClick={() => setTab("lista")}><List size={15} /> Lista</button>
+          <button className={tab === "zlecenia" ? "on" : ""} onClick={() => setTab("zlecenia")}><Inbox size={15} /> Zlecenia z wyszukiwania</button>
           <button className={tab === "kalendarz" ? "on" : ""} onClick={() => setTab("kalendarz")}><CalendarDays size={15} /> Kalendarz</button>
           <button className={tab === "mapa" ? "on" : ""} onClick={() => setTab("mapa")}><MapIcon size={15} /> Mapa</button>
         </div>
@@ -246,6 +270,7 @@ export default function App() {
                     }, "Pobrano plik Excel.")} />
                 </Ctx.Provider>
               )}
+              {tab === "zlecenia" && <OffersTab routes={routes} fmt={effFmt} busy={!vehicle} onAdd={addFromPool} />}
               {tab === "kalendarz" && <CalendarTab routes={routes} />}
               {tab === "mapa" && <MapTab routes={routes} fmt={effFmt}
                 onVia={(r, ev) => mutate(r, (v) => api.via(r.variant_id, v, ev, effFmt, scope))} />}
@@ -255,7 +280,7 @@ export default function App() {
 
       {drawer && config.data && (
         <RouteDrawer route={drawer} config={config.data} fmt={effFmt} scope={scope} canPersonal={!!account || !!user.trim()}
-          onClose={() => setDrawerRoute(null)}
+          onClose={() => setDrawerRoute(null)} onCompare={() => { setDrawerRoute(null); setCompareRoute(drawer.route_id); }}
           actions={{
             onSavePaid: (s) => mutate(drawer, (v) => api.paidSections(drawer.variant_id, v, s, scope), "Zapisano płatne odcinki."),
             onSaveSettings: (b) => mutate(drawer, (v) => api.settings(drawer.variant_id, v, b, scope), "Zapisano ustawienia wariantu."),
@@ -279,6 +304,10 @@ export default function App() {
               await api.addOrders(t.variantId, t.version, orderIds, manual, effFmt, scope);
             }, "Dodano zlecenia.");
           }} />
+      )}
+      {compareRoute !== null && (
+        <CompareDialog routeId={compareRoute} code={routes.find((r) => r.route_id === compareRoute)?.code ?? ""} fmt={effFmt}
+          onClose={() => setCompareRoute(null)} onSelect={(variantId) => setSelected((s) => ({ ...s, [compareRoute]: variantId }))} />
       )}
       {vehiclesOpen && (
         <VehiclesDialog vehicles={vehicleList} onClose={() => setVehiclesOpen(false)}

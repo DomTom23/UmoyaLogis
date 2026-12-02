@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { X } from "lucide-react";
+import { GitCompare, X } from "lucide-react";
 import { OrdersPanel } from "./OrdersPanel";
 import { PaidEditor } from "./PaidEditor";
 import { StopsPanel, type StopActions } from "./StopsPanel";
@@ -18,8 +18,8 @@ const eur = (v: number | null | undefined) => (v === null || v === undefined ? "
 type Tab = "summary" | "stops" | "orders" | "settings";
 const TABS: [Tab, string][] = [["summary", "Podsumowanie"], ["stops", "Kolejność punktów"], ["orders", "Dane zleceń"], ["settings", "Ustawienia"]];
 
-export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, onClose }: {
-  route: RouteSheet; config: Config; fmt: string; scope: Scope; canPersonal: boolean; actions: DrawerActions; onClose: () => void;
+export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, onClose, onCompare }: {
+  route: RouteSheet; config: Config; fmt: string; scope: Scope; canPersonal: boolean; actions: DrawerActions; onClose: () => void; onCompare: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("summary");
   const [label, setLabel] = useState(route.label);
@@ -38,7 +38,10 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
             <h2>{route.code}</h2>
             <div className="small muted">Wariant „{route.label}” · wersja {route.version} · zmiana: {route.updated_by || "—"}, {route.updated_at.replace("T", " ").slice(0, 16)}</div>
           </div>
-          <button className="icon-btn" onClick={onClose}><X size={18} /></button>
+          <div className="row-actions" style={{ alignItems: "center" }}>
+            {route.variants.length > 1 && <button className="btn-sm" onClick={onCompare} title="Zalety i wady wariantów tej trasy: tabela i wykresy"><GitCompare size={13} /> Porównanie wariantów</button>}
+            <button className="icon-btn" onClick={onClose}><X size={18} /></button>
+          </div>
         </header>
         <div className="drawer-tabs">
           {TABS.map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}
@@ -66,7 +69,7 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
               <p className="small">
                 {info.real ? `Trasa po drogach dla ciężarówek (${info.provider}): ${fmtInt(info.km)} km, ${info.hours.toFixed(1)} h jazdy.`
                   : `Brak routingu po drogach (${info.error || "serwer niedostępny"}) - trasa orientacyjna (linia prosta).`}
-                {info.real && info.straight_legs.length > 0 && ` Odcinki ${info.straight_legs.map((i) => i + 1).join(", ")} liczone linią prostą.`}
+                {info.real && info.straight_legs.length > 0 && ` Odcinki ${info.straight_legs.map((i) => i + 1).join(", ")} liczone linią prostą (serwer tras nie wyznaczył drogi${info.error ? `: ${info.error}` : ""}).`}
               </p>
             )}
             {s && s.late.length > 0 && <div className="alert warn">Plan nie mieści się w oknach czasowych: {s.late.map((l) => `${l.order_id} ${l.kind === "L" ? "załadunek" : "rozładunek"} (+${l.late_h.toFixed(1)} h)`).join("; ")}.</div>}

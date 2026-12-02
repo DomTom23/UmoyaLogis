@@ -235,6 +235,25 @@ def _parse_valhalla_leg(leg: dict) -> Leg:
                maneuvers=maneuvers)
 
 
+SNAP_RADIUS_M = 2000          # ponowna próba po błędzie: punkt może „przykleić się" do drogi w promieniu 2 km
+
+
+def _post_snap(url: str, payload: dict) -> dict:
+    """POST do Valhalli; gdy serwer nie umie wyznaczyć trasy (np. punkt startu leży na drodze zamkniętej dla ciężarówki albo
+    w izolowanym kawałku sieci: „No path could be found" / „No suitable edges near location"), ponawia zapytanie
+    z szerszym promieniem szukania drogi. Udane zapytania i błędy „za długi odcinek" przechodzą bez zmian."""
+    try:
+        return _post(url, payload)
+    except RoutingHTTPError as e:
+        if e.too_long or any(w in str(e).lower() for w in ("exclude", "polygon")):
+            raise
+        wide = {**payload, "locations": [{**p, "radius": SNAP_RADIUS_M, "minimum_reachability": 50} for p in payload["locations"]]}
+        try:
+            return _post(url, wide)
+        except RoutingHTTPError:
+            raise e
+
+
 def _valhalla_request(group, truck, base_url, exclude_ch: bool = False) -> Leg:
     payload = {
         "locations": [{"lat": p["lat"], "lon": p["lon"], "type": "break" if i in (0, len(group) - 1) else "through"}
@@ -249,13 +268,13 @@ def _valhalla_request(group, truck, base_url, exclude_ch: bool = False) -> Leg:
     url = base_url.rstrip("/") + "/route"
     use_exclude = exclude_ch and base_url not in _NO_EXCLUDE
     try:
-        data = _post(url, {**payload, "exclude_polygons": switzerland_exclusion_polygon()} if use_exclude else payload)
+        data = _post_snap(url, {**payload, "exclude_polygons": switzerland_exclusion_polygon()} if use_exclude else payload)
     except RoutingHTTPError as e:
         if not use_exclude or e.too_long:
             raise
         if any(w in str(e).lower() for w in ("exclude", "polygon")):
             _NO_EXCLUDE.add(base_url)       # serwer nie obsługuje wyłączania obszarów
-        data = _post(url, payload)          # ponów bez wyłączenia (Szwajcarię wykryjemy i ominiemy objazdem)
+        data = _post_snap(url, payload)      # ponów bez wyłączenia (Szwajcarię wykryjemy i ominiemy objazdem)
     try:
         legs = [_parse_valhalla_leg(leg) for leg in data["trip"]["legs"]]
     except (KeyError, TypeError) as e:

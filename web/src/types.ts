@@ -40,11 +40,11 @@ export interface Config {
 export interface PoolOrder {
   id: string; client?: string; start_country: string; start_postal: string; start_city?: string; end_country: string;
   end_postal: string; end_city?: string; load_date?: string; unload_date?: string; ldm: number; weight_t: number;
-  price_eur: number; price_used_eur?: number; distance_km?: number;
+  price_eur: number; price_used_eur?: number; distance_km?: number | null; distance_est_km?: number | null; profit_single_eur?: number | null;
 }
 export interface MapData {
   stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];
-  legs: [number, number][][]; vias: { id: number; leg: number; lat: number; lon: number }[]; straight_legs?: number[]; why: string;
+  legs: [number, number][][]; vias: { id: number; leg: number; lat: number; lon: number }[]; straight_legs?: number[]; error?: string; why: string;
 }
 export type Scope = "group" | "personal";
 export interface TableView {
@@ -56,3 +56,4 @@ export interface StopRow {
   info: Record<string, string | number | null>;
 }
 export interface StopsData { stops: StopRow[]; problems: string[]; evaluated: boolean; why: string }
+export interface CompareData { route_id: number; code: string; active_variant_id: number | null; variants: RouteSheet[] }

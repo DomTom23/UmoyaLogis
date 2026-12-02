@@ -320,3 +320,16 @@ def test_export_xlsx_layout_and_views(client):
     assert [v["name"] for v in c.get("/api/views", headers={"X-User": "Ania"}).json() if v["is_default"]] == ["Drugi"]
     c.delete("/api/views/Drugi", headers={"X-User": "Ania"})
     assert [v["name"] for v in c.get("/api/views", headers={"X-User": "Ania"}).json()] == ["Moj widok"]
+
+
+def test_compare_variants_and_map_error(client):
+    c, store, vid = client
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    new = c.post(f"/api/routes/{route['route_id']}/variants?scope=group", json={"copy_from": route["variant_id"]}).json()["variant_id"]
+    r = c.get(f"/api/routes/{route['route_id']}/compare")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["code"] == route["code"] and [v["variant_id"] for v in data["variants"]] == [route["variant_id"], new]
+    assert all(v["cost"] and v["route_info"]["km"] > 0 and v["schedule"] for v in data["variants"])
+    assert c.get("/api/routes/99999/compare").status_code == 404
+    assert "error" in c.get(f"/api/variants/{route['variant_id']}/map").json()          # powód linii prostej widoczny na mapie

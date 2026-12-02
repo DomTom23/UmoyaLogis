@@ -505,6 +505,25 @@ def variant(variant_id: int, request: Request, fmt: str | None = None):
     return svc.variant_sheet(svc.ctx(fmt), vehicle, routes, route, vrow)
 
 
+@app.get("/api/routes/{route_id}/compare", dependencies=[Depends(auth)])
+def compare_variants(route_id: int, request: Request, fmt: str | None = None):
+    """Arkusze wszystkich wariantów trasy (koszty, zysk, km, terminy) - do widoku „Porównanie wariantów"."""
+    _guard_route(route_id, request)
+    svc = service()
+    with svc.store._conn() as c:
+        row = c.execute("SELECT scope, owner, vehicle_id FROM routes WHERE id=?", (route_id,)).fetchone()
+    scope, owner, vid = row
+    routes = svc.store.list_routes(scope, owner, vid)
+    route = next(r for r in routes if r["id"] == route_id)
+    vehicle, ctx = _vehicle(vid), svc.ctx(fmt)
+    sheets = []
+    for v in svc.store.list_variants(route_id):
+        vrow = svc.store.get_variant(v["id"])
+        if vrow is not None:
+            sheets.append(svc.variant_sheet(ctx, vehicle, routes, route, vrow))
+    return {"route_id": route_id, "code": route["code"], "active_variant_id": route["active_variant_id"], "variants": sheets}
+
+
 @app.get("/api/variants/{variant_id}/map", dependencies=[Depends(auth)])
 def variant_map(variant_id: int, request: Request, fmt: str | None = None):
     svc = service()

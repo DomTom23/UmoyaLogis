@@ -222,7 +222,7 @@ class WorkspaceService:
                   "city": s.city} for s in e.v.stops]
         legs = [[[float(p[0]), float(p[1])] for p in (leg.shape or [])] for leg in e.route.legs]
         return jsonable({"stops": stops, "legs": legs, "vias": [{"id": v.id, "leg": v.leg, "lat": v.lat, "lon": v.lon} for v in e.vias],
-                         "straight_legs": list(e.route.straight_legs), "why": ""})
+                         "straight_legs": list(e.route.straight_legs), "error": e.route.error, "why": ""})
 
     # ------------------------------------------------------------ edycje z kontrolą wersji
     def edit_variant(self, variant_id: int, version: int, mutate: Callable[[dict], None], user: str) -> int:
