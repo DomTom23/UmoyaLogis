@@ -587,6 +587,14 @@ def set_stops(variant_id: int, b: StopsBody, request: Request, scope: Scope = De
     return {"version": service().apply_stops(variant_id, b.version, b.order, b.remove, b.notes, scope.user or "—")}
 
 
+@app.post("/api/variants/{variant_id}/recalc", dependencies=[Depends(auth)])
+def recalc(variant_id: int, request: Request):
+    """„Przelicz trasę ponownie": pomija zapamiętane trasy (też te policzone linią prostą po awarii serwera tras)."""
+    _guard_variant(variant_id, request)
+    service().recalc()
+    return {"ok": True}
+
+
 class StartBody(BaseModel):
     version: int
     country: str | None = None            # brak kraju i kodu = start pojazdu z rejestru

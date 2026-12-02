@@ -283,6 +283,14 @@ class WorkspaceService:
         side = "start" if s["kind"] == "L" else "end"
         return f"{o[f'{side}_country']} {o[f'{side}_postal']} {o[f'{side}_city']}".strip()
 
+    def recalc(self) -> None:
+        """Wymusza ponowne wyznaczenie tras po drogach: czyści pamięć podręczną tras i arkuszy (np. po chwilowej awarii serwera tras)."""
+        from . import routing
+        ROUTE_CACHE.clear()
+        routing._LEG_CACHE.clear()
+        with self._lock:
+            self._sheet_cache.clear()
+
     def _prev_end_point(self, routes: list[dict], route: dict, selected: dict | None = None) -> dict | None:
         """Kraj, kod i miejscowość ostatniego rozładunku poprzedniej trasy auta (propozycja punktu startowej następnej)."""
         prev = None

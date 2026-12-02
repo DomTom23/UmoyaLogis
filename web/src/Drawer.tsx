@@ -18,8 +18,8 @@ const eur = (v: number | null | undefined) => (v === null || v === undefined ? "
 type Tab = "summary" | "stops" | "orders" | "settings";
 const TABS: [Tab, string][] = [["summary", "Podsumowanie"], ["stops", "Przebieg trasy"], ["orders", "Dane zleceń"], ["settings", "Ustawienia"]];
 
-export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, onClose, onCompare }: {
-  route: RouteSheet; config: Config; fmt: string; scope: Scope; canPersonal: boolean; actions: DrawerActions; onClose: () => void; onCompare: () => void;
+export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, onClose, onCompare, onEditRoute }: {
+  route: RouteSheet; config: Config; fmt: string; scope: Scope; canPersonal: boolean; actions: DrawerActions; onClose: () => void; onCompare: () => void; onEditRoute: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("summary");
   const [label, setLabel] = useState(route.label);
@@ -79,7 +79,15 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
           </>
         )}
 
-        {tab === "stops" && <StopsPanel route={route} fmt={fmt} actions={actions} />}
+        {tab === "stops" && (
+          <>
+            <div className="edit-roads">
+              <div><b>Drogi, którymi jedziemy</b><div className="small muted">Przeciągnij fragment trasy na mapie na inną drogę - trasa i koszty przeliczą się od razu.</div></div>
+              <button className="btn-sm primary" disabled={!route.evaluated} onClick={onEditRoute}>Edytuj drogi na mapie</button>
+            </div>
+            <StopsPanel route={route} fmt={fmt} actions={actions} />
+          </>
+        )}
         {tab === "orders" && <OrdersPanel route={route} onSave={actions.onOrderData} />}
 
         {tab === "settings" && (

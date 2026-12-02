@@ -212,3 +212,14 @@ table.mini { width: 100%; border-collapse: collapse; } .mini th { text-align: le
 @media (max-width: 760px) { .charts { grid-template-columns: 1fr; } .cmp-cards { grid-template-columns: 1fr !important; } }
 .start-box { background: #f8fafc; border: 1px solid var(--line); border-radius: 8px; padding: 4px 14px 12px; margin-bottom: 8px; }
 .start-box h3 { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
+
+/* edytor przebiegu trasy */
+.editor-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; margin-top: 8px; }
+.map-wrap { position: relative; } .editor-map { height: min(66vh, 640px); min-height: 380px; border-radius: 6px; }
+.map-busy { position: absolute; z-index: 500; top: 10px; left: 50%; transform: translateX(-50%); background: #1d273b; color: #fff; padding: 6px 14px; border-radius: 16px; font-size: 13px; }
+.grab-line { cursor: grab; } .via-dot.ghost { opacity: .6; border-color: var(--blue); }
+.editor-side h4 { margin: 14px 0 6px; } .editor-side .kpis { grid-template-columns: 1fr; }
+.via-list { list-style: none; margin: 0 0 10px; padding: 0; max-height: 200px; overflow: auto; font-size: 12.5px; }
+.via-list li { display: flex; justify-content: space-between; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.edit-roads { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--blue-soft); border-radius: 8px; padding: 10px 14px; margin-bottom: 10px; }
+@media (max-width: 900px) { .editor-grid { grid-template-columns: 1fr; } }

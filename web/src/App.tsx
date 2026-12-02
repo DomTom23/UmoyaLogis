@@ -11,6 +11,7 @@ import { OffersTab } from "./OffersTab";
 import { Ctx } from "./ctx";
 import { RouteDrawer } from "./Drawer";
 import { MapTab } from "./MapTab";
+import { RouteEditor } from "./RouteEditor";
 import { RoutesTable } from "./RoutesTable";
 import { VehiclesDialog } from "./VehiclesDialog";
 import { buildRows, type TRow } from "./rows";
@@ -39,6 +40,7 @@ export default function App() {
   const [drawerRoute, setDrawerRoute] = useState<number | null>(null);
   const [addFor, setAddFor] = useState<number | "new" | null>(null);
   const [compareRoute, setCompareRoute] = useState<number | null>(null);
+  const [editRoute, setEditRoute] = useState<number | null>(null);
   const [vehiclesOpen, setVehiclesOpen] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [accountsOpen, setAccountsOpen] = useState(false);
@@ -165,6 +167,7 @@ export default function App() {
     return [
       item("Szczegóły i koszty", () => setDrawerRoute(r.route_id)),
       item("Dodaj zlecenie do tej trasy", () => setAddFor(r.route_id)),
+      item("Edytuj przebieg trasy (drogi na mapie)", () => setEditRoute(r.route_id)),
       item("Porównanie wariantów", () => setCompareRoute(r.route_id)),
       item("Nowy wariant (kopia tego)", () => run(async () => {
         const v = await api.addVariant(r.route_id, r.variant_id, scope);
@@ -272,8 +275,7 @@ export default function App() {
               )}
               {tab === "zlecenia" && <OffersTab routes={routes} fmt={effFmt} busy={!vehicle} onAdd={addFromPool} />}
               {tab === "kalendarz" && <CalendarTab routes={routes} />}
-              {tab === "mapa" && <MapTab routes={routes} fmt={effFmt}
-                onVia={(r, ev) => mutate(r, (v) => api.via(r.variant_id, v, ev, effFmt, scope))} />}
+              {tab === "mapa" && <MapTab routes={routes} fmt={effFmt} onEdit={setEditRoute} />}
             </>
           )}
       </main>
@@ -281,6 +283,7 @@ export default function App() {
       {drawer && config.data && (
         <RouteDrawer route={drawer} config={config.data} fmt={effFmt} scope={scope} canPersonal={!!account || !!user.trim()}
           onClose={() => setDrawerRoute(null)} onCompare={() => { setDrawerRoute(null); setCompareRoute(drawer.route_id); }}
+          onEditRoute={() => { setDrawerRoute(null); setEditRoute(drawer.route_id); }}
           actions={{
             onSavePaid: (s) => mutate(drawer, (v) => api.paidSections(drawer.variant_id, v, s, scope), "Zapisano płatne odcinki."),
             onSaveSettings: (b) => mutate(drawer, (v) => api.settings(drawer.variant_id, v, b, scope), "Zapisano ustawienia wariantu."),
@@ -306,6 +309,12 @@ export default function App() {
             }, "Dodano zlecenia.");
           }} />
       )}
+      {editRoute !== null && routes.find((r) => r.route_id === editRoute) && (() => {
+        const r = routes.find((x) => x.route_id === editRoute)!;
+        return <RouteEditor route={r} fmt={effFmt} onClose={() => setEditRoute(null)}
+          onVia={(ev) => mutate(r, (v) => api.via(r.variant_id, v, ev, effFmt, scope))}
+          onRecalc={() => run(async () => { await api.recalc(r.variant_id); }, "Trasa przeliczona ponownie.")} />;
+      })()}
       {compareRoute !== null && (
         <CompareDialog routeId={compareRoute} code={routes.find((r) => r.route_id === compareRoute)?.code ?? ""} fmt={effFmt}
           onClose={() => setCompareRoute(null)} onSelect={(variantId) => setSelected((s) => ({ ...s, [compareRoute]: variantId }))} />

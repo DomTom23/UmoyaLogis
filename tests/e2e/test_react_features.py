@@ -43,19 +43,25 @@ def test_map_vias_add_drag_remove(make_stack, page):
     page.get_by_role("button", name="Mapa").click()
     page.wait_for_selector(".leaflet-container")
     page.locator(".map-bar select").select_option(index=1)
-    page.wait_for_selector("path.leaflet-interactive")
+    page.get_by_role("button", name="Edytuj drogi na mapie").click()      # edytor przebiegu trasy (okno z mapą)
+    page.wait_for_selector(".route-editor path.leaflet-interactive")
     pt = None
     for _ in range(20):                                       # czekamy, aż dojdzie warstwa klikalna (pogrubiona linia trasy)
         pt = page.evaluate("""() => {
-          const paths=[...document.querySelectorAll('path.leaflet-interactive')].filter(p=>p.getAttribute('stroke-width')==='16');
+          const paths=[...document.querySelectorAll('path.leaflet-interactive')].filter(p=>p.getAttribute('stroke-width')==='18');
           if(!paths.length) return null; const p=paths[0]; const q=p.getPointAtLength(p.getTotalLength()/2); const m=p.getScreenCTM();
           return {x: m.a*q.x+m.c*q.y+m.e, y: m.b*q.x+m.d*q.y+m.f}; }""")
         if pt:
             break
         page.wait_for_timeout(300)
     assert pt
-    page.mouse.click(pt["x"], pt["y"])                          # klik w linię trasy = nowy punkt pośredni
+    page.mouse.move(pt["x"], pt["y"])                           # przeciągnięcie fragmentu linii = nowy punkt pośredni
+    page.mouse.down()
+    page.mouse.move(pt["x"] + 15, pt["y"] + 15, steps=3)
+    page.mouse.move(pt["x"] + 40, pt["y"] - 30, steps=6)
+    page.mouse.up()
     assert poll(lambda: len(vias()) == 1)
+    page.wait_for_selector(".via-list li")                      # punkt widać też na liście z boku
     first = vias()[0]
     dot = page.locator(".via-dot").first
     dot.wait_for()
@@ -67,8 +73,12 @@ def test_map_vias_add_drag_remove(make_stack, page):
     page.mouse.move(cx + 70, cy - 50, steps=8)
     page.mouse.up()
     assert poll(lambda: vias() and (vias()[0]["lat"], vias()[0]["lon"]) != (first["lat"], first["lon"]))   # przeciągnięcie zmienia przebieg
+    km_before = s.fleet()[0]["route_info"]["km"]
     page.locator(".via-dot").first.click(button="right")                                                  # prawy przycisk usuwa punkt
     assert poll(lambda: vias() == [])
+    assert s.fleet()[0]["route_info"]["km"] != km_before                                                  # trasa przeliczona na nowo
+    page.get_by_role("button", name="Przelicz trasę ponownie").click()
+    page.wait_for_selector(".toast.ok:has-text('przeliczona')")
 
 
 def test_concurrent_edit_conflict_warns_and_does_not_overwrite(make_stack, browser):

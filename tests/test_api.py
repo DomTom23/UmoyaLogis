@@ -357,6 +357,7 @@ def test_route_start_point_and_departure_date(client):
     assert r2.status_code == 200
     st = c.get(f"/api/variants/{vidv}/stops").json()["start"]
     assert st["custom"] is False and st["start_at"] is None
+    assert c.post(f"/api/variants/{vidv}/recalc").status_code == 200
     # kolejna trasa podpowiada koniec poprzedniej jako start
     second = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
     assert c.get(f"/api/variants/{second['variant_id']}/stops").json()["start"]["prev_end"]["country"] == "FR"

@@ -46,6 +46,10 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   i sortowaniem; „Dodaj” jedno kliknięcie do wybranej trasy (przez kolejkę `mutate`) albo do nowej. **Porównanie wariantów**
   (`CompareDialog.tsx`, `GET /api/routes/{id}/compare` = arkusze wszystkich wariantów trasy): tabela z najlepszym/najsłabszym w wierszu,
   zalety i wady, wykresy; otwierane z menu trasy i z panelu szczegółów.
+- **Edytor przebiegu trasy** (`RouteEditor.tsx`, okno z mapą jednej trasy; otwierany z menu trasy, z panelu „Przebieg trasy” i z zakładki Mapa):
+  jak w Kalkulatorze - przeciągnięcie fragmentu linii na inną drogę dodaje punkt pośredni (`/vias`), po czym trasa i koszty przeliczają się
+  od razu; punkty przesuwa się przeciągnięciem, usuwa dwuklikiem/PPM; „Przelicz trasę ponownie” (`POST /variants/{id}/recalc`) czyści
+  pamięć podręczną tras (np. po chwilowej awarii Valhalli). Zakładka Mapa to tylko podgląd wszystkich tras.
 - **Punkt startowy trasy** (`plan["start"]` = kraj/kod/miejscowość/współrzędne, `PUT /api/variants/{id}/start`, panel „Przebieg trasy” w szufladzie):
   własny start wariantu albo - bez niego - start pojazdu (`workspace.plan_start`). Data wyjazdu z punktu startowego = `plan["start_at"]` =
   początek trasy; puste = automatycznie (harmonogram). W tabeli „Start/Załadunek” trasy to ta data (`build_sheet(depart=...)`), „Skąd” - własny start,
