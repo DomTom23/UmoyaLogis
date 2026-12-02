@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Bell, CalendarDays, HelpCircle, Inbox, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, Truck, User, Users } from "lucide-react";
 import { ApiError, api, setApiUser } from "./api";
@@ -6,17 +6,20 @@ import { AccountsDialog, PasswordDialog } from "./AccountsDialog";
 import { AddDialog } from "./AddDialog";
 import { AuthScreen, nextUrl } from "./AuthScreen";
 import { CalendarTab } from "./CalendarTab";
-import { CompareDialog } from "./CompareDialog";
 import { OffersTab } from "./OffersTab";
 import { Ctx } from "./ctx";
 import { RouteDrawer } from "./Drawer";
-import { MapTab } from "./MapTab";
-import { RouteEditor } from "./RouteEditor";
 import { RoutesTable } from "./RoutesTable";
 import { VehiclesDialog } from "./VehiclesDialog";
 import { buildRows, type TRow } from "./rows";
 import { initials } from "./format";
 import type { PaidSection, RouteSheet, Scope } from "./types";
+
+// ciężkie widoki z mapą (Leaflet) i wykresami ładują się dopiero przy pierwszym użyciu - lista tras startuje szybciej
+const MapTab = lazy(() => import("./MapTab").then((m) => ({ default: m.MapTab })));
+const RouteEditor = lazy(() => import("./RouteEditor").then((m) => ({ default: m.RouteEditor })));
+const CompareDialog = lazy(() => import("./CompareDialog").then((m) => ({ default: m.CompareDialog })));
+const Loading = () => <div className="empty">Ładowanie widoku…</div>;
 
 function usePersisted<T>(key: string, init: T): [T, (v: T) => void] {
   const [v, setV] = useState<T>(() => {
@@ -143,6 +146,22 @@ export default function App() {
     dispatchers: [...new Set(routes.flatMap((r) => r.children.map((c) => String(c["Dyspozytor"] ?? ""))).concat(user.trim() ? [user.trim()] : []).filter(Boolean))],
     onSelectVariant: (routeId: number, variantId: number) => setSelected((s) => ({ ...s, [routeId]: variantId })),
   }), [config.data, run, mutate, scope, routes, user]);
+
+  // Esc zamyka najwyższe okno: edytor trasy, porównanie, dodawanie, pojazdy, konta, hasło albo szufladę trasy
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || (e.target as HTMLElement | null)?.closest?.(".leaflet-container")) return;
+      if (editRoute !== null) setEditRoute(null);
+      else if (compareRoute !== null) setCompareRoute(null);
+      else if (addFor !== null) setAddFor(null);
+      else if (vehiclesOpen) setVehiclesOpen(false);
+      else if (accountsOpen) setAccountsOpen(false);
+      else if (passwordOpen) setPasswordOpen(false);
+      else if (drawerRoute !== null) setDrawerRoute(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [editRoute, compareRoute, addFor, vehiclesOpen, accountsOpen, passwordOpen, drawerRoute]);
 
   if (session.isLoading) return <div className="boot">Ładowanie…</div>;
   if (session.data && !authed) return <AuthScreen session={session.data} onDone={() => qc.invalidateQueries({ queryKey: ["session"] })} />;
@@ -275,7 +294,7 @@ export default function App() {
               )}
               {tab === "zlecenia" && <OffersTab routes={routes} fmt={effFmt} busy={!vehicle} onAdd={addFromPool} />}
               {tab === "kalendarz" && <CalendarTab routes={routes} />}
-              {tab === "mapa" && <MapTab routes={routes} fmt={effFmt} onEdit={setEditRoute} />}
+              {tab === "mapa" && <Suspense fallback={<Loading />}><MapTab routes={routes} fmt={effFmt} onEdit={setEditRoute} /></Suspense>}
             </>
           )}
       </main>
@@ -311,13 +330,15 @@ export default function App() {
       )}
       {editRoute !== null && routes.find((r) => r.route_id === editRoute) && (() => {
         const r = routes.find((x) => x.route_id === editRoute)!;
-        return <RouteEditor route={r} fmt={effFmt} onClose={() => setEditRoute(null)}
-          onVia={(ev) => mutate(r, (v) => api.via(r.variant_id, v, ev, effFmt, scope))}
-          onRecalc={() => run(async () => { await api.recalc(r.variant_id); }, "Trasa przeliczona ponownie.")} />;
+        return <Suspense fallback={<div className="modal-shade"><div className="modal"><Loading /></div></div>}>
+          <RouteEditor route={r} fmt={effFmt} onClose={() => setEditRoute(null)}
+            onVia={(ev) => mutate(r, (v) => api.via(r.variant_id, v, ev, effFmt, scope))}
+            onRecalc={() => run(async () => { await api.recalc(r.variant_id); }, "Trasa przeliczona ponownie.")} /></Suspense>;
       })()}
       {compareRoute !== null && (
-        <CompareDialog routeId={compareRoute} code={routes.find((r) => r.route_id === compareRoute)?.code ?? ""} fmt={effFmt}
-          onClose={() => setCompareRoute(null)} onSelect={(variantId) => setSelected((s) => ({ ...s, [compareRoute]: variantId }))} />
+        <Suspense fallback={<div className="modal-shade"><div className="modal"><Loading /></div></div>}>
+          <CompareDialog routeId={compareRoute} code={routes.find((r) => r.route_id === compareRoute)?.code ?? ""} fmt={effFmt}
+            onClose={() => setCompareRoute(null)} onSelect={(variantId) => setSelected((s) => ({ ...s, [compareRoute]: variantId }))} /></Suspense>
       )}
       {vehiclesOpen && (
         <VehiclesDialog vehicles={vehicleList} onClose={() => setVehiclesOpen(false)}

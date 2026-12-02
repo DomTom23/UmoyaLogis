@@ -149,7 +149,7 @@ class WorkspaceService:
                     if len(self._sheet_cache) > 400:
                         self._sheet_cache.clear()
                     self._sheet_cache[key] = hit
-        out = copy.deepcopy(hit)
+        out = dict(hit)          # płytka kopia: poniżej nadpisujemy tylko pola najwyższego poziomu, a zagnieżdżone dane są tylko do odczytu
         variants = self.store.list_variants(route["id"])
         out["route_id"], out["code"], out["seq"] = route["id"], route["code"], route["seq"]
         out["active_variant_id"] = route["active_variant_id"]

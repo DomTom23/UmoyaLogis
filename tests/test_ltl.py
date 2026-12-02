@@ -1939,3 +1939,13 @@ def test_calculator_removing_variants_and_orders_recomputes_ranking(tmp_path, mo
     assert not at.exception, [e.value for e in at.exception]
     assert at.session_state["removed"] == {"aid": at.session_state["removed"]["aid"], "orders": [], "variants": []}
     assert sets() == start
+
+
+def test_in_switzerland_bbox_prefilter_gives_same_result_as_full_ray_casting():
+    import numpy as np
+    from ltl import regions as R
+    rng = np.random.default_rng(3)
+    lat, lon = rng.uniform(44, 49, 20000), rng.uniform(4, 13, 20000)
+    assert (R.in_switzerland(lat, lon) == R._ray_cast(lat, lon)).all()
+    assert R.in_switzerland([46.8, 52.5], [8.2, 13.4]).tolist() == [True, False]            # Szwajcaria / Berlin
+    assert R.in_switzerland([], []).shape == (0,) and not R.shape_in_switzerland([])

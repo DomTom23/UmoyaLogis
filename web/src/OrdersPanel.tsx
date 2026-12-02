@@ -20,7 +20,7 @@ export function OrdersPanel({ route, onSave }: {
     <div>
       <p className="small muted">Popraw dane zlecenia: kody pocztowe, daty, LDM, wagę, cenę. Po zmianie kraju lub kodu położenie ustalamy od nowa, a punkty
         pośrednie na mapie są czyszczone.</p>
-      <table className="mini">
+      <div className="x-scroll"><table className="mini">
         <thead><tr><th>Zlecenie</th><th>Skąd → Dokąd</th><th>Daty</th><th>LDM / t</th><th>Fracht</th><th /></tr></thead>
         <tbody>
           {route.children.map((o) => (
@@ -34,7 +34,7 @@ export function OrdersPanel({ route, onSave }: {
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
       {route.children.length === 0 && <p className="muted">Brak zleceń w wariancie.</p>}
       {edit && <OrderForm route={route} order={edit.order} onClose={() => setEdit(null)} onSave={(f) => { setEdit(null); onSave(edit.order.order_id, f); }} />}
     </div>

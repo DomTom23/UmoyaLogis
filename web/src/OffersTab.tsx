@@ -114,10 +114,10 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
         <button className="btn-sm primary" disabled={!sel.length || adding || busy} onClick={() => add(sel)}>Dodaj zaznaczone ({sel.length}) do {targetCode}</button>
       </div>
       <div className="offers-filters">
-        <input className="search" placeholder="Szukaj: nr, zleceniodawca, kod, miasto" value={f.q} onChange={(e) => set("q", e.target.value)} />
-        <label>Załadunek<select value={f.fromCountry} onChange={(e) => set("fromCountry", e.target.value)}><option value="">wszystkie kraje</option>
+        <input className="search" placeholder="Szukaj: nr, klient, kod, miasto" value={f.q} onChange={(e) => set("q", e.target.value)} />
+        <label>Załadunek<select value={f.fromCountry} onChange={(e) => set("fromCountry", e.target.value)}><option value="">wszystkie</option>
           {countries.from.map((c) => <option key={c}>{c}</option>)}</select></label>
-        <label>Rozładunek<select value={f.toCountry} onChange={(e) => set("toCountry", e.target.value)}><option value="">wszystkie kraje</option>
+        <label>Rozładunek<select value={f.toCountry} onChange={(e) => set("toCountry", e.target.value)}><option value="">wszystkie</option>
           {countries.to.map((c) => <option key={c}>{c}</option>)}</select></label>
         <label>Załadunek od<input type="date" value={f.dateFrom} onChange={(e) => set("dateFrom", e.target.value)} /></label>
         <label>do<input type="date" value={f.dateTo} onChange={(e) => set("dateTo", e.target.value)} /></label>

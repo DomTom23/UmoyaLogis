@@ -30,7 +30,7 @@ export function CalendarTab({ routes }: { routes: RouteSheet[] }) {
         </div>
         {items.map((it) => (
           <div key={it.id} className={`cal-row ${it.route ? "route" : ""}`}>
-            <div className="cal-label" title={it.label}>{it.label}</div>
+            <div className="cal-label" title={it.label}><span>{it.label}</span></div>
             <div className="cal-days" style={{ gridTemplateColumns: `repeat(${days}, minmax(34px, 1fr))`, "--n": days } as React.CSSProperties}>
               {it.from && it.to && <div className={`bar ${it.route ? "r" : "o"}`}
                 style={{ gridColumn: `${Math.round((it.from.getTime() - min) / DAY) + 1} / ${Math.round((it.to.getTime() - min) / DAY) + 2}` }} />}

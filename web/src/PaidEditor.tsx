@@ -13,7 +13,7 @@ export function PaidEditor({ sections, kinds, onSave, compact }: {
   return (
     <div className={compact ? "paid compact" : "paid"}>
       {paid.length > 0 && (
-        <table className="mini">
+        <div className="x-scroll"><table className="mini">
           <thead><tr><th>Rodzaj</th><th>Odcinek / opis</th><th>Koszt (€)</th><th /></tr></thead>
           <tbody>
             {paid.map((p, i) => (
@@ -25,7 +25,7 @@ export function PaidEditor({ sections, kinds, onSave, compact }: {
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       )}
       <div className="row-actions">
         <button className="btn-sm" onClick={() => setPaid([...paid, { kind: kinds[0], name: "", cost_eur: 0 }])}><Plus size={14} /> Dodaj płatny odcinek</button>

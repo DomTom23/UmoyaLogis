@@ -14,18 +14,18 @@ a { cursor: pointer; }
 .login input { padding: 9px 11px; border: 1px solid var(--line); border-radius: 6px; }
 
 /* górny pasek */
-.topbar { height: 68px; background: #fff; border-bottom: 1px solid var(--line); display: flex; align-items: center;
+.topbar { min-height: 68px; flex-wrap: wrap; gap: 8px 16px; padding-top: 8px; padding-bottom: 8px; background: #fff; border-bottom: 1px solid var(--line); display: flex; align-items: center;
   justify-content: space-between; padding: 0 24px; position: sticky; top: 0; z-index: 30; }
 .top-title { display: flex; align-items: center; gap: 8px; font-size: 18px; color: var(--ink); }
 .top-title svg { color: var(--muted); }
-.top-right { display: flex; align-items: center; gap: 10px; }
+.top-left { display: flex; align-items: center; gap: 12px; } .top-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .seg button { border: 0; background: #fff; padding: 6px 12px; cursor: pointer; }
 .seg button.on { background: var(--blue-soft); color: var(--blue); font-weight: 600; }
 .user-box { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 6px; padding: 0 9px; height: 34px; }
 .user-box input { border: 0; outline: 0; width: 130px; background: transparent; }
 .sel { border: 1px solid var(--line); border-radius: 6px; background: #fff; height: 34px; padding: 0 8px; }
-.sel.wide { min-width: 280px; }
+.sel.wide { min-width: 280px; max-width: 100%; }
 .icon-btn { display: inline-grid; place-items: center; width: 34px; height: 34px; border: 1px solid transparent; background: transparent;
   border-radius: 6px; cursor: pointer; color: #475569; }
 .icon-btn:hover { background: #eef1f6; } .icon-btn.on { border-color: var(--blue); color: var(--blue); background: var(--blue-soft); }
@@ -35,29 +35,29 @@ a { cursor: pointer; }
 .page { padding: 18px 24px 80px; max-width: 100%; }
 .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 12px; }
 .crumbs a { color: var(--blue); } .crumbs span { margin: 0 6px; }
-.page-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; margin-bottom: 14px; }
+.page-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px 20px; margin-bottom: 14px; flex-wrap: wrap; }
 h1 { margin: 0; font-size: 22px; font-weight: 600; } .page-head p { margin: 2px 0 0; color: var(--muted); }
-.head-actions { display: flex; gap: 8px; }
-.btn { display: inline-flex; align-items: center; gap: 7px; height: 40px; padding: 0 16px; border: 1px solid #c6ccd8; background: #fff;
+.head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn { white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; height: 40px; padding: 0 16px; border: 1px solid #c6ccd8; background: #fff;
   border-radius: 6px; cursor: pointer; font-weight: 600; }
 .btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; } .btn.primary:hover { background: var(--blue-d); }
 .btn:disabled { opacity: .5; cursor: default; }
-.btn-sm { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 11px; border: 1px solid #c6ccd8; border-radius: 6px; background: #fff; cursor: pointer; }
+.btn-sm { white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 11px; border: 1px solid #c6ccd8; border-radius: 6px; background: #fff; cursor: pointer; }
 .btn-sm.primary { background: var(--blue); border-color: var(--blue); color: #fff; } .btn-sm:disabled { opacity: .5; }
-.vehicle-bar { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
+.vehicle-bar { display: flex; align-items: center; gap: 8px 14px; margin-bottom: 10px; flex-wrap: wrap; }
 .vehicle-bar label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .hint { background: var(--blue-soft); color: #1d4f9c; padding: 10px 14px; border-radius: 6px; margin-bottom: 10px; }
 
 /* zakładki Lista / Kalendarz / Mapa */
-.tabs { display: flex; gap: 22px; border-bottom: 1px solid transparent; margin: 8px 0 14px 8px; }
+.tabs { overflow-x: auto; white-space: nowrap; display: flex; gap: 22px; border-bottom: 1px solid transparent; margin: 8px 0 14px 8px; }
 .tabs button { display: inline-flex; align-items: center; gap: 7px; background: none; border: 0; padding: 9px 4px; cursor: pointer; color: #475569;
   font-size: 15px; border-bottom: 2px solid transparent; }
 .tabs button.on { color: var(--blue); border-bottom-color: var(--blue); }
 
 /* karta z tabelą */
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
-.card-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; }
-.toolbar { display: flex; align-items: center; gap: 8px; }
+.card-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; flex-wrap: wrap; gap: 8px 16px; }
+.toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .card-foot { display: flex; justify-content: center; align-items: center; gap: 14px; padding: 12px; border-top: 1px solid var(--line); }
 .pop-wrap { position: relative; }
 .popover { position: absolute; z-index: 40; right: 0; top: 36px; background: #fff; border: 1px solid var(--line); border-radius: 8px;
@@ -102,7 +102,7 @@ thead .sticky-l, thead .sticky-r { z-index: 7; background: #fff; }
 
 /* szuflada szczegółów */
 .drawer-shade { position: fixed; inset: 0; background: rgba(15,23,42,.35); z-index: 60; }
-.drawer { position: absolute; right: 0; top: 0; bottom: 0; width: min(640px, 100vw); background: #fff; overflow: auto; padding: 22px 26px 40px; box-shadow: -10px 0 40px rgba(15,23,42,.18); }
+.drawer { position: absolute; right: 0; top: 0; bottom: 0; width: min(780px, 100vw); background: #fff; overflow: auto; padding: 22px 26px 40px; box-shadow: -10px 0 40px rgba(15,23,42,.18); }
 .drawer header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px; } .drawer h2 { margin: 2px 0 4px; }
 .drawer h3 { margin: 22px 0 6px; font-size: 15px; }
 .kpis { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin: 10px 0; }
@@ -128,10 +128,10 @@ table.mini { width: 100%; border-collapse: collapse; } .mini th { text-align: le
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
 
 /* kalendarz */
-.cal { overflow: auto; padding: 10px; } .cal-head, .cal-row { display: grid; grid-template-columns: 230px 1fr; align-items: center; }
-.cal-label { padding: 6px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; } .cal-row.route .cal-label { font-weight: 600; }
+.cal { overflow: auto; padding: 10px; } .cal-head, .cal-row { display: grid; grid-template-columns: 260px 1fr; align-items: center; }
+.cal-label { padding: 3px 10px; font-size: 12.5px; line-height: 1.25; } .cal-label span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; } .cal-row.route .cal-label { font-weight: 600; }
 .cal-days { display: grid; } .cal-head .cal-days div { text-align: center; font-size: 11px; color: var(--muted); border-left: 1px solid var(--line); padding: 4px 0; } .cal-head .wk { background: #f6f7fa; }
-.cal-row .cal-days { background-image: linear-gradient(to right, var(--line) 1px, transparent 1px); background-size: calc(100% / var(--n, 1)) 100%; height: 30px; align-items: center; }
+.cal-row .cal-days { background-image: linear-gradient(to right, var(--line) 1px, transparent 1px); background-size: calc(100% / var(--n, 1)) 100%; height: 38px; align-items: center; }
 .bar { height: 18px; border-radius: 4px; margin: 0 2px; } .bar.r { background: var(--blue); } .bar.o { background: #93c5fd; height: 12px; }
 .cal-row { border-top: 1px solid var(--line); }
 
@@ -225,3 +225,17 @@ table.mini { width: 100%; border-collapse: collapse; } .mini th { text-align: le
 @media (max-width: 900px) { .editor-grid { grid-template-columns: 1fr; } }
 
 .leaflet-container { position: relative; z-index: 0; }   /* mapa pod oknami dialogowymi (panele Leaflet mają z-index do 1000) */
+
+/* tabele w szufladzie przewijają się w poziomie zamiast wychodzić poza panel; nagłówki tabeli: sortowanie klikiem */
+.x-scroll { overflow-x: auto; max-width: 100%; } .x-scroll table { min-width: 100%; }
+.grid th.sortable { cursor: pointer; user-select: none; } .sort-ind { color: var(--blue); }
+.filter.narrow { padding: 0 4px; } .filter.narrow input { text-align: center; }
+.user-box input { min-width: 0; }
+@media (max-width: 900px) {
+  .topbar { padding-left: 12px; padding-right: 12px; } .page { padding: 12px 12px 60px; }
+  .user-box input { width: 100px; } .sel.wide { min-width: 0; width: 100%; }
+  .vehicle-bar label { width: 100%; } .vehicle-bar select { flex: 1; }
+  .drawer { padding: 16px 14px 30px; } .modal { padding: 16px 14px; }
+  .offers-filters .search { width: 100%; } .offers-bar { gap: 8px; }
+  .tabs { gap: 14px; margin-left: 0; }
+}

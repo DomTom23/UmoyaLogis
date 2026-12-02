@@ -12,7 +12,7 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   (domyślnie wyłączone w `pytest.ini`). Własna przeglądarka: `PLAYWRIGHT_CHROMIUM_EXECUTABLE`; diagnostyka Streamlita: `E2E_KEEP_LOGS=1`.
   Po zmianach w `web/` lub `api/` uruchom je przed merge. Scenariusze: `tests/e2e/test_react_list.py` (lista, filtry, listy rozwijane,
   widoki, eksport), `test_react_features.py` (punkty, mapa, konflikt), `test_offers_compare.py` (lista zleceń z wyszukiwania, porównanie wariantów),
-  `test_integration.py`, `test_accounts_e2e.py`.
+  `test_integration.py`, `test_accounts_e2e.py`, `test_layout.py` (brak ucinania tekstu i poziomego przewijania strony przy 1280/800/390 px, Esc zamyka okna).
 - Zmienne środowiskowe: `LTL_DB_PATH` (baza SQLite, domyślnie `data/umoyalogis.db`), `LTL_GEOCACHE_PATH`, `VALHALLA_URL`,
   `APP_PASSWORD` (opcjonalne wspólne hasło), `ORS_API_KEY`.
 - Test w przeglądarce: Playwright z Chromium; do trasowania bez serwera użyj atrapy `tests/fake_valhalla.py`.
@@ -23,6 +23,9 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
 - `web/` - React + TypeScript (Vite), tabela `@tanstack/react-table` (drzewo trasa → zlecenia, filtry pod nagłówkami, edycja
   inline), Leaflet. Wygląd ma być jak wzorzec użytkownika (lista „Trasy/Zlecenia”: nagłówki wielkimi literami, filtry
   „Wszystko”, chipy kraj+miejscowość, awatary, odznaki płatności). Kolumny wg `ltl/route_sheet.COLUMNS`.
+- Wydajność frontu: widoki z Leaflet/wykresami (`MapTab`, `RouteEditor`, `CompareDialog`) są ładowane leniwie (`React.lazy` w `App.tsx`), API
+  kompresuje odpowiedzi (GZip), pliki `/assets` mają `immutable`. Nagłówki tabeli zawijają się po „/" (`<wbr>`), wąskie kolumny
+  (<140 px) mają filtr bez ikon; sortuje klik w nagłówek. Nowe okna: zawsze `Esc` w `App.tsx` + test `test_layout.py`.
 - Uruchomienie dev: `uvicorn api.app:app --port 8502` oraz `cd web && npm ci && npm run dev` (proxy `/api` na 8502).
   Build: `cd web && npm run build` (API serwi `web/dist`). Testy API: `tests/test_api.py` (TestClient, bez serwera).
 - Pula zleceń z Kalkulatora trafia do bazy (`Store.save_pool`, klucz = nazwa formatu), skąd czyta ją API (`/api/pool`).

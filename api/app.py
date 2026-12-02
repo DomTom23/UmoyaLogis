@@ -12,6 +12,7 @@ from urllib.parse import unquote, urlparse
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.responses import Response as RawResponse
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -22,6 +23,7 @@ from ltl.storage import InvalidName, NameExists, PlanConflict, Store
 from ltl.ws_service import WorkspaceService, jsonable
 
 app = FastAPI(title="Symulator tras LTL - Workspace API")
+app.add_middleware(GZipMiddleware, minimum_size=1024)      # JSON tras i pliki JS/CSS idą skompresowane (kilka razy mniej danych)
 _service: WorkspaceService | None = None
 
 
@@ -773,9 +775,18 @@ def delete_view(name: str, scope: Scope = Depends()):
 # ------------------------------------------------------------------ frontend (zbudowany React), jeśli jest
 _DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 if _DIST.exists():
-    app.mount("/assets", StaticFiles(directory=_DIST / "assets"), name="assets")
+    class _ImmutableAssets(StaticFiles):
+        """Pliki z hashem w nazwie (Vite) nigdy się nie zmieniają - przeglądarka trzyma je w pamięci podręcznej."""
+        async def get_response(self, path, scope):
+            r = await super().get_response(path, scope)
+            if r.status_code == 200:
+                r.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            return r
+
+    app.mount("/assets", _ImmutableAssets(directory=_DIST / "assets"), name="assets")
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str):
-        f = _DIST / path
-        return FileResponse(f if path and f.is_file() else _DIST / "index.html")
+        f = (_DIST / path).resolve()
+        ok = bool(path) and f.is_file() and _DIST.resolve() in f.parents      # tylko pliki z katalogu aplikacji (bez ../)
+        return FileResponse(f if ok else _DIST / "index.html", headers={"Cache-Control": "no-cache"})

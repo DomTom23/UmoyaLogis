@@ -67,7 +67,7 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
         Zmiana kolejności czyści punkty pośrednie na mapie.</p>
       {q.isLoading && <p className="small muted">Wczytywanie…</p>}
       {n === 0 && !q.isLoading && <p className="muted">Wariant nie ma jeszcze punktów. Dodaj zlecenia („Dodaj zlecenie”).</p>}
-      <table className="mini stops">
+      <div className="x-scroll"><table className="mini stops">
         <thead><tr><th>#</th><th>Typ</th><th>Zlecenie</th><th>Miejsce</th><th>Przyjazd</th><th>Status</th><th /></tr></thead>
         <tbody>
           {stops.map((s, i) => (
@@ -89,7 +89,7 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
 
       <div className="wp-box">
       <h3>Punkt dodatkowy</h3>

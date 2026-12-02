@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   ColumnDef, ColumnFiltersState, ExpandedState, PaginationState, SortingState, VisibilityState, flexRender,
   getCoreRowModel, getExpandedRowModel, getFilteredRowModel, getPaginationRowModel, getSortedRowModel, useReactTable,
@@ -164,20 +164,27 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify }: Pro
             <tr className="h-labels">
               {table.getHeaderGroups()[0].headers.map((h) => {
                 const col = h.column.columnDef.meta as typeof COLS[number];
-                return <th key={h.id} style={{ width: h.getSize() }} className={`${h.id === COLS[0].key ? "sticky-l" : ""} ${col.align === "right" ? "r" : ""}`}>
-                  {flexRender(h.column.columnDef.header, h.getContext())}</th>;
+                const sorted = h.column.getIsSorted();
+                // <wbr> po „/" pozwala zawinąć długie nagłówki (START/ZAŁADUNEK) zamiast je uciąć; klik w nagłówek = sortowanie
+                return <th key={h.id} style={{ width: h.getSize() }} onClick={h.column.getToggleSortingHandler()} title="Kliknij, aby sortować"
+                           className={`${h.id === COLS[0].key ? "sticky-l" : ""} ${col.align === "right" ? "r" : ""} sortable`}>
+                  {col.label.split("/").map((part, i, a) => <Fragment key={i}>{part}{i < a.length - 1 && <>/<wbr /></>}</Fragment>)}
+                  {sorted && <span className="sort-ind">{sorted === "asc" ? " ▲" : " ▼"}</span>}</th>;
               })}
               <th className="sticky-r actions-h" style={{ width: 90 }} />
             </tr>
             <tr className="h-filters">
               {table.getHeaderGroups()[0].headers.map((h) => (
                 <th key={h.id} className={h.id === COLS[0].key ? "sticky-l" : ""}>
-                  <div className="filter">
-                    <Search size={13} />
-                    <input placeholder="Wszystko" value={(h.column.getFilterValue() as string) ?? ""} onChange={(e) => h.column.setFilterValue(e.target.value || undefined)} />
-                    <button className={`sort ${h.column.getIsSorted() ? "on" : ""}`} title="Sortuj" onClick={h.column.getToggleSortingHandler()}>
-                      <ArrowDownUp size={13} />
-                    </button>
+                  {/* wąskie kolumny: bez ikon w polu filtra (inaczej placeholder jest ucięty); sortuje klik w nagłówek */}
+                  <div className={`filter ${h.getSize() < 140 ? "narrow" : ""}`}>
+                    {h.getSize() >= 140 && <Search size={13} />}
+                    <input placeholder={h.getSize() < 140 ? "Filtr" : "Wszystko"} value={(h.column.getFilterValue() as string) ?? ""} onChange={(e) => h.column.setFilterValue(e.target.value || undefined)} />
+                    {h.getSize() >= 140 && (
+                      <button className={`sort ${h.column.getIsSorted() ? "on" : ""}`} title="Sortuj" onClick={h.column.getToggleSortingHandler()}>
+                        <ArrowDownUp size={13} />
+                      </button>
+                    )}
                   </div>
                 </th>
               ))}

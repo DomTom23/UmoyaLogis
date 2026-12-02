@@ -574,13 +574,13 @@ def render_history() -> None:
                 "last_seen_at": st.column_config.TextColumn("Ostatnio", width="medium"),
                 "seen_count": st.column_config.NumberColumn("Razy", width="small"),
                 "client": st.column_config.TextColumn("Zleceniodawca"),
-                "start_country": st.column_config.TextColumn("Kraj zał.", width="small"),
-                "start_postal": st.column_config.TextColumn("Kod zał.", width="small"),
+                "start_country": st.column_config.TextColumn("Kraj zał.", width=95),
+                "start_postal": st.column_config.TextColumn("Kod zał.", width=100),
                 "start_city": st.column_config.TextColumn("Miasto zał."),
-                "end_country": st.column_config.TextColumn("Kraj rozł.", width="small"),
-                "end_postal": st.column_config.TextColumn("Kod rozł.", width="small"),
+                "end_country": st.column_config.TextColumn("Kraj rozł.", width=100),
+                "end_postal": st.column_config.TextColumn("Kod rozł.", width=105),
                 "end_city": st.column_config.TextColumn("Miasto rozł."),
-                "load_date": st.column_config.DateColumn("Data zał.", format="DD.MM.YYYY"),
+                "load_date": st.column_config.DateColumn("Data zał.", format="DD.MM.YYYY", width=115),
                 "weight_t": st.column_config.NumberColumn("Waga (t)", format="%.2f"),
                 "ldm": st.column_config.NumberColumn("LDM", format="%.2f"),
                 "distance_km": st.column_config.NumberColumn("Dystans (km)", format="%.0f"),
@@ -776,27 +776,27 @@ with tab_orders:
                       *(["load_from", "load_to", "unload_from", "unload_to", "vehicles", "body", "extras", "description"]
                         if show_details else [])],
         column_config={
-            "id": st.column_config.TextColumn("Nr", width="small"),
+            "id": st.column_config.TextColumn("Nr", width=70),
             "source": st.column_config.TextColumn("Źródło", width="small"),
             "client": st.column_config.TextColumn("Zleceniodawca", width="medium"),
-            "start_country": st.column_config.TextColumn("Kraj zał.", width="small"),
-            "start_postal": st.column_config.TextColumn("Kod zał.", width="small"),
+            "start_country": st.column_config.TextColumn("Kraj zał.", width=95),
+            "start_postal": st.column_config.TextColumn("Kod zał.", width=100),
             "start_city": st.column_config.TextColumn("Miasto zał."),
-            "end_country": st.column_config.TextColumn("Kraj rozł.", width="small"),
-            "end_postal": st.column_config.TextColumn("Kod rozł.", width="small"),
+            "end_country": st.column_config.TextColumn("Kraj rozł.", width=100),
+            "end_postal": st.column_config.TextColumn("Kod rozł.", width=105),
             "end_city": st.column_config.TextColumn("Miasto rozł."),
             "load_date": st.column_config.DateColumn("Data zał.", format="DD.MM.YYYY"),
-            "unload_date": st.column_config.DateColumn("Data rozł.", format="DD.MM.YYYY"),
+            "unload_date": st.column_config.DateColumn("Data rozł.", format="DD.MM.YYYY", width=120),
             "load_from": st.column_config.DatetimeColumn("Okno zał. od", format="DD.MM HH:mm",
                                                          help="Początek okna załadunku (00:00 = tylko data)."),
             "load_to": st.column_config.DatetimeColumn("Okno zał. do", format="DD.MM HH:mm",
                                                        help="Koniec okna załadunku (23:59 = tylko data)."),
             "unload_from": st.column_config.DatetimeColumn("Okno rozł. od", format="DD.MM HH:mm"),
             "unload_to": st.column_config.DatetimeColumn("Okno rozł. do", format="DD.MM HH:mm"),
-            "weight_t": st.column_config.NumberColumn("Waga (t)", min_value=0.0, max_value=40.0, format="%.2f"),
-            "ldm": st.column_config.NumberColumn("LDM", min_value=0.0, max_value=13.6, format="%.2f"),
+            "weight_t": st.column_config.NumberColumn("Waga (t)", min_value=0.0, max_value=40.0, format="%.2f", width=90),
+            "ldm": st.column_config.NumberColumn("LDM", min_value=0.0, max_value=13.6, format="%.2f", width=80),
             "distance_km": st.column_config.NumberColumn("Dystans (km)", min_value=0.0, format="%.0f"),
-            "price_eur": st.column_config.NumberColumn("Cena (EUR)", min_value=0.0, format="%.0f"),
+            "price_eur": st.column_config.NumberColumn("Cena (EUR)", min_value=0.0, format="%.0f", width=105),
             "load_type": st.column_config.TextColumn("Typ", width="small", help="FTL = cały pojazd, LTL = ładunek częściowy."),
             "vehicles": st.column_config.TextColumn("Pojazdy"),
             "body": st.column_config.TextColumn("Nadwozie"),
@@ -1103,7 +1103,8 @@ with tab_variants:
     vf1, vf2, vf3 = st.columns([2, 2, 2])
     sel_vc = vf1.multiselect("Filtr: zleceniodawca w wariancie", vclients, key="vf_clients", placeholder="Wszyscy",
                              help="Pokazuje warianty, w których jest zlecenie wybranego zleceniodawcy.")
-    vq = vf2.text_input("Szukaj w wariantach (zleceniodawca, nr, miasto)", key="vf_q").strip().lower()
+    vq = vf2.text_input("Szukaj w wariantach", key="vf_q", placeholder="zleceniodawca, nr, miasto",
+                       help="Szuka po zleceniodawcy, numerze zlecenia i miejscowościach w wariancie.").strip().lower()
     vcodes_txt = vf3.text_input("Kod pocztowy w wariancie", key="vf_codes", placeholder="np. DE 20, FR 77",
                                 help="Warianty, w których któryś załadunek lub rozładunek zaczyna się od podanego "
                                      "kodu (z krajem lub bez). Kilka kodów rozdziel przecinkiem.")
@@ -1125,7 +1126,10 @@ with tab_variants:
         st.caption(f"Widok: {len(shown)} z {len(ranked)} wariantów.")
 
     frame = ranked_to_frame(shown, client_map, est_ids)
-    money = {c: st.column_config.NumberColumn(c, format="%d") for c in frame.columns if "EUR" in c or "km" in c.lower()}
+    # krótsze nagłówki (jednostka w znaku): 13 kolumn musi się zmieścić bez ucinania w zwykłym oknie przeglądarki
+    short = {"Zysk (EUR)": "Zysk €", "Zysk/dzień (EUR)": "Zysk/dzień €", "Przychód (EUR)": "Przychód €", "Koszty (EUR)": "Koszty €",
+             "Dystans (km)": "Dystans km", "Cena/km (EUR)": "€/km", "Czas (dni)": "Dni"}
+    money = {c: st.column_config.NumberColumn(short.get(c, c), format="%d") for c in frame.columns if "EUR" in c or "km" in c.lower()}
     # kolumny bez informacji (np. Trans.eu nie podaje zleceniodawcy) nie zajmują miejsca w tabeli
     blank = [c for c in ("Zleceniodawcy", "Ceny szac.") if (frame[c] == "—").all()]
     all_cols = st.toggle("Pokaż wszystkie kolumny tabeli", key="vt_all",
@@ -1150,8 +1154,9 @@ with tab_variants:
                                  help="Zlecenia, których cena jest szacunkowa (oferta bez ceny)."),
                              "Przeprawy i tunele": st.column_config.TextColumn(width="large"),
                              **money,
+                             "Czas (dni)": st.column_config.NumberColumn("Dni", format="%.1f", help="Czas trasy w dniach."),
                              "Cena/km (EUR)": st.column_config.NumberColumn(
-                                 "Cena/km (EUR)", format="%.2f",
+                                 "€/km", format="%.2f",
                                  help="Przychód ze wszystkich zleceń podzielony przez cały przejechany dystans "
                                       "(z pustymi kilometrami).")})
     st.caption(f"Sprawdzono {stats['evaluated']} kombinacji z {stats['candidates']} ofert"
