@@ -9,7 +9,7 @@ export interface RouteSheet {
   route_id: number; code: string; seq: number; active_variant_id: number | null; variants: VariantInfo[];
   variant_id: number; label: string; version: number; updated_by: string; updated_at: string; note: string;
   start_at: string | null; row: Row; children: Child[]; evaluated: boolean; why: string; problems: string[];
-  route_info: { km: number; hours: number; provider: string; real: boolean; error: string; straight_legs: number[] } | null;
+  route_info: { km: number; hours: number; provider: string; real: boolean; error: string; straight_legs: number[]; notes?: string[] } | null;
   cost: Record<string, number | null> | null;
   schedule: { feasible: boolean; max_late_h: number; wait_h: number; rest_h: number; start: string; end: string; total_h: number;
               late: { order_id: string; kind: string; late_h: number }[] } | null;
@@ -44,7 +44,7 @@ export interface PoolOrder {
 }
 export interface MapData {
   stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];
-  legs: [number, number][][]; vias: { id: number; leg: number; lat: number; lon: number }[]; straight_legs?: number[]; error?: string; why: string;
+  legs: [number, number][][]; vias: { id: number; leg: number; lat: number; lon: number }[]; straight_legs?: number[]; error?: string; notes?: string[]; why: string;
 }
 export type Scope = "group" | "personal";
 export interface TableView {

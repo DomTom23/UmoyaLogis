@@ -54,8 +54,11 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   własny start wariantu albo - bez niego - start pojazdu (`workspace.plan_start`). Data wyjazdu z punktu startowego = `plan["start_at"]` =
   początek trasy; puste = automatycznie (harmonogram). W tabeli „Start/Załadunek” trasy to ta data (`build_sheet(depart=...)`), „Skąd” - własny start,
   a bez niego koniec poprzedniej trasy. Zmiana startu czyści punkty pośrednie pierwszego odcinka.
-- **Linia przerywana na mapie** = odcinek, którego Valhalla nie wyznaczyła (`straight_legs`); powód widać na mapie i w panelu trasy
-  (`map_data.error`). `routing._post_snap` po błędzie ponawia zapytanie z `radius` 2 km (punkt na drodze zamkniętej dla ciężarówek).
+- **Linia przerywana na mapie** = odcinek, którego Valhalla nie wyznaczyła (`straight_legs`); powód widać nad mapą w edytorze i w panelu trasy
+  (`map_data.error`). `routing._post_snap` po HTTP 400 (typowo 442 „No path could be found" - punkt na wiejskiej drodze z limitem dla
+  ciężarówek) próbuje: radius 2 km -> przyciągnięcie do dróg min. tertiary (5 km) -> to samo bez wymiarów/wagi pojazdu; użyta uproszczona
+  próba trafia do `Leg.note` / `RouteResult.notes` i jest pokazywana użytkownikowi. Chwilowe 429/502/503/504 są ponawiane; trasy z odcinkami
+  liczonymi linią prostą nie zostają w pamięci podręcznej (30 s, arkusze wcale).
 - Funkcje Workspace w React (API): kolejność punktów (`PUT /stops`), punkty dodatkowe (`/waypoints`), punkty pośrednie na mapie
   (`/vias`: add_via/move_via/remove_via/reset), dane zlecenia (`PATCH /orders/{id}/data`), kopiowanie (`/copy`), czyszczenie (`/clear`).
 

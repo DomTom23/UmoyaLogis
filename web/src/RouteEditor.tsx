@@ -80,6 +80,8 @@ export function RouteEditor({ route, fmt, onVia, onRecalc, onClose }: {
           od razu. Punkt przesuniesz przeciągnięciem, a usuniesz dwuklikiem lub prawym przyciskiem myszy. Esc przerywa przeciąganie.</p>
         {straight > 0 && <div className="alert warn">Odcinki {d!.straight_legs!.map((i) => i + 1).join(", ")} liczone linią prostą (przerywana){d?.error ? `: ${d.error}` : ""}.
               Serwer tras nie wyznaczył dla nich drogi. Spróbuj „Przelicz trasę ponownie” (często to chwilowa awaria serwera) albo przeciągnij linię na drogę.</div>}
+        {!!d?.notes?.length && <div className="alert info">Trasę wyznaczono po uproszczeniu zapytania ({d.notes.join("; ")}) - punkt leżał poza drogą dla ciężarówek.
+          Sprawdź przebieg na mapie; w razie potrzeby przeciągnij linię na właściwą drogę.</div>}
         <div className="editor-grid">
           <div className="map-wrap">
             {(busy || q.isFetching) && <div className="map-busy">{busy || "Przeliczanie trasy…"}</div>}

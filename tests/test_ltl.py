@@ -1854,3 +1854,32 @@ def test_route_cache_does_not_keep_partially_failed_routes_and_post_retries(monk
     monkeypatch.setattr(R.urllib.request, "urlopen", fake_open)
     monkeypatch.setattr(R.time, "sleep", lambda s: None)
     assert R._post("http://x", {}) == {"ok": True} and len(seen) == 3
+
+
+def test_valhalla_442_ladder_snaps_to_main_roads_then_drops_truck_limits(monkeypatch):
+    """HTTP 442 „No path could be found" (start na wiejskiej drodze z limitem dla ciężarówek): kolejne próby przyciągają punkty do dróg
+    głównych, a na końcu pomijają ograniczenia pojazdu - z uwagą dla użytkownika, co uproszczono."""
+    from ltl import routing as R
+    err = R.RoutingHTTPError('HTTP 400: {"error_code":442,"error":"No path could be found for input"}')
+    shape = R.encode_polyline([(50.8, 19.1), (52.4, 10.8)], 6)
+    ok = {"trip": {"legs": [{"shape": shape, "summary": {"length": 700.0, "time": 28000.0}, "maneuvers": []}]}}
+    pts = [{"lat": 50.8, "lon": 19.1, "type": "break"}, {"lat": 52.4, "lon": 10.8, "type": "break"}]
+
+    def run(accept):
+        calls = []
+
+        def fake(url, payload, headers=None, timeout=25.0):
+            calls.append(payload)
+            if accept(payload):
+                return ok
+            raise err
+        monkeypatch.setattr(R, "_post", fake)
+        R._LEG_CACHE.clear()
+        return R.route_valhalla(pts, R.TruckProfile(), "http://t.test"), calls
+
+    res, calls = run(lambda p: p["locations"][0].get("search_filter") is not None)
+    assert res.straight_legs == [] and len(calls) == 3 and "dróg głównych" in res.notes[0] and "bez ograniczeń" not in res.notes[0]
+    res, calls = run(lambda p: "weight" not in p["costing_options"]["truck"])
+    assert res.straight_legs == [] and len(calls) == 4 and "bez ograniczeń wymiarów" in res.notes[0]
+    res, calls = run(lambda p: False)
+    assert res.straight_legs == [0] and "442" in res.error and not res.notes

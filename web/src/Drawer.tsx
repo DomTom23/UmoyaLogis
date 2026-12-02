@@ -71,6 +71,7 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
                 {info.real && info.straight_legs.length > 0 && ` Odcinki ${info.straight_legs.map((i) => i + 1).join(", ")} liczone linią prostą (serwer tras nie wyznaczył drogi${info.error ? `: ${info.error}` : ""}).`}
               </p>
             )}
+            {!!info?.notes?.length && <div className="alert info">Trasę wyznaczono po uproszczeniu zapytania do serwera tras ({info.notes.join("; ")}).</div>}
             {s && s.late.length > 0 && <div className="alert warn">Plan nie mieści się w oknach czasowych: {s.late.map((l) => `${l.order_id} ${l.kind === "L" ? "załadunek" : "rozładunek"} (+${l.late_h.toFixed(1)} h)`).join("; ")}.</div>}
             {route.crossings.length > 0 && <p className="small">Wykryte na trasie: {route.crossings.map((x) => x.name).join("; ")}.</p>}
             <h3>Płatne odcinki trasy (prom / pociąg / tunel / inne)</h3>

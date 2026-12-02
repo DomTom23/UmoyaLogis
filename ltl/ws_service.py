@@ -177,7 +177,7 @@ class WorkspaceService:
         if e is not None:
             r = e.route
             info = {"km": r.km, "hours": r.hours, "provider": r.provider, "real": r.has_real, "error": r.error,
-                    "straight_legs": list(r.straight_legs)}
+                    "straight_legs": list(r.straight_legs), "notes": r.notes}
             ev = e.ev
             cost = {k: ev.get(k) for k in ("revenue", "total", "profit", "fuel", "tolls", "labor", "fees", "idle_cost", "days",
                                            "drive_h", "loaded_km", "empty_km", "manual_fees")}
@@ -228,7 +228,7 @@ class WorkspaceService:
                   "city": s.city} for s in e.v.stops]
         legs = [[[float(p[0]), float(p[1])] for p in (leg.shape or [])] for leg in e.route.legs]
         return jsonable({"stops": stops, "legs": legs, "vias": [{"id": v.id, "leg": v.leg, "lat": v.lat, "lon": v.lon} for v in e.vias],
-                         "straight_legs": list(e.route.straight_legs), "error": e.route.error, "why": ""})
+                         "straight_legs": list(e.route.straight_legs), "error": e.route.error, "notes": e.route.notes, "why": ""})
 
     # ------------------------------------------------------------ edycje z kontrolą wersji
     def edit_variant(self, variant_id: int, version: int, mutate: Callable[[dict], None], user: str) -> int:
