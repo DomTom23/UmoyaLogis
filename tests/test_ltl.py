@@ -2016,3 +2016,21 @@ def test_geo_chain_is_capped_and_variant_guard_blocks_near_identical_orders():
     assert not together(orders("2026-12-01", 20), guard)               # 20 km < 35 km, ta sama data: to samo zlecenie
     assert together(orders("2026-12-01", 60), guard)                   # 60 km > 35 km: osobne ładunki
     assert together(orders("2026-12-09", 20), guard)                   # rozłączne daty: osobne ładunki
+
+
+def test_dup_report_script_runs_on_history_export(tmp_path, capsys):
+    import sys
+    from pathlib import Path as _P
+    sys.path.insert(0, str(_P(__file__).resolve().parent.parent / "scripts"))
+    import dup_report
+    head = "id;source;client;start_country;start_postal;start_city;end_country;end_postal;end_city;load_date;unload_date;weight_t;ldm;distance_km;price_eur;load_type\n"
+    rows = ["1;Timocom;A;DE;20095;Hamburg;PL;00-001;Warszawa;2026-12-07;2026-12-08;5;3;900;800;LTL",
+            "2;Timocom;B;DE;20095;Hamburg;PL;00-001;Warszawa;2026-12-07;2026-12-08;9;6;900;900;LTL",        # te same kody: duplikat
+            "3;Trans.eu;;DE;22113;HAMBURG;PL;01-777;Warszawa;2026-12-07;2026-12-08;5;3;900;700;LTL",        # ta sama miejscowość, inne kody
+            "4;Trans.eu;;FR;75001;Paris;GB;SW1A 1;London;2026-12-07;2026-12-08;2;2;900;700;LTL"]
+    csv = tmp_path / "h.csv"
+    csv.write_text(head + "\n".join(rows) + "\n", encoding="utf-8")
+    assert dup_report.main([str(csv), "--out", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "Duplikaty STARE: 1" in out and "NOWE: 2" in out                      # nowe wykrywanie łapie też tę samą miejscowość
+    assert (tmp_path / "dup_report_groups.csv").exists() and (tmp_path / "dup_report_survivors.csv").exists()
