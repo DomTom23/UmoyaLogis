@@ -648,7 +648,11 @@ def test_saved_benelux_rule_is_migrated_to_europe_keeping_user_prices():
            {"Aktywna": False, "Reguła": "do Anglii", "Kierunek": "do kraju (rozładunek)", "Kraj": "GB", "EUR/LDM": 300.0,
             "Min. przychód (EUR)": 500.0}]
     out = sanitize({RULES_KEY: old})[RULES_KEY]
-    assert out[0]["Reguła"] == "Europa" and out[0]["Kraj"] == "BE,NL,LU,DE,IT,AT,CZ,SK,FR" and out[0]["Wyjątki (zał.>rozł.)"] == "GB>FR,CH>FR"
+    assert out[0]["Reguła"] == "Europa" and out[0]["Kraj"] == "BE,NL,LU,DE,IT,AT,CZ,SK,FR"
+    assert out[0]["Wyjątki (zał.>rozł.)"] == "GB>FR,GB>IT,GB>AT,GB>CZ,GB>SK,CH>FR,CH>IT,CH>AT,CH>CZ,CH>SK"
+    v1 = [{**out[0], "Wyjątki (zał.>rozł.)": "GB>FR,CH>FR"}, {**out[0], "Reguła": "Europa", "Wyjątki (zał.>rozł.)": "GB>FR"}]
+    mig = sanitize({RULES_KEY: v1})[RULES_KEY]
+    assert mig[0]["Wyjątki (zał.>rozł.)"] == out[0]["Wyjątki (zał.>rozł.)"] and mig[1]["Wyjątki (zał.>rozł.)"] == "GB>FR"   # własne zostają
     assert out[0]["EUR/LDM"] == 230.0 and out[0]["Min. przychód (EUR)"] == 600.0               # stawka użytkownika bez zmian
     assert out[1] == old[1] and out[2] == old[2]
 
@@ -1980,6 +1984,10 @@ def test_price_rule_exceptions_parsing_and_editing():
     out = apply_price_rules(df, DEFAULT_RULES)
     # GB->FR i CH->FR: 5 x 150 = 750 (reguły z GB / z CH); FR->GB: do Anglii 300; IT->FR i DE->FR: Europa 200
     assert out.price_used_eur.tolist() == [750, 750, 1500, 1000, 1000]
+    # z GB i CH do IT, AT, CZ, SK też 150; do BE/NL/LU/DE nadal 200 (jak przed rozszerzeniem Europy); w drugą stronę (do GB/CH) wyższe stawki
+    d2 = pd.DataFrame([(o, d, 5.0, None) for o in ("GB", "CH") for d in ("IT", "AT", "CZ", "SK", "DE", "NL")] +
+                      [("IT", "GB", 5.0, None), ("AT", "CH", 5.0, None)], columns=["start_country", "end_country", "ldm", "price_eur"])
+    assert apply_price_rules(d2, DEFAULT_RULES).price_used_eur.tolist() == [750] * 4 + [1000] * 2 + [750] * 4 + [1000] * 2 + [1500, 1250]
     frame = rules_to_frame(DEFAULT_RULES)
     frame.loc[frame["Reguła"] == "Europa", "Wyjątki (zał.>rozł.)"] = ""                    # użytkownik kasuje wyjątki w edytorze
     assert apply_price_rules(df, frame_to_rules(frame)).price_used_eur.tolist()[:2] == [1000, 1000]

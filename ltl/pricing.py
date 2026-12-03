@@ -42,13 +42,16 @@ def parse_pairs(text) -> list[tuple[str, str]]:
     return out
 
 
+EUROPE_EXCEPTIONS = ",".join(f"{o}>{d}" for o in ("GB", "CH") for d in ("FR", "IT", "AT", "CZ", "SK"))
+EUROPE_EXCEPTIONS_V1 = "GB>FR,CH>FR"        # wcześniejsza wersja domyślnych wyjątków (do migracji zapisanych formatów)
+
 DEFAULT_RULES = (
     PriceRule("z Szwajcarii", FROM, "CH", 150.0, 500.0),
     PriceRule("do Szwajcarii", TO, "CH", 250.0, 500.0),
     PriceRule("do Anglii", TO, "GB", 300.0, 500.0),
     PriceRule("z Anglii", FROM, "GB", 150.0, 500.0),
-    # dawniej „z/do BENELUX i DE" (BE,NL,LU,DE); z GB i CH do FR zostaje stawka z Anglii / Szwajcarii (150), nie 200
-    PriceRule("Europa", BOTH, "BE,NL,LU,DE,IT,AT,CZ,SK,FR", 200.0, 500.0, True, "GB>FR,CH>FR"),
+    # dawniej „z/do BENELUX i DE" (BE,NL,LU,DE); z GB i CH do nowych krajów (FR, IT, AT, CZ, SK) zostaje stawka z Anglii / Szwajcarii (150)
+    PriceRule("Europa", BOTH, "BE,NL,LU,DE,IT,AT,CZ,SK,FR", 200.0, 500.0, True, EUROPE_EXCEPTIONS),
 )
 
 # stara domyślna reguła BENELUX i DE zapisana w formatach ustawień -> „Europa" (Włochy, Austria, Czechy, Słowacja, Francja dodane)
@@ -64,6 +67,9 @@ def migrate_rule_records(records: list) -> list:
         codes = {c.strip().upper() for c in str(rec.get("Kraj") or "").replace(";", ",").replace(" ", ",").split(",") if c.strip()}
         if rec.get("Reguła") == LEGACY_EUROPE[0] and codes == LEGACY_EUROPE[1]:
             rec = {**rec, "Reguła": europe.label, "Kraj": europe.country, "Wyjątki (zał.>rozł.)": europe.exceptions}
+        elif (rec.get("Reguła") == europe.label and codes == set(europe.countries)
+              and str(rec.get("Wyjątki (zał.>rozł.)") or "").replace(" ", "") == EUROPE_EXCEPTIONS_V1):
+            rec = {**rec, "Wyjątki (zał.>rozł.)": europe.exceptions}                  # nietknięte wyjątki z poprzedniej wersji
         out.append(rec)
     return out
 
