@@ -293,11 +293,14 @@ with st.sidebar:
             column_config={
                 "Aktywna": st.column_config.CheckboxColumn("Akt.", width="small"),
                 "Kierunek": st.column_config.SelectboxColumn("Kierunek", options=list(DIRECTION_LABELS.values())),
-                "Kraj": st.column_config.TextColumn("Kraj", max_chars=40, width="small", help="Kod kraju (np. CH) albo kilka kodów po przecinku (BE,NL,LU,DE)."),
+                "Kraj": st.column_config.TextColumn("Kraj", max_chars=60, width="medium", help="Kod kraju (np. CH) albo kilka kodów po przecinku (np. BE,NL,LU,DE,IT,AT,CZ,SK,FR)."),
                 "EUR/LDM": st.column_config.NumberColumn("EUR/LDM", min_value=0.0, format="%.0f"),
                 "Min. przychód (EUR)": st.column_config.NumberColumn("Min. (EUR)", min_value=0.0, format="%.0f"),
             })
         price_rules = frame_to_rules(rules_df)
+        for _r in price_rules:                                   # długie listy krajów nie mieszczą się w komórce panelu bocznego
+            if len(_r.countries) > 3:
+                st.caption(f"**{_r.label}**: {', '.join(_r.countries)}")
         st.session_state["s_rules_cur"] = rules_df.to_dict("records")       # bieżące reguły (do zapisu w formacie)
 
     with st.expander("🛣️ Trasy po drogach"):

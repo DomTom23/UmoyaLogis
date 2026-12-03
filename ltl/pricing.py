@@ -32,8 +32,24 @@ DEFAULT_RULES = (
     PriceRule("do Szwajcarii", TO, "CH", 250.0, 500.0),
     PriceRule("do Anglii", TO, "GB", 300.0, 500.0),
     PriceRule("z Anglii", FROM, "GB", 150.0, 500.0),
-    PriceRule("z/do BENELUX i DE", BOTH, "BE,NL,LU,DE", 200.0, 500.0),
+    PriceRule("Europa", BOTH, "BE,NL,LU,DE,IT,AT,CZ,SK,FR", 200.0, 500.0),     # dawniej „z/do BENELUX i DE" (BE,NL,LU,DE)
 )
+
+# stara domyślna reguła BENELUX i DE zapisana w formatach ustawień -> „Europa" (Włochy, Austria, Czechy, Słowacja, Francja dodane)
+LEGACY_EUROPE = ("z/do BENELUX i DE", {"BE", "NL", "LU", "DE"})
+
+
+def migrate_rule_records(records: list) -> list:
+    """Reguły zapisane w formacie (rekordy z edytora): nietknięta reguła „z/do BENELUX i DE" staje się regułą „Europa" z dodanymi
+    krajami; stawka, minimum i włączenie zostają takie, jakie ustawił użytkownik. Własne zmiany kraju lub nazwy nie są ruszane."""
+    europe = next(r for r in DEFAULT_RULES if r.label == "Europa")
+    out = []
+    for rec in records:
+        codes = {c.strip().upper() for c in str(rec.get("Kraj") or "").replace(";", ",").replace(" ", ",").split(",") if c.strip()}
+        if rec.get("Reguła") == LEGACY_EUROPE[0] and codes == LEGACY_EUROPE[1]:
+            rec = {**rec, "Reguła": europe.label, "Kraj": europe.country}
+        out.append(rec)
+    return out
 
 RULE_COLUMNS = ["Aktywna", "Reguła", "Kierunek", "Kraj", "EUR/LDM", "Min. przychód (EUR)"]
 DIRECTION_LABELS = {FROM: "z kraju (załadunek)", TO: "do kraju (rozładunek)", BOTH: "z lub do kraju"}
