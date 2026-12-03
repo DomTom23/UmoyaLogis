@@ -126,8 +126,9 @@ wczytuje i usuwa się w kroku 1 („Zapisane tabele zleceń”), rankingi ogląd
 
 Aplikacja ma dwie części, które łączą przyciski w nagłówkach (i wspólne logowanie kontami):
 
-* **🧮 Kalkulator** (Streamlit, port 8501) - wyszukiwanie doładunków. Cztery zakładki: **1 · Dane**, **2 · Zlecenia**, **3 · Start i punkty**,
-  **4 · Warianty i trasa** (ranking i mapa w jednym miejscu: trasa wybranego wariantu jest niebieska, pozostałe szare i podpisane numerem z tabeli). Po „Szukaj doładunków” widok sam przechodzi do zakładki Zlecenia, a przyciski „Dalej →” prowadzą do
+* **🧮 Kalkulator** (Streamlit, port 8501) - wyszukiwanie doładunków. Pięć zakładek: **1 · Dane**, **2 · Zlecenia**, **3 · Start i punkty**,
+  **4 · Warianty i trasa** (ranking i mapa w jednym miejscu: trasa wybranego wariantu jest niebieska, pozostałe szare i podpisane numerem z tabeli)
+  oraz **5 · Warianty FTL** (osobny ranking wariantów ze zleceniem FTL: typ FTL albo ponad 11,9 LDM; FTL nie dostaje cen szacunkowych). Po „Szukaj doładunków” widok sam przechodzi do zakładki Zlecenia, a przyciski „Dalej →” prowadzą do
   kolejnych etapów. Panel „Ustawienia” (koszty, szukanie, terminy, trasy) zapisuje się automatycznie w formacie ustawień konta.
   Wygląd ustawia `.streamlit/config.toml` oraz `ltl/ui.py`. Wymaga Streamlit ≥ 1.67.
 * **🧰 Workspace** (React + API, port 8502, katalog `web/` i `api/`) - jedyny panel do układania tras. Lista „Trasy/Zlecenia”:

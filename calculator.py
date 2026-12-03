@@ -13,7 +13,7 @@ import streamlit as st
 from ltl.costs import CostParams, profit
 from ltl.duplicates import DupParams
 from ltl.pipeline import classify_orders, geo_duplicates, mark_duplicates
-from ltl.eligibility import ALL_BODIES, DEFAULT_BODIES, FleetProfile, check_eligibility
+from ltl.eligibility import ALL_BODIES, DEFAULT_BODIES, FTL_MIN_LDM, FleetProfile, check_eligibility, is_ftl
 from ltl.geo import ROAD_FACTOR, Geocoder, add_coordinates, haversine_km
 from ltl.ingest import UnreadableFile, append_orders, clean_edited, parse_sources_report, read_source
 from ltl.mapview import ghost_routes, route_map
@@ -350,7 +350,7 @@ with hero_slot:
 account_bar(("🧰 Otwórz Workspace", workspace_url()))
 
 # etapy pracy: zakładki (wszystkie są zawsze „narysowane”, więc wpisane dane nie giną przy przełączaniu)
-tab_data, tab_orders, tab_start, tab_variants = st.tabs(STAGES, key=STAGE_KEY, on_change="rerun")
+tab_data, tab_orders, tab_start, tab_variants, tab_ftl = st.tabs(STAGES, key=STAGE_KEY, on_change="rerun")
 
 
 # ------------------------------------------------------------ krok 1: dane
@@ -366,7 +366,7 @@ def _load_example() -> None:
 
 
 def _clear_all() -> None:
-    for k in ("analysis", "raw_text", "vias", "ranked", "seen_nonce", "loaded_name", "save_name", "current_orders"):
+    for k in ("analysis", "raw_text", "vias", "ranked", "ranked_ftl", "seen_nonce", "loaded_name", "save_name", "current_orders"):
         st.session_state.pop(k, None)
     st.session_state.uploader_n += 1
 
@@ -625,7 +625,7 @@ with tab_data:
     render_history()
 
 def _no_data_tabs(reason: str, tabs: tuple = ()) -> None:
-    for t in (tabs or (tab_orders, tab_start, tab_variants)):
+    for t in (tabs or (tab_orders, tab_start, tab_variants, tab_ftl)):
         with t:
             if t is tab_orders:
                 for level, msg in input_problems:
@@ -837,7 +837,7 @@ with tab_orders:
         st.session_state.current_orders = orders.copy()       # baza do „Dopisz do wczytanych” (z ręcznymi poprawkami)
     if orders.empty:
         st.warning("Brak poprawnych wierszy - potrzebne są kraj i kod pocztowy załadunku oraz rozładunku.")
-        _no_data_tabs("Brak poprawnych zleceń - uzupełnij tabelę w zakładce „Zlecenia”.", (tab_start, tab_variants))
+        _no_data_tabs("Brak poprawnych zleceń - uzupełnij tabelę w zakładce „Zlecenia”.", (tab_start, tab_variants, tab_ftl))
         _stop_early()
 
     with st.form("save_orders_form", border=False):
@@ -1042,346 +1042,388 @@ sched_params = ScheduleParams(
 time_ctx = TimeCtx(sched_params, order_windows(orders_opt, sched_params))
 # usunięte warianty: szukamy o tyle więcej kandydatów, ile usunięto, żeby lista znów miała komplet (na miejsce usuniętych wchodzą kolejne)
 banned = frozenset(removed["variants"])
-candidates, stats = _search(orders_opt, cost, dataclasses.replace(opt, top_n=opt.top_n + len(banned)) if banned else opt,
+# FTL (typ z oferty albo > 11,9 LDM) ma osobny ranking: własne ładunki z punktów dodatkowych nigdy nie są dzielone na FTL/LTL
+ftl_flag = is_ftl(orders_opt) & ~orders_opt["id"].isin(forced_ids)
+ftl_ids = set(orders_opt.loc[ftl_flag, "id"])
+candidates, stats = _search(orders_opt[~ftl_flag], cost, dataclasses.replace(opt, top_n=opt.top_n + len(banned)) if banned else opt,
                             origin, waypoints, forced_ids, time_ctx)
 candidates = [c for c in candidates if _variant_set(c.order_ids) not in banned][:opt.top_n]
+ftl_stats = {"truncated": False}
+ftl_candidates: list = []
+if ftl_ids:                          # warianty z co najmniej jednym FTL (resztę naczepy mogą zająć najwyżej drobne zlecenia)
+    ftl_candidates, ftl_stats = _search(orders_opt, cost, dataclasses.replace(opt, top_n=opt.top_n * 4 + len(banned), allow_single=True),
+                                        origin, waypoints, forced_ids, time_ctx)
+    ftl_candidates = [c for c in ftl_candidates if ftl_ids & set(c.order_ids) and _variant_set(c.order_ids) not in banned][:opt.top_n]
 
-# ------------------------------------------------------- krok 3: warianty
-with tab_variants:
-    step(4, "Najlepsze doładunki i trasa", "Kombinacje zleceń na jednej naczepie, od najbardziej zyskownej - liczone po "
-                                          "rzeczywistych trasach. Kliknij wiersz: jego trasa pojawi się poniżej na mapie, "
-                                          "a pozostałe warianty zostaną szare.")
-    if removed["orders"] or removed["variants"]:
-        with st.expander(f"♻️ Usunięte z wyszukiwania: {len(removed['orders'])} zleceń, {len(removed['variants'])} wariantów"):
-            if removed["orders"]:
-                st.write("**Zlecenia:** " + ", ".join(removed["orders"]))
-                back_o = st.multiselect("Przywróć zlecenia", removed["orders"], key="restore_orders_pick")
-                st.button("♻️ Przywróć zaznaczone zlecenia", key="restore_orders_btn", disabled=not back_o,
-                          on_click=_restore_cb, args=(analysis["id"], back_o, ()))
-            if removed["variants"]:
-                st.write("**Warianty (zestawy zleceń):** " + "; ".join(removed["variants"]))
-                back_v = st.multiselect("Przywróć warianty", removed["variants"], key="restore_variants_pick")
-                st.button("♻️ Przywróć zaznaczone warianty", key="restore_variants_btn", disabled=not back_v,
-                          on_click=_restore_cb, args=(analysis["id"], (), back_v))
-            st.button("♻️ Przywróć wszystko", key="restore_all_btn", on_click=_restore_cb, args=(analysis["id"],),
-                      help="Wraca do pełnej listy zleceń i wariantów; ranking przeliczy się od nowa.")
-    if stats["truncated"]:
-        st.info("Przy tylu ofertach sprawdzono najlepsze kombinacje, a nie wszystkie możliwe (limit czasu obliczeń). "
-                "Wyniki są wiarygodne, ale żeby nie przeoczyć nic ciekawego, zawęź dane (np. filtr, mniejsze odchylenie "
-                "trasy) albo zwiększ „Maks. odchylenie” w ustawieniach.")
-    if not candidates:
-        st.info("Nie znaleziono doładunków spełniających warunki. Potrzeba co najmniej 2 ofert z ceną, "
-                "a ich trasy muszą mieścić się w limicie odchylenia - spróbuj go zwiększyć w ustawieniach."
-                + (" Okna czasowe są włączone: warianty muszą mieścić się w terminach z ofert, więc sprawdź datę "
-                   "wyjazdu (oferty z datami w przeszłości się nie zmieszczą), tolerancję spóźnienia albo wyłącz "
-                   "„Uwzględniaj okna czasowe ofert” w ustawieniach." if sched_params.enabled else "")
-                + (" Masz własny ładunek w punkcie dodatkowym: jest w każdym wariancie, więc sprawdź jego datę "
-                   "odbioru (zlecenia z giełdy muszą mieć załadunek w limicie dni od niej), miejsce zrzutu i LDM."
-                   if forced_ids else ""))
-        _stop_early()
 
-    # ranking po trasach rzeczywistych: liczony od razu, pamiętany do zmiany danych lub ustawień
-    sig = (analysis["id"], hash(orders.drop(columns=["start_geo", "end_geo"]).to_csv()), cost, opt, provider,
-           valhalla_url, ors_key, truck, route_opts, top_n, origin_sig,
-           tuple((w.country, w.postal, round(w.lat, 4), round(w.lon, 4)) for w in waypoints),
-           hash(own_orders.to_csv()) if len(own_orders) else 0, sched_params, tuple(removed["variants"]))
-    cache = st.session_state.get("ranked")
-    if not cache or cache["sig"] != sig:
-        bar = st.progress(0.0, text="Wyznaczanie tras po drogach dla najlepszych wariantów…")
-        ranked = rank_by_real_routes(
-            candidates, cost, lambda x: get_route(x, []), top_n, workers=4,
-            progress=lambda done, total: bar.progress(done / total, text=f"Trasy po drogach: {done}/{total}"),
-            sched=time_ctx)
-        bar.empty()
-        estimated = ranked is None
-        if estimated:  # routing niedostępny: ranking szacunkowy (linie proste)
-            ranked = [Ranked(x, (r := route_for_variant(x, [], truck, "none", "", valhalla_url, speed, route_opts)),
-                             evaluate_route(x, r, cost, time_ctx)) for x in candidates[:top_n]]
-        cache = st.session_state.ranked = {"sig": sig, "ranked": ranked, "estimated": estimated}
-    ranked, estimated = cache["ranked"], cache["estimated"]
-    profitable = [r for r in ranked if r.ev["profit"] > 0]
-    n_hidden = len(ranked) - len(profitable)
-    if profitable:
-        ranked = profitable                  # stratnych wariantów nie pokazujemy
-    else:
-        st.warning("Wszystkie znalezione warianty są stratne (zysk ≤ 0) - pokazuję je, ale warto zmienić "
-                   "limity wyszukiwania albo uzupełnić ceny.")
-    if estimated:
-        st.warning("Silnik tras jest niedostępny - ranking jest szacunkowy (linia prosta × "
-                   f"{ROAD_FACTOR}). Sprawdź ustawienia „Trasy po drogach” w panelu bocznym.")
 
-    best = ranked[0]
-    bv, bev = best.variant, best.ev
-    if sched_params.enabled and not bev["schedule"].feasible:
-        st.warning("⏰ Żaden z wariantów nie mieści się w oknach czasowych ofert - pokazuję najlepsze z ostrzeżeniem w "
-                   "kolumnie „Harmonogram”. Zmień datę wyjazdu, zwiększ tolerancję spóźnienia albo wyłącz „Uwzględniaj "
-                   "okna czasowe ofert” w ustawieniach („Terminy i czas pracy”).")
-    st.markdown(f"<div class='best'><div class='big'>🏆 Najlepszy wariant: {len(bv.order_ids)} {plural(len(bv.order_ids))} "
-                f"({' + '.join(bv.order_ids)}) · zysk {eur(bev['profit'])} · {bev['days']:.1f} dnia · "
-                f"{eur(bev['profit'] / max(bev['days'], 1))}/dzień</div><div class='sub'>naczepa {bv.peak_ldm:.1f}/13,6 LDM, "
-                f"{bv.peak_weight_t:.1f}/24 t{'' if estimated else ' · trasa po drogach dla ciężarówek'}. "
-                "Kliknij wiersz w tabeli, aby wybrać inny wariant.</div></div>",
-                unsafe_allow_html=True)
+def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hint: str, stage: int):
+    """Jedna zakładka z rankingiem wariantów (ranking + mapa + opis wybranego wariantu). ``kind``: "ltl" albo "ftl" - osobne klucze
+    widgetów i osobny zapamiętany ranking. Zwraca (ranking, najlepszy wynik) albo None, gdy nie ma wariantów."""
+    ranked_key = "ranked" if kind == "ltl" else f"ranked_{kind}"
+    with tab:
+        step(stage, title, hint)
+        if removed["orders"] or removed["variants"]:
+            with st.expander(f"♻️ Usunięte z wyszukiwania: {len(removed['orders'])} zleceń, {len(removed['variants'])} wariantów"):
+                if removed["orders"]:
+                    st.write("**Zlecenia:** " + ", ".join(removed["orders"]))
+                    back_o = st.multiselect("Przywróć zlecenia", removed["orders"], key=f"restore_orders_pick_{kind}")
+                    st.button("♻️ Przywróć zaznaczone zlecenia", key=f"restore_orders_btn_{kind}", disabled=not back_o,
+                              on_click=_restore_cb, args=(analysis["id"], back_o, ()))
+                if removed["variants"]:
+                    st.write("**Warianty (zestawy zleceń):** " + "; ".join(removed["variants"]))
+                    back_v = st.multiselect("Przywróć warianty", removed["variants"], key=f"restore_variants_pick_{kind}")
+                    st.button("♻️ Przywróć zaznaczone warianty", key=f"restore_variants_btn_{kind}", disabled=not back_v,
+                              on_click=_restore_cb, args=(analysis["id"], (), back_v))
+                st.button("♻️ Przywróć wszystko", key=f"restore_all_btn_{kind}", on_click=_restore_cb, args=(analysis["id"],),
+                          help="Wraca do pełnej listy zleceń i wariantów; ranking przeliczy się od nowa.")
+        if stats["truncated"]:
+            st.info("Przy tylu ofertach sprawdzono najlepsze kombinacje, a nie wszystkie możliwe (limit czasu obliczeń). "
+                    "Wyniki są wiarygodne, ale żeby nie przeoczyć nic ciekawego, zawęź dane (np. filtr, mniejsze odchylenie "
+                    "trasy) albo zwiększ „Maks. odchylenie” w ustawieniach.")
+        if not candidates:
+            st.info("Nie znaleziono doładunków spełniających warunki. Potrzeba co najmniej 2 ofert z ceną, "
+                    "a ich trasy muszą mieścić się w limicie odchylenia - spróbuj go zwiększyć w ustawieniach."
+                    + (" Okna czasowe są włączone: warianty muszą mieścić się w terminach z ofert, więc sprawdź datę "
+                       "wyjazdu (oferty z datami w przeszłości się nie zmieszczą), tolerancję spóźnienia albo wyłącz "
+                       "„Uwzględniaj okna czasowe ofert” w ustawieniach." if sched_params.enabled else "")
+                    + (" Masz własny ładunek w punkcie dodatkowym: jest w każdym wariancie, więc sprawdź jego datę "
+                       "odbioru (zlecenia z giełdy muszą mieć załadunek w limicie dni od niej), miejsce zrzutu i LDM."
+                       if forced_ids else ""))
+            return None
 
-    vclients = sorted({c for r in ranked for i in r.variant.order_ids if (c := client_map.get(i))})
-    vf1, vf2, vf3 = st.columns([2, 2, 2])
-    sel_vc = vf1.multiselect("Filtr: zleceniodawca w wariancie", vclients, key="vf_clients", placeholder="Wszyscy",
-                             help="Pokazuje warianty, w których jest zlecenie wybranego zleceniodawcy.")
-    vq = vf2.text_input("Szukaj w wariantach", key="vf_q", placeholder="zleceniodawca, nr, miasto",
-                       help="Szuka po zleceniodawcy, numerze zlecenia i miejscowościach w wariancie.").strip().lower()
-    vcodes_txt = vf3.text_input("Kod pocztowy w wariancie", key="vf_codes", placeholder="np. DE 20, FR 77",
-                                help="Warianty, w których któryś załadunek lub rozładunek zaczyna się od podanego "
-                                     "kodu (z krajem lub bez). Kilka kodów rozdziel przecinkiem.")
-    vcodes = parse_codes(vcodes_txt)
-
-    def _variant_text(r) -> str:
-        ids = r.variant.order_ids
-        return " ".join([*ids, *(client_map.get(i, "") for i in ids),
-                         *(f"{s.city} {s.postal} {s.country}" for s in r.variant.stops)]).lower()
-
-    shown = [r for r in ranked
-             if (not sel_vc or any(client_map.get(i) in sel_vc for i in r.variant.order_ids))
-             and (not vq or vq in _variant_text(r))
-             and (not vcodes or any(code_match(x.country, x.postal, vcodes) for x in r.variant.stops if x.kind in ("L", "U")))]
-    if not shown:
-        st.info("Żaden wariant nie pasuje do filtra - pokazuję wszystkie.")
-        shown = ranked
-    elif len(shown) < len(ranked):
-        st.caption(f"Widok: {len(shown)} z {len(ranked)} wariantów.")
-
-    frame = ranked_to_frame(shown, client_map, est_ids)
-    # krótsze nagłówki (jednostka w znaku): 13 kolumn musi się zmieścić bez ucinania w zwykłym oknie przeglądarki
-    short = {"Zysk (EUR)": "Zysk €", "Zysk/dzień (EUR)": "Zysk/dzień €", "Przychód (EUR)": "Przychód €", "Koszty (EUR)": "Koszty €",
-             "Dystans (km)": "Dystans km", "Cena/km (EUR)": "€/km", "Czas (dni)": "Dni"}
-    money = {c: st.column_config.NumberColumn(short.get(c, c), format="%d") for c in frame.columns if "EUR" in c or "km" in c.lower()}
-    # kolumny bez informacji (np. Trans.eu nie podaje zleceniodawcy) nie zajmują miejsca w tabeli
-    blank = [c for c in ("Zleceniodawcy", "Ceny szac.") if (frame[c] == "—").all()]
-    all_cols = st.toggle("Pokaż wszystkie kolumny tabeli", key="vt_all",
-                         help="Domyślnie tabela pokazuje najważniejsze kolumny: zlecenia, zysk, koszty, dystans, cena/km, czas i trasę.")
-    core = ["#", "Zlecenia", "Zysk (EUR)", "Zysk/dzień (EUR)", "Przychód (EUR)", "Koszty (EUR)", "Dystans (km)",
-            "Cena/km (EUR)", "Czas (dni)", "Harmonogram", "Zakończenie", "Zapełnienie (LDM)", "Trasa"]
-    if (frame["Przeprawy i tunele"] != "—").any():
-        core.append("Przeprawy i tunele")
-    shown_cols = [c for c in frame.columns if c not in blank] if all_cols else [c for c in core if c in frame.columns]
-    event = st.dataframe(frame[shown_cols], width="stretch", hide_index=True, on_select="rerun", selection_mode="single-row",
-                         key=f"variants_table_{abs(hash((tuple(sel_vc), vq, vcodes_txt, tuple(removed['orders']), tuple(removed['variants']))))}", column_config={
-                             "#": st.column_config.NumberColumn("#", width="small"),
-                             "Liczba": st.column_config.NumberColumn("Liczba", width="small",
-                                                                     help="Ile zleceń jedzie na naczepie."),
-                             "Zapełnienie (LDM)": st.column_config.NumberColumn("LDM", format="%.1f",
-                                                                                help="Maks. zajęte metry ładowne."),
-                             "Ładunek (t)": st.column_config.NumberColumn("Ładunek (t)", format="%.1f",
-                                                                          help="Maks. masa ładunku na naczepie."),
-                             "Trasa": st.column_config.TextColumn(width="large"),
-                             "Zleceniodawcy": st.column_config.TextColumn(width="medium"),
-                             "Ceny szac.": st.column_config.TextColumn(
-                                 help="Zlecenia, których cena jest szacunkowa (oferta bez ceny)."),
-                             "Przeprawy i tunele": st.column_config.TextColumn(width="large"),
-                             **money,
-                             "Czas (dni)": st.column_config.NumberColumn("Dni", format="%.1f", help="Czas trasy w dniach."),
-                             "Cena/km (EUR)": st.column_config.NumberColumn(
-                                 "€/km", format="%.2f",
-                                 help="Przychód ze wszystkich zleceń podzielony przez cały przejechany dystans "
-                                      "(z pustymi kilometrami).")})
-    st.caption(f"Sprawdzono {stats['evaluated']} kombinacji z {stats['candidates']} ofert"
-               f"{' (z ' + str(stats['eligible']) + ' kwalifikujących się - zbadano ' + str(stats['candidates']) + ' o najlepszej cenie za km)' if stats['eligible'] > stats['candidates'] else ''}; "
-               f"na drogach policzono {len(candidates)} najlepszych"
-               f"{', ukryto ' + str(n_hidden) + ' stratnych' if n_hidden and profitable else ''}. 🟢▲ załadunek, 🔴▼ rozładunek. W wariancie maks. {max_orders} zleceń, "
-               "a naczepa nie może przekroczyć 13,6 LDM / 24 t w żadnym punkcie trasy.")
-
-    with st.expander("💾 Zapisz ranking pod nazwą / zobacz zapisane rankingi"):
-        with st.form("save_ranking_form", border=False):
-            r1, r2, r3 = st.columns([3, 2, 1])
-            rk_name = r1.text_input("Nazwa rankingu", key="rk_name", placeholder="np. Ranking tydzień 42",
-                                    help="Zapisuje widoczną powyżej tabelę wariantów (wartości z chwili zapisu).")
-            rk_over = r2.checkbox("Nadpisz, jeśli nazwa już istnieje", key="rk_over")
-            rk_click = r3.form_submit_button("💾 Zapisz ranking", width="stretch")
-        if rk_click:
-            try:
-                st.success(f"Zapisano ranking „{_store().save_ranking(rk_name, frame, overwrite=rk_over)}”.")
-            except NameExists:
-                st.warning(f"Ranking „{rk_name.strip()}” już istnieje - zaznacz „Nadpisz” albo zmień nazwę.")
-            except InvalidName as e:
-                st.warning(str(e))
-        saved_rk = _store().list_tables("ranking")
-        if saved_rk.empty:
-            st.caption("Brak zapisanych rankingów.")
+        # ranking po trasach rzeczywistych: liczony od razu, pamiętany do zmiany danych lub ustawień
+        sig = (analysis["id"], hash(orders.drop(columns=["start_geo", "end_geo"]).to_csv()), cost, opt, provider,
+               valhalla_url, ors_key, truck, route_opts, top_n, origin_sig,
+               tuple((w.country, w.postal, round(w.lat, 4), round(w.lon, 4)) for w in waypoints),
+               hash(own_orders.to_csv()) if len(own_orders) else 0, sched_params, tuple(removed["variants"]))
+        cache = st.session_state.get(ranked_key)
+        if not cache or cache["sig"] != sig:
+            bar = st.progress(0.0, text="Wyznaczanie tras po drogach dla najlepszych wariantów…")
+            ranked = rank_by_real_routes(
+                candidates, cost, lambda x: get_route(x, []), top_n, workers=4,
+                progress=lambda done, total: bar.progress(done / total, text=f"Trasy po drogach: {done}/{total}"),
+                sched=time_ctx)
+            bar.empty()
+            estimated = ranked is None
+            if estimated:  # routing niedostępny: ranking szacunkowy (linie proste)
+                ranked = [Ranked(x, (r := route_for_variant(x, [], truck, "none", "", valhalla_url, speed, route_opts)),
+                                 evaluate_route(x, r, cost, time_ctx)) for x in candidates[:top_n]]
+            cache = st.session_state[ranked_key] = {"sig": sig, "ranked": ranked, "estimated": estimated}
+        ranked, estimated = cache["ranked"], cache["estimated"]
+        profitable = [r for r in ranked if r.ev["profit"] > 0]
+        n_hidden = len(ranked) - len(profitable)
+        if profitable:
+            ranked = profitable                  # stratnych wariantów nie pokazujemy
         else:
-            rk_info = {r.name: f"{r.name} · {r.n_rows} wariantów · {r.updated_at.replace('T', ' ')}"
-                       for r in saved_rk.itertuples()}
-            rk_pick = st.selectbox("Zapisane rankingi", list(rk_info), format_func=rk_info.get, key="rk_pick")
-            st.dataframe(_store().load_ranking(rk_pick), width="stretch", hide_index=True)
-            if st.button("🗑️ Usuń ten ranking", key="rk_delete"):
-                _store().delete("ranking", rk_pick)
-                st.rerun()
+            st.warning("Wszystkie znalezione warianty są stratne (zysk ≤ 0) - pokazuję je, ale warto zmienić "
+                       "limity wyszukiwania albo uzupełnić ceny.")
+        if estimated:
+            st.warning("Silnik tras jest niedostępny - ranking jest szacunkowy (linia prosta × "
+                       f"{ROAD_FACTOR}). Sprawdź ustawienia „Trasy po drogach” w panelu bocznym.")
 
-with hero_slot:
-    hero(HERO_TITLE, HERO_SUB, [f"{len(orders)} ofert", f"{n_use} w wyszukiwaniu",
-                                f"najlepszy wariant: {eur(bev['profit'])}", f"{len(ranked)} wariantów"])
-selected = min(event.selection.rows[0] if event.selection.rows else 0, len(shown) - 1)    # numer wiersza w tabeli (od 0)
-v = shown[selected].variant
-vkey = _variant_key(v)
-st.session_state.setdefault("vias", {})
-st.session_state.setdefault("seen_nonce", set())
-# punkty pośrednie należą do konkretnych danych: te same numery zleceń po nowym imporcie to inne trasy
-via_key = (hash(orders_opt[["id", "start_lat", "start_lon", "end_lat", "end_lon"]].to_csv()), vkey)
-vias = st.session_state.vias.get(via_key, [])
+        best = ranked[0]
+        bv, bev = best.variant, best.ev
+        if sched_params.enabled and not bev["schedule"].feasible:
+            st.warning("⏰ Żaden z wariantów nie mieści się w oknach czasowych ofert - pokazuję najlepsze z ostrzeżeniem w "
+                       "kolumnie „Harmonogram”. Zmień datę wyjazdu, zwiększ tolerancję spóźnienia albo wyłącz „Uwzględniaj "
+                       "okna czasowe ofert” w ustawieniach („Terminy i czas pracy”).")
+        st.markdown(f"<div class='best'><div class='big'>🏆 Najlepszy wariant: {len(bv.order_ids)} {plural(len(bv.order_ids))} "
+                    f"({' + '.join(bv.order_ids)}) · zysk {eur(bev['profit'])} · {bev['days']:.1f} dnia · "
+                    f"{eur(bev['profit'] / max(bev['days'], 1))}/dzień</div><div class='sub'>naczepa {bv.peak_ldm:.1f}/13,6 LDM, "
+                    f"{bv.peak_weight_t:.1f}/24 t{'' if estimated else ' · trasa po drogach dla ciężarówek'}. "
+                    "Kliknij wiersz w tabeli, aby wybrać inny wariant.</div></div>",
+                    unsafe_allow_html=True)
 
-# ------------------------------- krok 4 (ciąg dalszy): trasa i koszty wybranego wariantu - w tej samej zakładce co ranking
-with tab_variants:
-    step(f"Wybrany wariant #{selected + 1}", f"Trasa i koszty: {' + '.join(v.order_ids)}",
-         "Przeciągnij fragment niebieskiej linii, aby zmienić przebieg trasy. Punkt pośredni przesuniesz "
-         "przeciągnięciem, a usuniesz dwuklikiem. Szare linie z numerami to pozostałe warianty z tabeli.")
-    v_clients = ", ".join(dict.fromkeys(c for i in v.order_ids if (c := client_map.get(i))))
-    if v_clients:
-        st.caption(f"Zleceniodawcy: {v_clients}")
-    own_ids = set(forced_ids)
-    removable = [i for i in v.order_ids if i not in own_ids]
-    with st.expander("🗑️ Usuń zlecenia lub ten wariant z wyszukiwania"):
-        st.caption("Usunięcie przelicza wszystkie warianty od nowa na zmniejszonej liście zleceń (na miejsce usuniętych wchodzą kolejne). "
-                   "Możesz to cofnąć w sekcji „Usunięte z wyszukiwania” nad tabelą.")
-        vkey_ui = abs(hash(vkey)) % 10 ** 8
-        pick = st.multiselect("Zlecenia do usunięcia", removable, key=f"rm_pick_{vkey_ui}",
-                              format_func=lambda i: f"{i} · {client_map.get(i) or '—'}",
-                              help="Zlecenia znikną ze wszystkich wariantów (np. oferta już nieaktualna).")
-        c1, c2, c3 = st.columns(3)
-        c1.button(f"🗑️ Usuń zaznaczone zlecenia ({len(pick)})", key=f"rm_orders_{vkey_ui}", disabled=not pick,
-                  on_click=_remove_cb, args=(analysis["id"], pick), width="stretch")
-        c2.button("🗑️ Usuń tylko ten wariant", key=f"rm_variant_{vkey_ui}", on_click=_remove_cb,
-                  args=(analysis["id"], (), (_variant_set(v.order_ids),)), width="stretch",
-                  help="Ukrywa tę kombinację zleceń; same zlecenia zostają dostępne w innych wariantach.")
-        c3.button("🗑️ Usuń wariant razem ze zleceniami", key=f"rm_variant_orders_{vkey_ui}", disabled=not removable,
-                  on_click=_remove_cb, args=(analysis["id"], removable), width="stretch",
-                  help="Usuwa wszystkie zlecenia tego wariantu - znikną też z innych wariantów, które ich używają.")
-    with st.spinner("Wyznaczanie trasy po drogach…"):
-        route = get_route(v, vias)
-    ev = evaluate_route(v, route, cost, time_ctx)
-    sch = ev["schedule"]
+        vclients = sorted({c for r in ranked for i in r.variant.order_ids if (c := client_map.get(i))})
+        vf1, vf2, vf3 = st.columns([2, 2, 2])
+        sel_vc = vf1.multiselect("Filtr: zleceniodawca w wariancie", vclients, key=f"vf_clients_{kind}", placeholder="Wszyscy",
+                                 help="Pokazuje warianty, w których jest zlecenie wybranego zleceniodawcy.")
+        vq = vf2.text_input("Szukaj w wariantach", key=f"vf_q_{kind}", placeholder="zleceniodawca, nr, miasto",
+                           help="Szuka po zleceniodawcy, numerze zlecenia i miejscowościach w wariancie.").strip().lower()
+        vcodes_txt = vf3.text_input("Kod pocztowy w wariancie", key=f"vf_codes_{kind}", placeholder="np. DE 20, FR 77",
+                                    help="Warianty, w których któryś załadunek lub rozładunek zaczyna się od podanego "
+                                         "kodu (z krajem lub bez). Kilka kodów rozdziel przecinkiem.")
+        vcodes = parse_codes(vcodes_txt)
 
-    st.markdown("<div class='chain'>" + route_chain_html(v) + "</div>", unsafe_allow_html=True)
-    ghosts = ghost_routes([(f"#{i + 1}", " + ".join(r.variant.order_ids), r.route) for i, r in enumerate(shown) if i != selected])
-    event_map = route_map(v, route, vias, map_id=vkey, fit_id=vkey, height=620, key=f"map_{vkey}", ghosts=ghosts)
-    if len(shown) > 1:
-        st.caption(f"Szare linie z numerami: {len(ghosts)} z {len(shown) - 1} pozostałych wariantów z tabeli"
-                   + ("" if len(ghosts) == len(shown) - 1 else " (reszta nie ma trasy do narysowania)")
-                   + ". Warianty jadące prawie tą samą drogą co wybrany widać jako szary obrys po bokach niebieskiej linii.")
-    if event_map and event_map.get("map_id") == vkey and event_map["nonce"] not in st.session_state.seen_nonce:
-        st.session_state.seen_nonce.add(event_map["nonce"])
-        st.session_state.vias[via_key] = apply_edit(vias, event_map, route)
-        st.rerun()
-    if vias:
-        st.caption(f"Punkty pośrednie: {len(vias)}. Koszty zostały przeliczone dla zmienionej trasy.")
-    # komunikaty pod mapą: ich pojawienie się nie może przesuwać mapy w trakcie edycji
-    if not route.has_real:
-        why = f" ({route.error})" if route.error else ""
-        st.warning(f"Brak routingu po drogach{why}. Trasa i koszty są orientacyjne (linia prosta × {ROAD_FACTOR}).")
-    elif route.straight_legs:
-        legs_txt = ", ".join(str(i + 1) for i in route.straight_legs)
-        st.warning(f"Odcinki {legs_txt} (pomarańczowe, przerywane) liczone linią prostą - serwer nie wyznaczył "
-                   f"drogi ({route.error}). Przeciągnij ich linię na drogę, by dodać punkt pośredni i podzielić "
-                   "odcinek, albo użyj własnego serwera Valhalla.")
-    else:
-        st.success(f"Trasa po drogach dla ciężarówek ({route.provider}): {route.km:,.0f} km, "
-                   f"{route.hours:.1f} h jazdy.")
+        def _variant_text(r) -> str:
+            ids = r.variant.order_ids
+            return " ".join([*ids, *(client_map.get(i, "") for i in ids),
+                             *(f"{s.city} {s.postal} {s.country}" for s in r.variant.stops)]).lower()
 
-    d_est = ev["profit"] - v.profit
-    kpis([
-        ("Zysk", eur(ev["profit"]), f"{d_est:+,.0f} EUR vs szacunek".replace(",", " "), "pos" if d_est >= 0 else "neg",
-         "Przychód minus koszty operacyjne."),
-        ("Przychód", eur(ev["revenue"]), None, "", "Suma cen wszystkich zleceń w wariancie."),
-        ("Koszty", eur(ev["total"]), None, "", "Paliwo + myto + praca (dni × koszt dnia) + opłaty za przeprawy."),
-        ("Km pełne / puste", f"{ev['loaded_km']:,.0f} / {ev['empty_km']:,.0f}".replace(",", " "), None, "",
-         "Pełne: z ładunkiem. Puste: między rozładunkiem a kolejnym załadunkiem."),
-        ("Cena / km", f"{ev['revenue'] / ev['total_km']:.2f} EUR" if ev["total_km"] else "—", None, "",
-         "Przychód podzielony przez cały przejechany dystans (z pustymi kilometrami)."),
-        ("Czas", f"{ev['days']:.1f} dnia", f"jazda {ev['drive_h']:.1f} h", "",
-         "Dni pracy z limitem 9 h dziennie i odpoczynkiem tygodniowym."),
-        ("Terminy", "✓ w oknach" if sch.feasible else f"⚠ +{sch.max_late_h:.1f} h",
-         f"{sch.total_h / 24:.1f} dnia od wyjazdu", "pos" if sch.feasible else "neg",
-         "Harmonogram z oknami czasowymi ofert, limitami jazdy i odpoczynkami. Czas od wyjazdu do końca ostatniego rozładunku."),
-    ])
-    st.caption(f"Harmonogram: wyjazd {from_h(sch.start_h):%d.%m %H:%M} → koniec {from_h(sch.end_h):%d.%m %H:%M}"
-               f" (czekanie na okna {sch.wait_h:.0f} h, odpoczynki {sch.rest_h:.0f} h)."
-               + ("" if sched_params.start_at else " Wyjazd automatyczny: pojazd rusza tak, żeby zdążyć na początek pierwszego okna."))
-    st.caption(f"Koszty: paliwo {eur(ev['fuel'])} + myto {eur(ev['tolls'])} + praca {eur(ev['labor'])}"
-               f"{' + przeprawy ' + eur(ev['fees']) if ev['fees'] else ''}"
-               f"{' + czekanie ' + eur(ev['idle_cost']) + ' (' + format(ev['idle_days'], 'g') + ' dni ponad dni pracy)' if ev['idle_cost'] else ''} "
-               f"({ev['days']:.1f} dnia × {day_cost:,.0f} EUR; {handling_h:g} h na każdy załadunek i rozładunek). Naczepa: maks. {v.peak_ldm:.1f} LDM, "
-               f"{v.peak_weight_t:.1f} t.")
+        shown = [r for r in ranked
+                 if (not sel_vc or any(client_map.get(i) in sel_vc for i in r.variant.order_ids))
+                 and (not vq or vq in _variant_text(r))
+                 and (not vcodes or any(code_match(x.country, x.postal, vcodes) for x in r.variant.stops if x.kind in ("L", "U")))]
+        if not shown:
+            st.info("Żaden wariant nie pasuje do filtra - pokazuję wszystkie.")
+            shown = ranked
+        elif len(shown) < len(ranked):
+            st.caption(f"Widok: {len(shown)} z {len(ranked)} wariantów.")
 
-    with st.expander("🧰 Wyślij ten wariant do Workspace (trasa auta do dalszej edycji)"):
-        send_variant_ui(_store(), v, orders_opt, key=str(abs(hash(vkey)) % 10 ** 8))
-    if route.notes:
-        st.info("Trasę wyznaczono po uproszczeniu zapytania (" + "; ".join(route.notes) + ") - sprawdź przebieg na mapie.")
-    if not sch.feasible:
-        late = [f"{x.order_id} {'załadunek' if x.kind == 'L' else 'rozładunek'} (+{x.late_h:.1f} h)"
-                for x in sch.stops if x.late_h > 1e-9]
-        st.warning("⏰ Ten wariant nie mieści się w oknach czasowych: " + "; ".join(late) + ". Zmień datę wyjazdu, "
-                   "tolerancję spóźnienia albo wybierz inny wariant.")
+        frame = ranked_to_frame(shown, client_map, est_ids)
+        # krótsze nagłówki (jednostka w znaku): 13 kolumn musi się zmieścić bez ucinania w zwykłym oknie przeglądarki
+        short = {"Zysk (EUR)": "Zysk €", "Zysk/dzień (EUR)": "Zysk/dzień €", "Przychód (EUR)": "Przychód €", "Koszty (EUR)": "Koszty €",
+                 "Dystans (km)": "Dystans km", "Cena/km (EUR)": "€/km", "Czas (dni)": "Dni"}
+        money = {c: st.column_config.NumberColumn(short.get(c, c), format="%d") for c in frame.columns if "EUR" in c or "km" in c.lower()}
+        # kolumny bez informacji (np. Trans.eu nie podaje zleceniodawcy) nie zajmują miejsca w tabeli
+        blank = [c for c in ("Zleceniodawcy", "Ceny szac.") if (frame[c] == "—").all()]
+        all_cols = st.toggle("Pokaż wszystkie kolumny tabeli", key=f"vt_all_{kind}",
+                             help="Domyślnie tabela pokazuje najważniejsze kolumny: zlecenia, zysk, koszty, dystans, cena/km, czas i trasę.")
+        core = ["#", "Zlecenia", "Zysk (EUR)", "Zysk/dzień (EUR)", "Przychód (EUR)", "Koszty (EUR)", "Dystans (km)",
+                "Cena/km (EUR)", "Czas (dni)", "Harmonogram", "Zakończenie", "Zapełnienie (LDM)", "Trasa"]
+        if (frame["Przeprawy i tunele"] != "—").any():
+            core.append("Przeprawy i tunele")
+        shown_cols = [c for c in frame.columns if c not in blank] if all_cols else [c for c in core if c in frame.columns]
+        event = st.dataframe(frame[shown_cols], width="stretch", hide_index=True, on_select="rerun", selection_mode="single-row",
+                             key=f"variants_table_{abs(hash((tuple(sel_vc), vq, vcodes_txt, tuple(removed['orders']), tuple(removed['variants']))))}_{kind}", column_config={
+                                 "#": st.column_config.NumberColumn("#", width="small"),
+                                 "Liczba": st.column_config.NumberColumn("Liczba", width="small",
+                                                                         help="Ile zleceń jedzie na naczepie."),
+                                 "Zapełnienie (LDM)": st.column_config.NumberColumn("LDM", format="%.1f",
+                                                                                    help="Maks. zajęte metry ładowne."),
+                                 "Ładunek (t)": st.column_config.NumberColumn("Ładunek (t)", format="%.1f",
+                                                                              help="Maks. masa ładunku na naczepie."),
+                                 "Trasa": st.column_config.TextColumn(width="large"),
+                                 "Zleceniodawcy": st.column_config.TextColumn(width="medium"),
+                                 "Ceny szac.": st.column_config.TextColumn(
+                                     help="Zlecenia, których cena jest szacunkowa (oferta bez ceny)."),
+                                 "Przeprawy i tunele": st.column_config.TextColumn(width="large"),
+                                 **money,
+                                 "Czas (dni)": st.column_config.NumberColumn("Dni", format="%.1f", help="Czas trasy w dniach."),
+                                 "Cena/km (EUR)": st.column_config.NumberColumn(
+                                     "€/km", format="%.2f",
+                                     help="Przychód ze wszystkich zleceń podzielony przez cały przejechany dystans "
+                                          "(z pustymi kilometrami).")})
+        st.caption(f"Sprawdzono {stats['evaluated']} kombinacji z {stats['candidates']} ofert"
+                   f"{' (z ' + str(stats['eligible']) + ' kwalifikujących się - zbadano ' + str(stats['candidates']) + ' o najlepszej cenie za km)' if stats['eligible'] > stats['candidates'] else ''}; "
+                   f"na drogach policzono {len(candidates)} najlepszych"
+                   f"{', ukryto ' + str(n_hidden) + ' stratnych' if n_hidden and profitable else ''}. 🟢▲ załadunek, 🔴▼ rozładunek. W wariancie maks. {max_orders} zleceń, "
+                   "a naczepa nie może przekroczyć 13,6 LDM / 24 t w żadnym punkcie trasy.")
 
-    # przeprawy, płatne tunele, Szwajcaria
-    crossings = ev["crossings"]
-    for c in crossings:
-        if c.kind in ("channel_tunnel", "channel_ferry"):
-            fee = f" Doliczono {eur(channel_fee)}." if channel_fee else " Opłata nie jest wliczona (ustaw ją w panelu bocznym)."
-            st.info(f"{c.icon} **Trasa przebiega przez kanał La Manche: {c.name}.**{fee}")
-        elif c.kind == "ferry":
-            st.info(f"{c.icon} **Trasa zawiera przeprawę promową:** {c.name}. Koszt przeprawy nie jest wliczony.")
-        elif c.kind == "alpine_tunnel":
-            fee = f" Doliczono {eur(tunnel_fee)}." if tunnel_fee else " Opłata nie jest wliczona (ustaw ją w panelu bocznym)."
-            st.warning(f"{c.icon} **Płatny tunel w Alpach: {c.name}.**{fee}")
-        elif c.kind == "switzerland":
-            st.error(f"{c.icon} **Trasa przebiega przez Szwajcarię** - nie udało się jej ominąć na odcinku "
-                     f"{c.leg + 1}. Przeciągnij linię na obejście (np. przez Francję lub Austrię).")
-    if not crossings and route.has_real:
-        st.caption("Na trasie nie wykryto przepraw promowych ani płatnych tuneli alpejskich "
-                   "(wykrywanie na podstawie przebiegu trasy, przybliżone).")
+        with st.expander("💾 Zapisz ranking pod nazwą / zobacz zapisane rankingi"):
+            with st.form(f"save_ranking_form_{kind}", border=False):
+                r1, r2, r3 = st.columns([3, 2, 1])
+                rk_name = r1.text_input("Nazwa rankingu", key=f"rk_name_{kind}", placeholder="np. Ranking tydzień 42",
+                                        help="Zapisuje widoczną powyżej tabelę wariantów (wartości z chwili zapisu).")
+                rk_over = r2.checkbox("Nadpisz, jeśli nazwa już istnieje", key=f"rk_over_{kind}")
+                rk_click = r3.form_submit_button("💾 Zapisz ranking", width="stretch")
+            if rk_click:
+                try:
+                    st.success(f"Zapisano ranking „{_store().save_ranking(rk_name, frame, overwrite=rk_over)}”.")
+                except NameExists:
+                    st.warning(f"Ranking „{rk_name.strip()}” już istnieje - zaznacz „Nadpisz” albo zmień nazwę.")
+                except InvalidName as e:
+                    st.warning(str(e))
+            saved_rk = _store().list_tables("ranking")
+            if saved_rk.empty:
+                st.caption("Brak zapisanych rankingów.")
+            else:
+                rk_info = {r.name: f"{r.name} · {r.n_rows} wariantów · {r.updated_at.replace('T', ' ')}"
+                           for r in saved_rk.itertuples()}
+                rk_pick = st.selectbox("Zapisane rankingi", list(rk_info), format_func=rk_info.get, key=f"rk_pick_{kind}")
+                st.dataframe(_store().load_ranking(rk_pick), width="stretch", hide_index=True)
+                if st.button("🗑️ Usuń ten ranking", key=f"rk_delete_{kind}"):
+                    _store().delete("ranking", rk_pick)
+                    st.rerun()
 
-    est_in = [i for i in v.order_ids if i in est_ids]
-    if est_in:
-        st.warning(f"Przychód zawiera ceny szacunkowe: {', '.join(est_in)} "
-                   f"({eur(sum(price_map[i] for i in est_in))} z {eur(ev['revenue'])}). Zweryfikuj je przed ofertą.")
+        selected = min(event.selection.rows[0] if event.selection.rows else 0, len(shown) - 1)    # numer wiersza w tabeli (od 0)
+        v = shown[selected].variant
+        vkey = _variant_key(v)
+        st.session_state.setdefault("vias", {})
+        st.session_state.setdefault("seen_nonce", set())
+        # punkty pośrednie należą do konkretnych danych: te same numery zleceń po nowym imporcie to inne trasy
+        via_key = (hash(orders_opt[["id", "start_lat", "start_lon", "end_lat", "end_lon"]].to_csv()), vkey)
+        vias = st.session_state.vias.get(via_key, [])
 
-    sub_steps, sub_orders = st.tabs(["Przebieg krok po kroku", "Zlecenia w wariancie"])
-    with sub_steps:
-        stops_df = stop_table(v, route, orders_opt, sch)
-        if (stops_df["Zleceniodawca"] == "—").all():
-            stops_df = stops_df.drop(columns="Zleceniodawca")
-        st.dataframe(stops_df, width="stretch", hide_index=True, column_config={
-            "Krok": st.column_config.NumberColumn("Krok", width=55),
-            "Operacja": st.column_config.TextColumn("Operacja", width=120),
-            "Zlecenie": st.column_config.TextColumn("Zlecenie", width=80),
-            "Miejsce": st.column_config.TextColumn("Miejsce", width=150),
-            "Data": st.column_config.TextColumn("Data", width=60),
-            "Przyjazd": st.column_config.TextColumn("Przyjazd", width=100),
-            "Okno": st.column_config.TextColumn("Okno", width=150, help="Okno załadunku/rozładunku z oferty."),
-            "Status": st.column_config.TextColumn("Status", width=210),
-            "Odpoczynek w drodze": st.column_config.TextColumn("Odpoczynek", width=95, help="Odpoczynki w drodze do tego punktu."),
-            "Koniec obsługi": st.column_config.TextColumn("Koniec obsługi", width=105),
-            "Ładunek": st.column_config.TextColumn("Ładunek", width=135,
-                                                   help="Ile ładunku zlecenia jest brane lub zostawiane w tym punkcie."),
-            "Na naczepie po": st.column_config.TextColumn(
-                "Na naczepie po", width=135, help="Zajęte miejsce i masa po tej operacji (limit 13,6 LDM / 24 t)."),
-            "Do następnego": st.column_config.TextColumn("Do następnego", width=130,
-                                                         help="Odcinek po drogach do kolejnego punktu."),
-            "Od startu (km)": st.column_config.NumberColumn("Od startu (km)", format="%d", width=90)})
-    with sub_orders:
-        st.caption("Kolumna „Kody do wyszukania” pozwala znaleźć ofertę na giełdzie bez nazwy zleceniodawcy "
-                   "(pomagają też LDM, waga i cena).")
-        ord_df = order_table(v, orders_opt, est_ids)
-        if (ord_df["Zleceniodawca"] == "—").all():
-            ord_df = ord_df.drop(columns="Zleceniodawca")
-        st.dataframe(ord_df, width="stretch", hide_index=True, column_config={
-            "Zlecenie": st.column_config.TextColumn("Zlecenie", width=75),
-            "Zleceniodawca": st.column_config.TextColumn("Zleceniodawca", width=130),
-            "Kody do wyszukania": st.column_config.TextColumn("Kody do wyszukania", width=170),
-            "🟢▲ Załadunek": st.column_config.TextColumn("🟢▲ Załadunek", width=200),
-            "🔴▼ Rozładunek": st.column_config.TextColumn("🔴▼ Rozładunek", width=200),
-            "LDM": st.column_config.NumberColumn("LDM", format="%.1f", width=50),
-            "Waga (t)": st.column_config.NumberColumn("Waga (t)", format="%.1f", width=65),
-            "Cena (EUR)": st.column_config.NumberColumn("Cena (EUR)", format="%d", width=85),
-            "EUR/km": st.column_config.NumberColumn("EUR/km", format="%.2f", width=65,
-                                                     help="Cena zlecenia / jego własny dystans (z oferty lub szacowany)."),
-            "Cena z": st.column_config.TextColumn("Cena z", width=70)})
+        step(f"Wybrany wariant #{selected + 1}", f"Trasa i koszty: {' + '.join(v.order_ids)}",
+             "Przeciągnij fragment niebieskiej linii, aby zmienić przebieg trasy. Punkt pośredni przesuniesz "
+             "przeciągnięciem, a usuniesz dwuklikiem. Szare linie z numerami to pozostałe warianty z tabeli.")
+        v_clients = ", ".join(dict.fromkeys(c for i in v.order_ids if (c := client_map.get(i))))
+        if v_clients:
+            st.caption(f"Zleceniodawcy: {v_clients}")
+        own_ids = set(forced_ids)
+        removable = [i for i in v.order_ids if i not in own_ids]
+        with st.expander("🗑️ Usuń zlecenia lub ten wariant z wyszukiwania"):
+            st.caption("Usunięcie przelicza wszystkie warianty od nowa na zmniejszonej liście zleceń (na miejsce usuniętych wchodzą kolejne). "
+                       "Możesz to cofnąć w sekcji „Usunięte z wyszukiwania” nad tabelą.")
+            vkey_ui = abs(hash(vkey)) % 10 ** 8
+            pick = st.multiselect("Zlecenia do usunięcia", removable, key=f"rm_pick_{vkey_ui}_{kind}",
+                                  format_func=lambda i: f"{i} · {client_map.get(i) or '—'}",
+                                  help="Zlecenia znikną ze wszystkich wariantów (np. oferta już nieaktualna).")
+            c1, c2, c3 = st.columns(3)
+            c1.button(f"🗑️ Usuń zaznaczone zlecenia ({len(pick)})", key=f"rm_orders_{vkey_ui}_{kind}", disabled=not pick,
+                      on_click=_remove_cb, args=(analysis["id"], pick), width="stretch")
+            c2.button("🗑️ Usuń tylko ten wariant", key=f"rm_variant_{vkey_ui}_{kind}", on_click=_remove_cb,
+                      args=(analysis["id"], (), (_variant_set(v.order_ids),)), width="stretch",
+                      help="Ukrywa tę kombinację zleceń; same zlecenia zostają dostępne w innych wariantach.")
+            c3.button("🗑️ Usuń wariant razem ze zleceniami", key=f"rm_variant_orders_{vkey_ui}_{kind}", disabled=not removable,
+                      on_click=_remove_cb, args=(analysis["id"], removable), width="stretch",
+                      help="Usuwa wszystkie zlecenia tego wariantu - znikną też z innych wariantów, które ich używają.")
+        with st.spinner("Wyznaczanie trasy po drogach…"):
+            route = get_route(v, vias)
+        ev = evaluate_route(v, route, cost, time_ctx)
+        sch = ev["schedule"]
+
+        st.markdown("<div class='chain'>" + route_chain_html(v) + "</div>", unsafe_allow_html=True)
+        ghosts = ghost_routes([(f"#{i + 1}", " + ".join(r.variant.order_ids), r.route) for i, r in enumerate(shown) if i != selected])
+        event_map = route_map(v, route, vias, map_id=vkey, fit_id=vkey, height=620, key=f"map_{vkey}_{kind}", ghosts=ghosts)
+        if len(shown) > 1:
+            st.caption(f"Szare linie z numerami: {len(ghosts)} z {len(shown) - 1} pozostałych wariantów z tabeli"
+                       + ("" if len(ghosts) == len(shown) - 1 else " (reszta nie ma trasy do narysowania)")
+                       + ". Warianty jadące prawie tą samą drogą co wybrany widać jako szary obrys po bokach niebieskiej linii.")
+        if event_map and event_map.get("map_id") == vkey and event_map["nonce"] not in st.session_state.seen_nonce:
+            st.session_state.seen_nonce.add(event_map["nonce"])
+            st.session_state.vias[via_key] = apply_edit(vias, event_map, route)
+            st.rerun()
+        if vias:
+            st.caption(f"Punkty pośrednie: {len(vias)}. Koszty zostały przeliczone dla zmienionej trasy.")
+        # komunikaty pod mapą: ich pojawienie się nie może przesuwać mapy w trakcie edycji
+        if not route.has_real:
+            why = f" ({route.error})" if route.error else ""
+            st.warning(f"Brak routingu po drogach{why}. Trasa i koszty są orientacyjne (linia prosta × {ROAD_FACTOR}).")
+        elif route.straight_legs:
+            legs_txt = ", ".join(str(i + 1) for i in route.straight_legs)
+            st.warning(f"Odcinki {legs_txt} (pomarańczowe, przerywane) liczone linią prostą - serwer nie wyznaczył "
+                       f"drogi ({route.error}). Przeciągnij ich linię na drogę, by dodać punkt pośredni i podzielić "
+                       "odcinek, albo użyj własnego serwera Valhalla.")
+        else:
+            st.success(f"Trasa po drogach dla ciężarówek ({route.provider}): {route.km:,.0f} km, "
+                       f"{route.hours:.1f} h jazdy.")
+
+        d_est = ev["profit"] - v.profit
+        kpis([
+            ("Zysk", eur(ev["profit"]), f"{d_est:+,.0f} EUR vs szacunek".replace(",", " "), "pos" if d_est >= 0 else "neg",
+             "Przychód minus koszty operacyjne."),
+            ("Przychód", eur(ev["revenue"]), None, "", "Suma cen wszystkich zleceń w wariancie."),
+            ("Koszty", eur(ev["total"]), None, "", "Paliwo + myto + praca (dni × koszt dnia) + opłaty za przeprawy."),
+            ("Km pełne / puste", f"{ev['loaded_km']:,.0f} / {ev['empty_km']:,.0f}".replace(",", " "), None, "",
+             "Pełne: z ładunkiem. Puste: między rozładunkiem a kolejnym załadunkiem."),
+            ("Cena / km", f"{ev['revenue'] / ev['total_km']:.2f} EUR" if ev["total_km"] else "—", None, "",
+             "Przychód podzielony przez cały przejechany dystans (z pustymi kilometrami)."),
+            ("Czas", f"{ev['days']:.1f} dnia", f"jazda {ev['drive_h']:.1f} h", "",
+             "Dni pracy z limitem 9 h dziennie i odpoczynkiem tygodniowym."),
+            ("Terminy", "✓ w oknach" if sch.feasible else f"⚠ +{sch.max_late_h:.1f} h",
+             f"{sch.total_h / 24:.1f} dnia od wyjazdu", "pos" if sch.feasible else "neg",
+             "Harmonogram z oknami czasowymi ofert, limitami jazdy i odpoczynkami. Czas od wyjazdu do końca ostatniego rozładunku."),
+        ])
+        st.caption(f"Harmonogram: wyjazd {from_h(sch.start_h):%d.%m %H:%M} → koniec {from_h(sch.end_h):%d.%m %H:%M}"
+                   f" (czekanie na okna {sch.wait_h:.0f} h, odpoczynki {sch.rest_h:.0f} h)."
+                   + ("" if sched_params.start_at else " Wyjazd automatyczny: pojazd rusza tak, żeby zdążyć na początek pierwszego okna."))
+        st.caption(f"Koszty: paliwo {eur(ev['fuel'])} + myto {eur(ev['tolls'])} + praca {eur(ev['labor'])}"
+                   f"{' + przeprawy ' + eur(ev['fees']) if ev['fees'] else ''}"
+                   f"{' + czekanie ' + eur(ev['idle_cost']) + ' (' + format(ev['idle_days'], 'g') + ' dni ponad dni pracy)' if ev['idle_cost'] else ''} "
+                   f"({ev['days']:.1f} dnia × {day_cost:,.0f} EUR; {handling_h:g} h na każdy załadunek i rozładunek). Naczepa: maks. {v.peak_ldm:.1f} LDM, "
+                   f"{v.peak_weight_t:.1f} t.")
+
+        with st.expander("🧰 Wyślij ten wariant do Workspace (trasa auta do dalszej edycji)"):
+            send_variant_ui(_store(), v, orders_opt, key=str(abs(hash((vkey, kind))) % 10 ** 8))
+        if route.notes:
+            st.info("Trasę wyznaczono po uproszczeniu zapytania (" + "; ".join(route.notes) + ") - sprawdź przebieg na mapie.")
+        if not sch.feasible:
+            late = [f"{x.order_id} {'załadunek' if x.kind == 'L' else 'rozładunek'} (+{x.late_h:.1f} h)"
+                    for x in sch.stops if x.late_h > 1e-9]
+            st.warning("⏰ Ten wariant nie mieści się w oknach czasowych: " + "; ".join(late) + ". Zmień datę wyjazdu, "
+                       "tolerancję spóźnienia albo wybierz inny wariant.")
+
+        # przeprawy, płatne tunele, Szwajcaria
+        crossings = ev["crossings"]
+        for c in crossings:
+            if c.kind in ("channel_tunnel", "channel_ferry"):
+                fee = f" Doliczono {eur(channel_fee)}." if channel_fee else " Opłata nie jest wliczona (ustaw ją w panelu bocznym)."
+                st.info(f"{c.icon} **Trasa przebiega przez kanał La Manche: {c.name}.**{fee}")
+            elif c.kind == "ferry":
+                st.info(f"{c.icon} **Trasa zawiera przeprawę promową:** {c.name}. Koszt przeprawy nie jest wliczony.")
+            elif c.kind == "alpine_tunnel":
+                fee = f" Doliczono {eur(tunnel_fee)}." if tunnel_fee else " Opłata nie jest wliczona (ustaw ją w panelu bocznym)."
+                st.warning(f"{c.icon} **Płatny tunel w Alpach: {c.name}.**{fee}")
+            elif c.kind == "switzerland":
+                st.error(f"{c.icon} **Trasa przebiega przez Szwajcarię** - nie udało się jej ominąć na odcinku "
+                         f"{c.leg + 1}. Przeciągnij linię na obejście (np. przez Francję lub Austrię).")
+        if not crossings and route.has_real:
+            st.caption("Na trasie nie wykryto przepraw promowych ani płatnych tuneli alpejskich "
+                       "(wykrywanie na podstawie przebiegu trasy, przybliżone).")
+
+        est_in = [i for i in v.order_ids if i in est_ids]
+        if est_in:
+            st.warning(f"Przychód zawiera ceny szacunkowe: {', '.join(est_in)} "
+                       f"({eur(sum(price_map[i] for i in est_in))} z {eur(ev['revenue'])}). Zweryfikuj je przed ofertą.")
+
+        sub_steps, sub_orders = st.tabs(["Przebieg krok po kroku", "Zlecenia w wariancie"])
+        with sub_steps:
+            stops_df = stop_table(v, route, orders_opt, sch)
+            if (stops_df["Zleceniodawca"] == "—").all():
+                stops_df = stops_df.drop(columns="Zleceniodawca")
+            st.dataframe(stops_df, width="stretch", hide_index=True, column_config={
+                "Krok": st.column_config.NumberColumn("Krok", width=55),
+                "Operacja": st.column_config.TextColumn("Operacja", width=120),
+                "Zlecenie": st.column_config.TextColumn("Zlecenie", width=80),
+                "Miejsce": st.column_config.TextColumn("Miejsce", width=150),
+                "Data": st.column_config.TextColumn("Data", width=60),
+                "Przyjazd": st.column_config.TextColumn("Przyjazd", width=100),
+                "Okno": st.column_config.TextColumn("Okno", width=150, help="Okno załadunku/rozładunku z oferty."),
+                "Status": st.column_config.TextColumn("Status", width=210),
+                "Odpoczynek w drodze": st.column_config.TextColumn("Odpoczynek", width=95, help="Odpoczynki w drodze do tego punktu."),
+                "Koniec obsługi": st.column_config.TextColumn("Koniec obsługi", width=105),
+                "Ładunek": st.column_config.TextColumn("Ładunek", width=135,
+                                                       help="Ile ładunku zlecenia jest brane lub zostawiane w tym punkcie."),
+                "Na naczepie po": st.column_config.TextColumn(
+                    "Na naczepie po", width=135, help="Zajęte miejsce i masa po tej operacji (limit 13,6 LDM / 24 t)."),
+                "Do następnego": st.column_config.TextColumn("Do następnego", width=130,
+                                                             help="Odcinek po drogach do kolejnego punktu."),
+                "Od startu (km)": st.column_config.NumberColumn("Od startu (km)", format="%d", width=90)})
+        with sub_orders:
+            st.caption("Kolumna „Kody do wyszukania” pozwala znaleźć ofertę na giełdzie bez nazwy zleceniodawcy "
+                       "(pomagają też LDM, waga i cena).")
+            ord_df = order_table(v, orders_opt, est_ids)
+            if (ord_df["Zleceniodawca"] == "—").all():
+                ord_df = ord_df.drop(columns="Zleceniodawca")
+            st.dataframe(ord_df, width="stretch", hide_index=True, column_config={
+                "Zlecenie": st.column_config.TextColumn("Zlecenie", width=75),
+                "Zleceniodawca": st.column_config.TextColumn("Zleceniodawca", width=130),
+                "Kody do wyszukania": st.column_config.TextColumn("Kody do wyszukania", width=170),
+                "🟢▲ Załadunek": st.column_config.TextColumn("🟢▲ Załadunek", width=200),
+                "🔴▼ Rozładunek": st.column_config.TextColumn("🔴▼ Rozładunek", width=200),
+                "LDM": st.column_config.NumberColumn("LDM", format="%.1f", width=50),
+                "Waga (t)": st.column_config.NumberColumn("Waga (t)", format="%.1f", width=65),
+                "Cena (EUR)": st.column_config.NumberColumn("Cena (EUR)", format="%d", width=85),
+                "EUR/km": st.column_config.NumberColumn("EUR/km", format="%.2f", width=65,
+                                                         help="Cena zlecenia / jego własny dystans (z oferty lub szacowany)."),
+                "Cena z": st.column_config.TextColumn("Cena z", width=70)})
+
+    return ranked, bev
+
+# ------------------------------------------------------- krok 4 i 5: ranking wariantów LTL oraz osobny ranking wariantów z FTL
+res_ltl = render_ranking(tab_variants, "ltl", candidates, stats, "Najlepsze doładunki i trasa",
+                         "Kombinacje zleceń na jednej naczepie, od najbardziej zyskownej - liczone po rzeczywistych trasach. "
+                         "Kliknij wiersz: jego trasa pojawi się poniżej na mapie, a pozostałe warianty zostaną szare.", 4)
+if ftl_candidates:
+    res_ftl = render_ranking(tab_ftl, "ftl", ftl_candidates, ftl_stats, "Warianty z FTL",
+                             "Ranking wariantów, w których jest zlecenie FTL (typ FTL z oferty albo więcej niż "
+                             f"{FTL_MIN_LDM:g} LDM). Ceny szacunkowe nie dotyczą FTL - liczą się tylko oferty z ceną. "
+                             "Kliknij wiersz, aby zobaczyć trasę.", 5)
+else:
+    res_ftl = None
+    with tab_ftl:
+        step(5, "Warianty z FTL", "Ranking wariantów, w których jest zlecenie FTL (typ FTL z oferty albo więcej niż "
+                                  f"{FTL_MIN_LDM:g} LDM). Ceny szacunkowe nie dotyczą FTL.")
+        n_ftl_all = int((orders["load_type"] == "FTL").sum()) if "load_type" in orders.columns else 0
+        n_ftl_noprice = int(((orders["load_type"] == "FTL") & (orders["price_kind"] == "brak")).sum()) if n_ftl_all else 0
+        if not fleet.allow_ftl:
+            st.info("Wyszukiwanie FTL jest wyłączone: oferty FTL są pomijane w wyszukiwaniu i w rankingach. Włączysz je w ustawieniach "
+                    "(„Dopasowanie ofert do zestawu” → „Łącz też oferty FTL”).")
+        elif not n_ftl_all:
+            st.info(f"Wśród ofert nie ma FTL (typ FTL albo więcej niż {FTL_MIN_LDM:g} LDM).")
+        else:
+            st.info(f"Znaleziono {n_ftl_all} ofert FTL, ale żaden wariant z FTL nie spełnia warunków."
+                    + (f" {n_ftl_noprice} z nich nie ma ceny - ceny szacunkowe nie dotyczą FTL, więc takie oferty są pomijane." if n_ftl_noprice else "")
+                    + " Sprawdź też limit odchylenia, daty załadunku i okna czasowe w ustawieniach.")
+_best = res_ltl or res_ftl
+if _best is not None:
+    with hero_slot:
+        hero(HERO_TITLE, HERO_SUB, [f"{len(orders)} ofert", f"{n_use} w wyszukiwaniu",
+                                    f"najlepszy wariant: {eur(_best[1]['profit'])}",
+                                    f"{(len(res_ltl[0]) if res_ltl else 0) + (len(res_ftl[0]) if res_ftl else 0)} wariantów"])
+
 
 _save_pool(orders_opt)                       # po dołączeniu własnych ładunków

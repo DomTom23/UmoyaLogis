@@ -460,11 +460,12 @@ def test_client_extracted_from_vertical_and_row_formats():
 def test_price_rules_estimates_and_minimums():
     rows = [("CH", "FR", 4.0, None), ("CH", "FR", 3.0, None), ("FR", "CH", 2.0, None), ("FR", "CH", 1.9, None),
             ("FR", "GB", 2.0, None), ("FR", "GB", 1.0, None), ("GB", "FR", 4.0, None), ("GB", "FR", 3.0, None),
-            ("FR", "DE", 13.6, None), ("FR", "CH", 1.0, 900.0), ("GB", "CH", 4.0, None)]
+            ("FR", "DE", 11.9, None), ("FR", "CH", 1.0, 900.0), ("GB", "CH", 4.0, None)]
     df = pd.DataFrame(rows, columns=["start_country", "end_country", "ldm", "price_eur"])
     out = apply_price_rules(df, DEFAULT_RULES)
-    # Europa (200) obejmuje FR, ale z GB i CH obowiązuje ich stawka 150 do całej Europy (także GB->CH: 150, nie 250 z „do Szwajcarii")
-    assert out.price_used_eur.fillna(-1).tolist() == [600, -1, 500, -1, 600, -1, 600, -1, 2720, 900, 600]
+    # Europa (200) obejmuje FR, ale z GB i CH obowiązuje ich stawka 150 do całej Europy (także GB->CH: 150, nie 250 z „do Szwajcarii");
+    # FR->DE 11,9 LDM (13,6 byłoby już FTL: bez ceny szacunkowej)
+    assert out.price_used_eur.fillna(-1).tolist() == [600, -1, 500, -1, 600, -1, 600, -1, 2380, 900, 600]
     assert out.price_kind.tolist() == ["szacunek", "brak", "szacunek", "brak", "szacunek", "brak", "szacunek",
                                        "brak", "szacunek", "oferta", "szacunek"]   # GB->CH: wyższa stawka (250 > 150); FR->DE: Europa 200
     assert "poniżej minimum" in out.price_note.iloc[1] and "Europa" in out.price_note.iloc[8]
@@ -682,10 +683,10 @@ def test_same_cargo_offered_twice_never_combined():
 
 
 def test_domestic_routes_do_not_get_cross_border_estimates():
-    df = pd.DataFrame([("GB", "GB", 13.6, None), ("GB", "FR", 13.6, None)],
+    df = pd.DataFrame([("GB", "GB", 11.9, None), ("GB", "FR", 11.9, None)],
                       columns=["start_country", "end_country", "ldm", "price_eur"])
     out = apply_price_rules(df, DEFAULT_RULES)
-    assert out.price_kind.tolist() == ["brak", "szacunek"] and out.price_used_eur.iloc[1] == 13.6 * 150      # GB->FR: wyjątek Europy, stawka z GB
+    assert out.price_kind.tolist() == ["brak", "szacunek"] and out.price_used_eur.iloc[1] == 11.9 * 150      # GB->FR: wyjątek Europy, stawka z GB
 
 
 def test_geocoder_prefetch_parallel_and_budget(monkeypatch):
@@ -1790,7 +1791,7 @@ def test_calculator_page_loads_and_saves_pool_for_workspace(tmp_path, monkeypatc
     at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
     at.run()
     assert not at.exception
-    assert [t.label for t in at.tabs] == ["📥 1 · Dane", "📝 2 · Zlecenia", "🏁 3 · Start i punkty", "🏆 4 · Warianty i trasa"]
+    assert [t.label for t in at.tabs] == ["📥 1 · Dane", "📝 2 · Zlecenia", "🏁 3 · Start i punkty", "🏆 4 · Warianty i trasa", "🚚 5 · Warianty FTL"]
     at.checkbox(key="opt_online").uncheck()
     next(b for b in at.button if "przykład" in (b.label or "")).click()
     at.run()
@@ -1997,3 +1998,65 @@ def test_price_rule_exceptions_parsing_and_editing():
     assert frame_to_rules(rules_to_frame(DEFAULT_RULES)) == DEFAULT_RULES                  # kolejny zapis/odczyt bez zmian
     old = frame.drop(columns=["Wyjątki (zał.>rozł.)"])                                     # stary format zapisany bez kolumny wyjątków
     assert frame_to_rules(old)[-1] == PriceRule("Europa", "both", "BE,NL,LU,DE,IT,AT,CZ,SK,FR", 200.0, 500.0)
+
+
+def test_ftl_is_type_or_more_than_11_9_ldm_and_has_no_estimated_price():
+    from ltl.eligibility import FTL_MIN_LDM, FleetProfile, check_eligibility, is_ftl
+    from ltl.pipeline import classify_orders
+    from ltl.duplicates import DupParams
+    assert FTL_MIN_LDM == 11.9
+    df = pd.DataFrame({"start_country": ["DE"] * 6, "end_country": ["PL"] * 6, "start_postal": list("123456"), "end_postal": list("abcdef"),
+                       "ldm": [11.9, 11.91, 13.6, 5.0, 5.0, None], "price_eur": [None, None, None, None, 900.0, None],
+                       "load_type": ["", "", "LTL", "FTL", "ftl", ""], "weight_t": [5.0] * 6})
+    assert is_ftl(df).tolist() == [False, True, True, True, True, False]                    # 11,9 jeszcze nie FTL; „FTL" z oferty też; typ „LTL" nie chroni
+    why = check_eligibility(df, FleetProfile(allow_ftl=False))
+    assert why.tolist() == ["", "FTL", "FTL", "FTL", "FTL", ""]                              # wyłączone FTL naprawdę je wyłącza
+    assert (check_eligibility(df, FleetProfile(allow_ftl=True)) == "").all()
+    priced = apply_price_rules(df, DEFAULT_RULES)
+    assert priced.price_kind.tolist() == ["szacunek", "brak", "brak", "brak", "oferta", "brak"]   # FTL bez ceny: brak szacunku; z ceną - oferta
+    assert priced.price_note.iloc[1] == "FTL: bez ceny szacunkowej" and priced.price_used_eur.iloc[4] == 900.0
+    out = classify_orders(df, DEFAULT_RULES, True, FleetProfile(allow_ftl=True, exclude_cabotage=False), DupParams(enabled=False))
+    assert out.load_type.tolist() == ["", "FTL", "FTL", "FTL", "FTL", ""]                    # typ uzupełniony dla >11,9 LDM
+    assert "FTL" in out.exclusion.iloc[1] and out.exclusion.iloc[4] == ""                     # FTL z ceną wchodzi do wyszukiwania
+    off = classify_orders(df, DEFAULT_RULES, True, FleetProfile(allow_ftl=False, exclude_cabotage=False), DupParams(enabled=False))
+    assert [("FTL" in e) for e in off.exclusion] == [False, True, True, True, True, False]
+
+
+def test_calculator_ftl_has_own_ranking_and_switch_really_disables_it(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    at.run()
+    at.checkbox(key="opt_online").uncheck()
+    next(b for b in at.button if "przykład" in (b.label or "")).click()
+    at.run()
+    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    sets = lambda k: sorted("+".join(sorted(r.variant.order_ids)) for r in at.session_state[k]["ranked"])
+    assert "🚚 5 · Warianty FTL" in [t.label for t in at.tabs]
+    assert sets("ranked_ftl") == ["T1", "T2", "T6"]                      # trzy zlecenia 13,6 LDM z przykładu: osobny ranking FTL
+    ltl = sets("ranked")
+    assert ltl and not any(i in ("T1", "T2", "T6") for s in ltl for i in s.split("+"))     # w rankingu LTL nie ma zleceń FTL
+    # wyłączenie FTL: oferty FTL są wykluczone z wyszukiwania, zakładka FTL pokazuje komunikat, LTL bez zmian
+    at.checkbox(key="s_ftl").uncheck()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("Wyszukiwanie FTL jest wyłączone" in i.value for i in at.info)
+    assert sets("ranked") == ltl
+    from ltl.storage import Store
+    pool_ids = {o["id"] for o in Store().get_pool("Domyślny")[0]}
+    assert not ({"T1", "T2", "T6"} & pool_ids)                           # nie trafiają też do puli dla Workspace
+
+
+def test_optimizer_single_order_variants_only_when_allowed():
+    from ltl.optimizer import OptimizerParams, find_best_combinations
+    df = _orders([("F", 52.5, 13.4, 48.8, 2.3, 13.6, 20.0, 2500), ("S1", 52.4, 13.5, 48.9, 2.4, 1.0, 1.0, 300)])
+    df["load_date"] = [pd.Timestamp("2026-10-30").date()] * 2
+    cost = CostParams()
+    plain, _ = find_best_combinations(df, cost, OptimizerParams(max_detour_km=500))
+    assert all(len(v.order_ids) >= 2 for v in plain)
+    single, _ = find_best_combinations(df, cost, OptimizerParams(max_detour_km=500, allow_single=True))
+    assert {tuple(v.order_ids) for v in single} >= {("F",)}              # samo FTL jest wariantem

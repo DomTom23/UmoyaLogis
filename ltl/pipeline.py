@@ -8,7 +8,7 @@ from __future__ import annotations
 import pandas as pd
 
 from .duplicates import DupParams, find_duplicates, find_geo_duplicates
-from .eligibility import FleetProfile, check_eligibility
+from .eligibility import FleetProfile, check_eligibility, is_ftl
 from .pricing import apply_price_rules
 
 
@@ -26,6 +26,7 @@ def classify_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, flee
     """Ceny (z oferty / szacunkowe), kwalifikacja do naszego zestawu i duplikaty po kodach pocztowych.
     Zwraca tabelę z kolumnami ceny oraz `exclusion` (pusty = oferta wchodzi do wyszukiwania)."""
     orders = apply_price_rules(orders, price_rules, use_estimates)
+    orders["load_type"] = ["FTL" if f else (t if isinstance(t, str) else "") for f, t in zip(is_ftl(orders), orders.get("load_type", [""] * len(orders)))]
     fleet_why = check_eligibility(orders, fleet)
     orders["exclusion"] = [w or ("bez ceny: " + note if kind == "brak" else "")
                            for w, kind, note in zip(fleet_why, orders["price_kind"], orders["price_note"])]
