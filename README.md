@@ -73,7 +73,7 @@ wczytuje i usuwa się w kroku 1 („Zapisane tabele zleceń”), rankingi ogląd
   oraz eksport CSV.
 * **Czas pracy:** 2 h na każdy załadunek i rozładunek (ustawienie w panelu bocznym).
 * **Ceny szacunkowe** dla ofert bez ceny: stawka × LDM wg kraju załadunku/rozładunku (domyślnie z CH 150 EUR/LDM,
-  do CH 250, do GB 300, z GB 150, z/do Europy (BE, NL, LU, DE, IT, AT, CZ, SK, FR) 200 EUR/LDM; min. przychód 500 EUR; w polu „Kraj” można podać
+  do CH 250, do GB 300, z GB 150, z/do Europy (BE, NL, LU, DE, IT, AT, CZ, SK, FR, z wyjątkiem tras z GB i z CH do FR) 200 EUR/LDM; min. przychód 500 EUR; w polu „Kraj” można podać
   kilka kodów po przecinku, a kierunek „z lub do kraju” obejmuje oba końce trasy). Oferta wchodzi do wariantów tylko, gdy cena szacunkowa
   osiąga minimum; przy kilku pasujących regułach obowiązuje najwyższa stawka. Reguły edytuje się w panelu bocznym.
 * **Kabotaż:** oferty z załadunkiem i rozładunkiem w tym samym kraju są wykluczane (można wyłączyć w „Dopasowanie

@@ -21,10 +21,25 @@ class PriceRule:
     eur_per_ldm: float
     min_revenue_eur: float
     enabled: bool = True
+    exceptions: str = ""      # trasy, których reguła NIE dotyczy: "GB>FR,CH>FR" (kraj załadunku > kraj rozładunku)
 
     @property
     def countries(self) -> tuple[str, ...]:
         return tuple(c.strip().upper() for c in self.country.split(",") if c.strip())
+
+    @property
+    def excluded_pairs(self) -> frozenset[tuple[str, str]]:
+        return frozenset(parse_pairs(self.exceptions))
+
+
+def parse_pairs(text) -> list[tuple[str, str]]:
+    """„GB>FR, CH>FR" -> [("GB", "FR"), ("CH", "FR")]; niepoprawne wpisy (nie dwa dwuliterowe kody) są pomijane."""
+    out = []
+    for tok in str(text or "").replace(";", ",").split(","):
+        a, sep, b = tok.replace(" ", "").upper().partition(">")
+        if sep and len(a) == 2 and len(b) == 2 and a.isalpha() and b.isalpha():
+            out.append((a, b))
+    return out
 
 
 DEFAULT_RULES = (
@@ -32,7 +47,8 @@ DEFAULT_RULES = (
     PriceRule("do Szwajcarii", TO, "CH", 250.0, 500.0),
     PriceRule("do Anglii", TO, "GB", 300.0, 500.0),
     PriceRule("z Anglii", FROM, "GB", 150.0, 500.0),
-    PriceRule("Europa", BOTH, "BE,NL,LU,DE,IT,AT,CZ,SK,FR", 200.0, 500.0),     # dawniej „z/do BENELUX i DE" (BE,NL,LU,DE)
+    # dawniej „z/do BENELUX i DE" (BE,NL,LU,DE); z GB i CH do FR zostaje stawka z Anglii / Szwajcarii (150), nie 200
+    PriceRule("Europa", BOTH, "BE,NL,LU,DE,IT,AT,CZ,SK,FR", 200.0, 500.0, True, "GB>FR,CH>FR"),
 )
 
 # stara domyślna reguła BENELUX i DE zapisana w formatach ustawień -> „Europa" (Włochy, Austria, Czechy, Słowacja, Francja dodane)
@@ -47,17 +63,17 @@ def migrate_rule_records(records: list) -> list:
     for rec in records:
         codes = {c.strip().upper() for c in str(rec.get("Kraj") or "").replace(";", ",").replace(" ", ",").split(",") if c.strip()}
         if rec.get("Reguła") == LEGACY_EUROPE[0] and codes == LEGACY_EUROPE[1]:
-            rec = {**rec, "Reguła": europe.label, "Kraj": europe.country}
+            rec = {**rec, "Reguła": europe.label, "Kraj": europe.country, "Wyjątki (zał.>rozł.)": europe.exceptions}
         out.append(rec)
     return out
 
-RULE_COLUMNS = ["Aktywna", "Reguła", "Kierunek", "Kraj", "EUR/LDM", "Min. przychód (EUR)"]
+RULE_COLUMNS = ["Aktywna", "Reguła", "Kierunek", "Kraj", "EUR/LDM", "Min. przychód (EUR)", "Wyjątki (zał.>rozł.)"]
 DIRECTION_LABELS = {FROM: "z kraju (załadunek)", TO: "do kraju (rozładunek)", BOTH: "z lub do kraju"}
 
 
 def rules_to_frame(rules) -> pd.DataFrame:
     return pd.DataFrame([[r.enabled, r.label, DIRECTION_LABELS[r.direction], r.country, r.eur_per_ldm,
-                          r.min_revenue_eur] for r in rules], columns=RULE_COLUMNS)
+                          r.min_revenue_eur, r.exceptions] for r in rules], columns=RULE_COLUMNS)
 
 
 def frame_to_rules(df: pd.DataFrame) -> tuple[PriceRule, ...]:
@@ -70,15 +86,17 @@ def frame_to_rules(df: pd.DataFrame) -> tuple[PriceRule, ...]:
         direction = rev.get(r[2])
         if not codes or any(len(c) != 2 for c in codes) or direction is None or pd.isna(r[4]) or float(r[4]) <= 0:
             continue
+        exc = ",".join(f"{a}>{b}" for a, b in parse_pairs(r[6] if len(r) > 6 and not pd.isna(r[6]) else ""))
         out.append(PriceRule(str(r[1] or f"{r[2]} {country}"), direction, country, float(r[4]),
-                             0.0 if pd.isna(r[5]) else float(r[5]), bool(r[0])))
+                             0.0 if pd.isna(r[5]) else float(r[5]), bool(r[0]), exc))
     return tuple(out)
 
 
 def _matching(row, rules) -> list[PriceRule]:
     if row["start_country"] == row["end_country"]:
         return []        # krajowe (np. GB -> GB) nie podpadają pod stawki "z/do kraju"
-    return [r for r in rules if r.enabled and (
+    pair = (row["start_country"], row["end_country"])
+    return [r for r in rules if r.enabled and pair not in r.excluded_pairs and (
         (r.direction in (FROM, BOTH) and row["start_country"] in r.countries)
         or (r.direction in (TO, BOTH) and row["end_country"] in r.countries))]
 
