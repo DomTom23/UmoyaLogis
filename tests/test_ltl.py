@@ -463,8 +463,8 @@ def test_price_rules_estimates_and_minimums():
             ("FR", "DE", 13.6, None), ("FR", "CH", 1.0, 900.0), ("GB", "CH", 4.0, None)]
     df = pd.DataFrame(rows, columns=["start_country", "end_country", "ldm", "price_eur"])
     out = apply_price_rules(df, DEFAULT_RULES)
-    # Europa (200) obejmuje FR, ale z wyjątkiem tras CH->FR i GB->FR: tam zostaje 150 (z Szwajcarii / z Anglii), jak przed rozszerzeniem
-    assert out.price_used_eur.fillna(-1).tolist() == [600, -1, 500, -1, 600, -1, 600, -1, 2720, 900, 1000]
+    # Europa (200) obejmuje FR, ale z GB i CH obowiązuje ich stawka 150 do całej Europy (także GB->CH: 150, nie 250 z „do Szwajcarii")
+    assert out.price_used_eur.fillna(-1).tolist() == [600, -1, 500, -1, 600, -1, 600, -1, 2720, 900, 600]
     assert out.price_kind.tolist() == ["szacunek", "brak", "szacunek", "brak", "szacunek", "brak", "szacunek",
                                        "brak", "szacunek", "oferta", "szacunek"]   # GB->CH: wyższa stawka (250 > 150); FR->DE: Europa 200
     assert "poniżej minimum" in out.price_note.iloc[1] and "Europa" in out.price_note.iloc[8]
@@ -649,12 +649,13 @@ def test_saved_benelux_rule_is_migrated_to_europe_keeping_user_prices():
             "Min. przychód (EUR)": 500.0}]
     out = sanitize({RULES_KEY: old})[RULES_KEY]
     assert out[0]["Reguła"] == "Europa" and out[0]["Kraj"] == "BE,NL,LU,DE,IT,AT,CZ,SK,FR"
-    assert out[0]["Wyjątki (zał.>rozł.)"] == "GB>FR,GB>IT,GB>AT,GB>CZ,GB>SK,CH>FR,CH>IT,CH>AT,CH>CZ,CH>SK"
+    assert out[0]["Wyjątki (zał.>rozł.)"] == "GB>*,CH>*"
     v1 = [{**out[0], "Wyjątki (zał.>rozł.)": "GB>FR,CH>FR"}, {**out[0], "Reguła": "Europa", "Wyjątki (zał.>rozł.)": "GB>FR"}]
     mig = sanitize({RULES_KEY: v1})[RULES_KEY]
     assert mig[0]["Wyjątki (zał.>rozł.)"] == out[0]["Wyjątki (zał.>rozł.)"] and mig[1]["Wyjątki (zał.>rozł.)"] == "GB>FR"   # własne zostają
     assert out[0]["EUR/LDM"] == 230.0 and out[0]["Min. przychód (EUR)"] == 600.0               # stawka użytkownika bez zmian
-    assert out[1] == old[1] and out[2] == old[2]
+    assert out[1] == old[1]
+    assert out[2] == {**old[2], "Wyjątki (zał.>rozł.)": "CH>*"}                      # „do Anglii" nie dotyczy tras z CH (tam stawka z CH)
 
 
 def test_code_search():
@@ -1984,10 +1985,12 @@ def test_price_rule_exceptions_parsing_and_editing():
     out = apply_price_rules(df, DEFAULT_RULES)
     # GB->FR i CH->FR: 5 x 150 = 750 (reguły z GB / z CH); FR->GB: do Anglii 300; IT->FR i DE->FR: Europa 200
     assert out.price_used_eur.tolist() == [750, 750, 1500, 1000, 1000]
-    # z GB i CH do IT, AT, CZ, SK też 150; do BE/NL/LU/DE nadal 200 (jak przed rozszerzeniem Europy); w drugą stronę (do GB/CH) wyższe stawki
+    # z GB i CH do całej Europy (także BE/NL/LU/DE i między sobą) stawka 150; w drugą stronę (do GB/CH z innych krajów) wyższe stawki
     d2 = pd.DataFrame([(o, d, 5.0, None) for o in ("GB", "CH") for d in ("IT", "AT", "CZ", "SK", "DE", "NL")] +
-                      [("IT", "GB", 5.0, None), ("AT", "CH", 5.0, None)], columns=["start_country", "end_country", "ldm", "price_eur"])
-    assert apply_price_rules(d2, DEFAULT_RULES).price_used_eur.tolist() == [750] * 4 + [1000] * 2 + [750] * 4 + [1000] * 2 + [1500, 1250]
+                      [("IT", "GB", 5.0, None), ("AT", "CH", 5.0, None), ("GB", "CH", 5.0, None), ("CH", "GB", 5.0, None)],
+                      columns=["start_country", "end_country", "ldm", "price_eur"])
+    assert apply_price_rules(d2, DEFAULT_RULES).price_used_eur.tolist() == [750] * 12 + [1500, 1250, 750, 750]
+    assert parse_pairs("GB>*, *>FR, *>*, GB>") == [("GB", "*"), ("*", "FR")]
     frame = rules_to_frame(DEFAULT_RULES)
     frame.loc[frame["Reguła"] == "Europa", "Wyjątki (zał.>rozł.)"] = ""                    # użytkownik kasuje wyjątki w edytorze
     assert apply_price_rules(df, frame_to_rules(frame)).price_used_eur.tolist()[:2] == [1000, 1000]

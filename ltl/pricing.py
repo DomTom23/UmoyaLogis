@@ -31,26 +31,32 @@ class PriceRule:
     def excluded_pairs(self) -> frozenset[tuple[str, str]]:
         return frozenset(parse_pairs(self.exceptions))
 
+    def excludes(self, start: str, end: str) -> bool:
+        """Czy trasa start -> end jest wyłączona z reguły (``*`` zamiast kraju = każdy kraj)."""
+        p = self.excluded_pairs
+        return (start, end) in p or (start, "*") in p or ("*", end) in p
+
 
 def parse_pairs(text) -> list[tuple[str, str]]:
-    """„GB>FR, CH>FR" -> [("GB", "FR"), ("CH", "FR")]; niepoprawne wpisy (nie dwa dwuliterowe kody) są pomijane."""
+    """„GB>FR, CH>*" -> [("GB", "FR"), ("CH", "*")]; niepoprawne wpisy (nie dwa dwuliterowe kody ani ``*``) są pomijane."""
     out = []
     for tok in str(text or "").replace(";", ",").split(","):
         a, sep, b = tok.replace(" ", "").upper().partition(">")
-        if sep and len(a) == 2 and len(b) == 2 and a.isalpha() and b.isalpha():
+        if sep and all(len(x) == 2 and x.isalpha() or x == "*" for x in (a, b)) and (a, b) != ("*", "*"):
             out.append((a, b))
     return out
 
 
-EUROPE_EXCEPTIONS = ",".join(f"{o}>{d}" for o in ("GB", "CH") for d in ("FR", "IT", "AT", "CZ", "SK"))
-EUROPE_EXCEPTIONS_V1 = "GB>FR,CH>FR"        # wcześniejsza wersja domyślnych wyjątków (do migracji zapisanych formatów)
+# Z GB i CH obowiązują stawki z Anglii / ze Szwajcarii (150) do całej Europy: reguły „do ...” i „Europa” nie dotyczą tras z GB / CH
+EUROPE_EXCEPTIONS = "GB>*,CH>*"
+EUROPE_EXCEPTIONS_OLD = ("GB>FR,CH>FR", ",".join(f"{o}>{d}" for o in ("GB", "CH") for d in ("FR", "IT", "AT", "CZ", "SK")))   # poprzednie wersje
 
 DEFAULT_RULES = (
     PriceRule("z Szwajcarii", FROM, "CH", 150.0, 500.0),
-    PriceRule("do Szwajcarii", TO, "CH", 250.0, 500.0),
-    PriceRule("do Anglii", TO, "GB", 300.0, 500.0),
+    PriceRule("do Szwajcarii", TO, "CH", 250.0, 500.0, True, "GB>*"),
+    PriceRule("do Anglii", TO, "GB", 300.0, 500.0, True, "CH>*"),
     PriceRule("z Anglii", FROM, "GB", 150.0, 500.0),
-    # dawniej „z/do BENELUX i DE" (BE,NL,LU,DE); z GB i CH do nowych krajów (FR, IT, AT, CZ, SK) zostaje stawka z Anglii / Szwajcarii (150)
+    # dawniej „z/do BENELUX i DE" (BE,NL,LU,DE)
     PriceRule("Europa", BOTH, "BE,NL,LU,DE,IT,AT,CZ,SK,FR", 200.0, 500.0, True, EUROPE_EXCEPTIONS),
 )
 
@@ -68,8 +74,12 @@ def migrate_rule_records(records: list) -> list:
         if rec.get("Reguła") == LEGACY_EUROPE[0] and codes == LEGACY_EUROPE[1]:
             rec = {**rec, "Reguła": europe.label, "Kraj": europe.country, "Wyjątki (zał.>rozł.)": europe.exceptions}
         elif (rec.get("Reguła") == europe.label and codes == set(europe.countries)
-              and str(rec.get("Wyjątki (zał.>rozł.)") or "").replace(" ", "") == EUROPE_EXCEPTIONS_V1):
+              and str(rec.get("Wyjątki (zał.>rozł.)") or "").replace(" ", "") in EUROPE_EXCEPTIONS_OLD):
             rec = {**rec, "Wyjątki (zał.>rozł.)": europe.exceptions}                  # nietknięte wyjątki z poprzedniej wersji
+        elif (rec.get("Reguła") in ("do Szwajcarii", "do Anglii") and not str(rec.get("Wyjątki (zał.>rozł.)") or "").strip()
+              and codes == ({"CH"} if rec["Reguła"] == "do Szwajcarii" else {"GB"})):
+            dflt = next(r for r in DEFAULT_RULES if r.label == rec["Reguła"])
+            rec = {**rec, "Wyjątki (zał.>rozł.)": dflt.exceptions}                    # z GB/CH obowiązuje ich własna stawka
         out.append(rec)
     return out
 
@@ -101,8 +111,7 @@ def frame_to_rules(df: pd.DataFrame) -> tuple[PriceRule, ...]:
 def _matching(row, rules) -> list[PriceRule]:
     if row["start_country"] == row["end_country"]:
         return []        # krajowe (np. GB -> GB) nie podpadają pod stawki "z/do kraju"
-    pair = (row["start_country"], row["end_country"])
-    return [r for r in rules if r.enabled and pair not in r.excluded_pairs and (
+    return [r for r in rules if r.enabled and not r.excludes(row["start_country"], row["end_country"]) and (
         (r.direction in (FROM, BOTH) and row["start_country"] in r.countries)
         or (r.direction in (TO, BOTH) and row["end_country"] in r.countries))]
 

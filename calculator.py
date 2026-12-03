@@ -298,7 +298,7 @@ with st.sidebar:
                 "Min. przychód (EUR)": st.column_config.NumberColumn("Min. (EUR)", min_value=0.0, format="%.0f"),
                 "Wyjątki (zał.>rozł.)": st.column_config.TextColumn(
                     "Wyjątki", max_chars=80, width="medium",
-                    help="Trasy, których ta reguła nie dotyczy: kraj załadunku > kraj rozładunku, po przecinku (np. GB>FR,CH>FR). "
+                    help="Trasy, których ta reguła nie dotyczy: kraj załadunku > kraj rozładunku, po przecinku (np. GB>FR,CH>FR); * = każdy kraj (GB>*). "
                          "Dla takiej trasy obowiązują pozostałe reguły."),
             })
         price_rules = frame_to_rules(rules_df)
