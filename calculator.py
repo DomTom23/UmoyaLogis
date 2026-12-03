@@ -1392,16 +1392,22 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
             if (ord_df["Zleceniodawca"] == "—").all():
                 ord_df = ord_df.drop(columns="Zleceniodawca")
             st.dataframe(ord_df, width="stretch", hide_index=True, column_config={
-                "Zlecenie": st.column_config.TextColumn("Zlecenie", width=75),
-                "Zleceniodawca": st.column_config.TextColumn("Zleceniodawca", width=130),
-                "Kody do wyszukania": st.column_config.TextColumn("Kody do wyszukania", width=170),
+                "Zlecenie": st.column_config.TextColumn("Zlecenie", width=70),
+                "Zleceniodawca": st.column_config.TextColumn("Zleceniodawca", width=120),
+                "Kody do wyszukania": st.column_config.TextColumn("Kody do wyszukania", width=150),
                 "🟢▲ Załadunek": st.column_config.TextColumn("🟢▲ Załadunek", width=200),
                 "🔴▼ Rozładunek": st.column_config.TextColumn("🔴▼ Rozładunek", width=200),
                 "LDM": st.column_config.NumberColumn("LDM", format="%.1f", width=50),
                 "Waga (t)": st.column_config.NumberColumn("Waga (t)", format="%.1f", width=65),
                 "Cena (EUR)": st.column_config.NumberColumn("Cena (EUR)", format="%d", width=85),
+                "Km": st.column_config.NumberColumn("Km", format="%d", width=60,
+                                                    help="Własny dystans zlecenia (z oferty albo szacowany: linia prosta × 1,3) - nie długość trasy wariantu."),
                 "EUR/km": st.column_config.NumberColumn("EUR/km", format="%.2f", width=65,
                                                          help="Cena zlecenia / jego własny dystans (z oferty lub szacowany)."),
+                "EUR/LDM": st.column_config.NumberColumn("EUR/LDM", format="%.0f", width=75,
+                                                         help="Cena zlecenia / jego LDM (każde zlecenie osobno)."),
+                "t/LDM": st.column_config.NumberColumn("t/LDM", format="%.2f", width=60,
+                                                       help="Waga zlecenia (t) / jego LDM: ile ton przypada na metr ładowny."),
                 "Cena z": st.column_config.TextColumn("Cena z", width=70)})
 
     return ranked, bev

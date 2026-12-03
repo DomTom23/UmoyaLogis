@@ -801,6 +801,11 @@ def test_variant_detail_tables_and_price_per_km():
     od = order_table(v[0], df, {"A"})
     assert set(od["Zlecenie"]) == {"A", "B"} and od.set_index("Zlecenie").loc["A", "Cena z"] == "szacunek"
     assert od["Kody do wyszukania"].iloc[0] == "DE 10115 → FR 75001" and od["EUR/km"].notna().all()
+    a = od.set_index("Zlecenie").loc["A"]                                      # każde zlecenie osobno: własny dystans, EUR/LDM i t/LDM
+    assert a["Km"] == 1050 and a["EUR/LDM"] == 250.0 and a["t/LDM"] == round(8 / 6, 2) and a["EUR/km"] == round(1500 / 1050, 2)
+    zero = df.copy(); zero.loc[0, "ldm"] = 0.0; zero["distance_est_km"] = [float("nan"), 1050.0]
+    z = order_table(v[0], zero, set()).set_index("Zlecenie").loc["A"]
+    assert z["EUR/LDM"] is None or pd.isna(z["EUR/LDM"]) and pd.isna(z["t/LDM"]) and pd.isna(z["Km"])     # brak LDM / dystansu: puste, bez błędu
     html = route_chain_html(v[0])
     assert html.count("#1a9850") == 2 and html.count("#d73027") == 2          # zielone ▲ załadunki, czerwone ▼ rozładunki
     fr = ranked_to_frame([Ranked(v[0], route, evaluate_route(v[0], route, CostParams()))])

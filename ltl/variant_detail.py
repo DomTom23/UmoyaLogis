@@ -111,16 +111,21 @@ def order_table(variant: Variant, orders: pd.DataFrame, estimated: set | None = 
             place(o["end_country"], o["end_postal"], o["end_city"])
         dist = o["distance_km"] if pd.notna(o.get("distance_km")) else o.get("distance_est_km")
         price = o["price_eur"]
+        ldm, weight = float(o["ldm"]), float(o["weight_t"])
+        has_dist = pd.notna(dist) and float(dist) > 0
         rows.append({
             "Zlecenie": oid,
             "Zleceniodawca": o.get("client") or "—",
             "Kody do wyszukania": f"{o['start_country']} {o['start_postal']} → {o['end_country']} {o['end_postal']}",
-            "🟢▲ Załadunek": f"{a} · {_fmt_date(o['load_date']) or '—'}",
-            "🔴▼ Rozładunek": f"{b} · {_fmt_date(o['unload_date']) or '—'}",
             "LDM": float(o["ldm"]),
             "Waga (t)": float(o["weight_t"]),
             "Cena (EUR)": float(price),
-            "EUR/km": round(float(price) / float(dist), 2) if pd.notna(dist) and dist else None,
+            "Km": round(float(dist)) if has_dist else None,       # własny dystans zlecenia (z oferty albo szacowany), nie trasa wariantu
+            "EUR/km": round(float(price) / float(dist), 2) if has_dist else None,
+            "EUR/LDM": round(float(price) / ldm, 1) if ldm > 0 else None,
+            "t/LDM": round(weight / ldm, 2) if ldm > 0 else None,
             "Cena z": "szacunek" if oid in estimated else "oferty",
+            "🟢▲ Załadunek": f"{a} · {_fmt_date(o['load_date']) or '—'}",
+            "🔴▼ Rozładunek": f"{b} · {_fmt_date(o['unload_date']) or '—'}",
         })
     return pd.DataFrame(rows)
