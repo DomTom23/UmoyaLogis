@@ -463,10 +463,11 @@ def test_price_rules_estimates_and_minimums():
             ("FR", "DE", 13.6, None), ("FR", "CH", 1.0, 900.0), ("GB", "CH", 4.0, None)]
     df = pd.DataFrame(rows, columns=["start_country", "end_country", "ldm", "price_eur"])
     out = apply_price_rules(df, DEFAULT_RULES)
-    assert out.price_used_eur.fillna(-1).tolist() == [600, -1, 500, -1, 600, -1, 600, -1, 2720, 900, 1000]
+    # Europa (200) obejmuje FR, ale z GB i CH obowiązuje ich stawka 150 do całej Europy (także GB->CH: 150, nie 250 z „do Szwajcarii")
+    assert out.price_used_eur.fillna(-1).tolist() == [600, -1, 500, -1, 600, -1, 600, -1, 2720, 900, 600]
     assert out.price_kind.tolist() == ["szacunek", "brak", "szacunek", "brak", "szacunek", "brak", "szacunek",
-                                       "brak", "szacunek", "oferta", "szacunek"]   # GB->CH: wyższa stawka (250 > 150); FR->DE: BENELUX/DE 200
-    assert "poniżej minimum" in out.price_note.iloc[1] and "BENELUX" in out.price_note.iloc[8]
+                                       "brak", "szacunek", "oferta", "szacunek"]   # GB->CH: wyższa stawka (250 > 150); FR->DE: Europa 200
+    assert "poniżej minimum" in out.price_note.iloc[1] and "Europa" in out.price_note.iloc[8]
     assert (apply_price_rules(df, DEFAULT_RULES, enabled=False).price_kind != "szacunek").all()
     assert frame_to_rules(rules_to_frame(DEFAULT_RULES)) == DEFAULT_RULES
 
@@ -618,7 +619,7 @@ def test_fleet_eligibility_reasons():
     assert "FTL" in check_eligibility(df, FleetProfile(allow_ftl=False)).iloc[0]
 
 
-def test_cabotage_excluded_and_benelux_de_rule():
+def test_cabotage_excluded_and_europe_rule():
     df = pd.DataFrame([("DE", "DE", 5.0, None), ("DE", "PL", 5.0, None), ("NL", "FR", 2.0, None),
                        ("PL", "PL", 3.0, 300.0), ("FR", "ES", 5.0, None)],
                       columns=["start_country", "end_country", "ldm", "price_eur"])
@@ -626,10 +627,35 @@ def test_cabotage_excluded_and_benelux_de_rule():
     assert why.tolist() == ["kabotaż (ten sam kraj)", "", "", "kabotaż (ten sam kraj)", ""]
     assert (check_eligibility(df, FleetProfile(exclude_cabotage=False)) == "").all()
     out = apply_price_rules(df, DEFAULT_RULES)
-    # DE->DE krajowe: bez szacunku; DE->PL: 5 x 200 = 1000; NL->FR: 400 < 500 -> brak; FR->ES: brak reguły
-    assert out.price_used_eur.fillna(-1).tolist() == [-1, 1000, -1, 300, -1]
+    # DE->DE krajowe: bez szacunku; DE->PL: 5 x 200 = 1000; NL->FR: 400 < 500 -> brak; FR->ES: Europa (z FR) 1000
+    assert out.price_used_eur.fillna(-1).tolist() == [-1, 1000, -1, 300, 1000]
     rules = frame_to_rules(rules_to_frame(DEFAULT_RULES))
-    assert [r for r in rules if "BENELUX" in r.label][0].countries == ("BE", "NL", "LU", "DE")
+    assert [r for r in rules if r.label == "Europa"][0].countries == ("BE", "NL", "LU", "DE", "IT", "AT", "CZ", "SK", "FR")
+    for cc in ("BE", "NL", "LU", "DE", "IT", "AT", "CZ", "SK", "FR"):                        # każdy kraj Europy: 5 LDM do PL = 1000 EUR
+        got = apply_price_rules(pd.DataFrame([(cc, "PL", 5.0, None), ("PL", cc, 5.0, None)],
+                                             columns=["start_country", "end_country", "ldm", "price_eur"]), DEFAULT_RULES)
+        assert got.price_used_eur.tolist() == [1000, 1000], cc
+    assert apply_price_rules(pd.DataFrame([("ES", "PL", 5.0, None)], columns=["start_country", "end_country", "ldm", "price_eur"]),
+                             DEFAULT_RULES).price_kind.tolist() == ["brak"]                   # Hiszpania nie jest w regule
+
+
+def test_saved_benelux_rule_is_migrated_to_europe_keeping_user_prices():
+    from ltl.settings import RULES_KEY, sanitize
+    old = [{"Aktywna": True, "Reguła": "z/do BENELUX i DE", "Kierunek": "z lub do kraju", "Kraj": "BE,NL,LU,DE", "EUR/LDM": 230.0,
+            "Min. przychód (EUR)": 600.0},
+           {"Aktywna": True, "Reguła": "z/do BENELUX i DE", "Kierunek": "z lub do kraju", "Kraj": "NL,DE", "EUR/LDM": 200.0,
+            "Min. przychód (EUR)": 500.0},                                                       # własna zmiana krajów - zostaje
+           {"Aktywna": False, "Reguła": "do Anglii", "Kierunek": "do kraju (rozładunek)", "Kraj": "GB", "EUR/LDM": 300.0,
+            "Min. przychód (EUR)": 500.0}]
+    out = sanitize({RULES_KEY: old})[RULES_KEY]
+    assert out[0]["Reguła"] == "Europa" and out[0]["Kraj"] == "BE,NL,LU,DE,IT,AT,CZ,SK,FR"
+    assert out[0]["Wyjątki (zał.>rozł.)"] == "GB>*,CH>*"
+    v1 = [{**out[0], "Wyjątki (zał.>rozł.)": "GB>FR,CH>FR"}, {**out[0], "Reguła": "Europa", "Wyjątki (zał.>rozł.)": "GB>FR"}]
+    mig = sanitize({RULES_KEY: v1})[RULES_KEY]
+    assert mig[0]["Wyjątki (zał.>rozł.)"] == out[0]["Wyjątki (zał.>rozł.)"] and mig[1]["Wyjątki (zał.>rozł.)"] == "GB>FR"   # własne zostają
+    assert out[0]["EUR/LDM"] == 230.0 and out[0]["Min. przychód (EUR)"] == 600.0               # stawka użytkownika bez zmian
+    assert out[1] == old[1]
+    assert out[2] == {**old[2], "Wyjątki (zał.>rozł.)": "CH>*"}                      # „do Anglii" nie dotyczy tras z CH (tam stawka z CH)
 
 
 def test_code_search():
@@ -659,7 +685,7 @@ def test_domestic_routes_do_not_get_cross_border_estimates():
     df = pd.DataFrame([("GB", "GB", 13.6, None), ("GB", "FR", 13.6, None)],
                       columns=["start_country", "end_country", "ldm", "price_eur"])
     out = apply_price_rules(df, DEFAULT_RULES)
-    assert out.price_kind.tolist() == ["brak", "szacunek"] and out.price_used_eur.iloc[1] == 13.6 * 150
+    assert out.price_kind.tolist() == ["brak", "szacunek"] and out.price_used_eur.iloc[1] == 13.6 * 150      # GB->FR: wyjątek Europy, stawka z GB
 
 
 def test_geocoder_prefetch_parallel_and_budget(monkeypatch):
@@ -1949,3 +1975,25 @@ def test_in_switzerland_bbox_prefilter_gives_same_result_as_full_ray_casting():
     assert (R.in_switzerland(lat, lon) == R._ray_cast(lat, lon)).all()
     assert R.in_switzerland([46.8, 52.5], [8.2, 13.4]).tolist() == [True, False]            # Szwajcaria / Berlin
     assert R.in_switzerland([], []).shape == (0,) and not R.shape_in_switzerland([])
+
+
+def test_price_rule_exceptions_parsing_and_editing():
+    from ltl.pricing import PriceRule, parse_pairs
+    assert parse_pairs("GB>FR, ch>fr;DE > PL, bad, X>Y, GB>FRA") == [("GB", "FR"), ("CH", "FR"), ("DE", "PL")]
+    df = pd.DataFrame([("GB", "FR", 5.0, None), ("CH", "FR", 5.0, None), ("FR", "GB", 5.0, None), ("IT", "FR", 5.0, None),
+                       ("DE", "FR", 5.0, None)], columns=["start_country", "end_country", "ldm", "price_eur"])
+    out = apply_price_rules(df, DEFAULT_RULES)
+    # GB->FR i CH->FR: 5 x 150 = 750 (reguły z GB / z CH); FR->GB: do Anglii 300; IT->FR i DE->FR: Europa 200
+    assert out.price_used_eur.tolist() == [750, 750, 1500, 1000, 1000]
+    # z GB i CH do całej Europy (także BE/NL/LU/DE i między sobą) stawka 150; w drugą stronę (do GB/CH z innych krajów) wyższe stawki
+    d2 = pd.DataFrame([(o, d, 5.0, None) for o in ("GB", "CH") for d in ("IT", "AT", "CZ", "SK", "DE", "NL")] +
+                      [("IT", "GB", 5.0, None), ("AT", "CH", 5.0, None), ("GB", "CH", 5.0, None), ("CH", "GB", 5.0, None)],
+                      columns=["start_country", "end_country", "ldm", "price_eur"])
+    assert apply_price_rules(d2, DEFAULT_RULES).price_used_eur.tolist() == [750] * 12 + [1500, 1250, 750, 750]
+    assert parse_pairs("GB>*, *>FR, *>*, GB>") == [("GB", "*"), ("*", "FR")]
+    frame = rules_to_frame(DEFAULT_RULES)
+    frame.loc[frame["Reguła"] == "Europa", "Wyjątki (zał.>rozł.)"] = ""                    # użytkownik kasuje wyjątki w edytorze
+    assert apply_price_rules(df, frame_to_rules(frame)).price_used_eur.tolist()[:2] == [1000, 1000]
+    assert frame_to_rules(rules_to_frame(DEFAULT_RULES)) == DEFAULT_RULES                  # kolejny zapis/odczyt bez zmian
+    old = frame.drop(columns=["Wyjątki (zał.>rozł.)"])                                     # stary format zapisany bez kolumny wyjątków
+    assert frame_to_rules(old)[-1] == PriceRule("Europa", "both", "BE,NL,LU,DE,IT,AT,CZ,SK,FR", 200.0, 500.0)

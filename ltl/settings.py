@@ -63,7 +63,8 @@ def sanitize(data: dict | None, default_bodies: tuple = (), all_bodies: tuple = 
             out[k] = [b for b in v if not all_bodies or b in all_bodies]
     rules = (data or {}).get(RULES_KEY)
     if isinstance(rules, list) and all(isinstance(r, dict) for r in rules):
-        out[RULES_KEY] = rules
+        from .pricing import migrate_rule_records
+        out[RULES_KEY] = migrate_rule_records(rules)
     return out
 
 
