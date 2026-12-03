@@ -361,3 +361,16 @@ def test_route_start_point_and_departure_date(client):
     # kolejna trasa podpowiada koniec poprzedniej jako start
     second = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
     assert c.get(f"/api/variants/{second['variant_id']}/stops").json()["start"]["prev_end"]["country"] == "FR"
+
+
+def test_plan_with_coordinates_outside_country_is_healed_on_evaluation(client):
+    """Zlecenie zapisane z błędnymi współrzędnymi (Dortmund na Antarktydzie) dostaje poprawne z kodu pocztowego przy liczeniu trasy."""
+    c, store, vid = client
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    v = store.get_variant(route["variant_id"])
+    plan = v["data"]
+    plan["orders"][0]["start_country"], plan["orders"][0]["start_postal"] = "DE", "44135"
+    plan["orders"][0]["start_lat"], plan["orders"][0]["start_lon"] = -78.2, 7.5          # Antarktyda
+    store.save_variant(route["variant_id"], plan, by="test", expected_version=v["version"])
+    m = c.get(f"/api/variants/{route['variant_id']}/map").json()
+    assert all(-5 < s["lat"] < 70 for s in m["stops"]) and all(-5 < p[0] < 70 for leg in m["legs"] for p in leg)

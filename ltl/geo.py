@@ -21,6 +21,8 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from .postal import PostalDB, plausible, repair
+
 ROAD_FACTOR = 1.3
 EARTH_RADIUS_KM = 6371.0088
 
@@ -123,8 +125,11 @@ class Geocoder:
     PAUSE_S = 60.0           # na tyle wstrzymujemy usługę po serii błędów (albo po odmowie 429/5xx)
     MISS_TTL_S = 3600.0      # tyle pamiętamy, że usługa NIE zna danego kodu
 
-    def __init__(self, online: bool = True, cache_path: Optional[Path] = DEFAULT_CACHE, timeout: float = 6.0):
+    def __init__(self, online: bool = True, cache_path: Optional[Path] = DEFAULT_CACHE, timeout: float = 6.0,
+                 postal_db: Optional[PostalDB] = None):
         self.online = online                       # wybór użytkownika; błędy sieci go nie zmieniają
+        self.db = postal_db if postal_db is not None else PostalDB()   # lokalna baza kodów (GeoNames), pierwszeństwo przed usługami online
+        self.cache_report = {"dropped": 0, "fixed": 0}                   # ile błędnych wpisów usunięto/naprawiono przy wczytaniu cache'u
         self.nominatim_budget = 10 ** 9            # ile zapytań do Nominatim wolno jeszcze wykonać (patrz prefetch)
         self._last_nominatim = 0.0
         self.timeout = timeout
@@ -142,12 +147,32 @@ class Geocoder:
                 self._cache = json.loads(self.cache_path.read_text())
             except (OSError, ValueError):
                 self._cache = {}
+            self._sanitize_cache()
         npath = self._names_path()
         if npath and npath.exists():
             try:
                 self._names = json.loads(npath.read_text())
             except (OSError, ValueError):
                 self._names = {}
+
+    def _sanitize_cache(self) -> None:
+        """Wpisy spoza granic kraju (np. zamienione lat/lon albo zero, co kończy się punktem na Antarktydzie) są naprawiane
+        albo usuwane - jeden zły wpis psuł też przybliżenia dla sąsiednich kodów."""
+        for key in list(self._cache):
+            v = self._cache[key]
+            country = key.partition("|")[0]
+            try:
+                fixed = repair(country, v[0], v[1])
+            except (TypeError, IndexError):
+                fixed = None
+            if fixed is None:
+                del self._cache[key]
+                self.cache_report["dropped"] += 1
+                self._dirty = True
+            elif (fixed[0], fixed[1]) != (float(v[0]), float(v[1])):
+                self._cache[key] = [fixed[0], fixed[1], *v[2:]]
+                self.cache_report["fixed"] += 1
+                self._dirty = True
 
     def _names_path(self) -> Optional[Path]:
         return self.cache_path.with_name(self.cache_path.stem + "_names.json") if self.cache_path else None
@@ -200,7 +225,7 @@ class Geocoder:
                 with urllib.request.urlopen(url, timeout=self.timeout) as resp:
                     place = json.load(resp)["places"][0]
                 self._good("zippopotam")
-                return float(place["latitude"]), float(place["longitude"])
+                return repair(country.upper(), float(place["latitude"]), float(place["longitude"]))       # None = współrzędne spoza kraju
             except urllib.error.HTTPError as e:
                 if e.code in (404, 400):          # usługa odpowiada, ale kodu nie zna
                     self._good("zippopotam")
@@ -231,7 +256,7 @@ class Geocoder:
             with urllib.request.urlopen(req, timeout=max(self.timeout, 10.0)) as resp:
                 hits = json.load(resp)
             self._good("nominatim")
-            return (float(hits[0]["lat"]), float(hits[0]["lon"])) if hits else None
+            return repair(str(params.get("countrycodes", "")).upper(), float(hits[0]["lat"]), float(hits[0]["lon"])) if hits else None
         except urllib.error.HTTPError as e:
             self._failed("nominatim", hard=e.code in (403, 429, 502, 503, 504))
             return None
@@ -257,7 +282,8 @@ class Geocoder:
         """Położenie z innych znanych kodów tego kraju o wspólnym początku (min. 2 znaki) - dużo lepsze niż środek kraju."""
         want = _alnum(code)
         best, pts = 1, []
-        for key, (lat, lon) in self._cache.items():
+        for key, val in self._cache.items():
+            lat, lon = val[0], val[1]
             c, _, k = key.partition("|")
             if c != country:
                 continue
@@ -297,10 +323,16 @@ class Geocoder:
         key = self._key(country, postal)
         note = (lambda m: trace.append(m)) if trace is not None else (lambda m: None)
         cached = self._cache_get(country, postal)
+        if cached is not None and len(cached) > 2 and cached[2] == "m":               # współrzędne wpisane ręcznie mają pierwszeństwo
+            note(f"ręcznie podane współrzędne: {key}")
+            return cached[0], cached[1], "cache"
+        hit_db = self.db.lookup(country, postal_candidates(country, postal))
+        if hit_db is not None:
+            note(f"lokalna baza kodów pocztowych: {hit_db.place or key}")
+            return hit_db.lat, hit_db.lon, "baza"
         if cached is not None:
-            lat, lon = cached
             note(f"cache: {key}")
-            return lat, lon, "cache"
+            return cached[0], cached[1], "cache"
         missed = time.monotonic() - self._miss.get(key, -1e9) < self.MISS_TTL_S
         if missed:
             note("usługi online nie znały tego kodu (zapamiętane na godzinę)")
@@ -329,6 +361,10 @@ class Geocoder:
                 self._miss[key] = time.monotonic()
         else:
             note("tryb offline (wyłączone ustalanie położenia przez internet)")
+        near = self.db.nearest_prefix(country, self._query_code(country, postal))
+        if near is not None:
+            note("przybliżono ze średniej kodów o wspólnym początku (lokalna baza)")
+            return near.lat, near.lon, "prefiks"
         guess = self._prefix_guess(country, self._query_code(country, postal))
         if guess:
             note("przybliżono z innych kodów o wspólnym początku")
@@ -386,7 +422,11 @@ class Geocoder:
         """Nazwa miejscowości z cache (bez zapytań do internetu); pusty tekst, gdy jeszcze nieznana."""
         country = str(country or "").strip().upper()
         keys = [self._key(country, postal)] + [f"{country}|{c}" for c in postal_candidates(country, postal)]
-        return next((self._names[k] for k in keys if k in self._names), "")
+        name = next((self._names[k] for k in keys if k in self._names), "")
+        if not name:
+            hit = self.db.lookup(country, postal_candidates(country, postal))
+            name = hit.place if hit else ""
+        return name
 
     def place_name(self, country: str, postal: str) -> str:
         """Miejscowość odczytana z kodu pocztowego (cache -> zippopotam.us -> Nominatim reverse). Puste, gdy nie ustalono."""
@@ -426,7 +466,10 @@ class Geocoder:
 
     def set_manual(self, country: str, postal: str, lat: float, lon: float) -> None:
         """Ręcznie podane współrzędne kodu (zapamiętywane na dysku jak pozostałe)."""
-        self._cache[self._key(str(country).upper(), postal)] = [float(lat), float(lon)]
+        fixed = repair(str(country).upper(), lat, lon)
+        if fixed is None:
+            raise ValueError(f"Współrzędne {lat}, {lon} leżą poza krajem {str(country).upper()} - sprawdź szerokość i długość.")
+        self._cache[self._key(str(country).upper(), postal)] = [fixed[0], fixed[1], "m"]       # „m” = wpisane ręcznie
         self._dirty = True
         self.save()
 
@@ -444,7 +487,8 @@ class Geocoder:
             country, postal = str(item[0]).strip().upper(), item[1]
             city = str(item[2]).strip() if len(item) > 2 and item[2] == item[2] and item[2] is not None else ""
             key = self._key(country, postal)
-            if self._cache_get(country, postal) is None and key not in seen:
+            if (self._cache_get(country, postal) is None and key not in seen
+                    and self.db.lookup(country, postal_candidates(country, postal)) is None):
                 seen.add(key)
                 todo.append((country, str(postal), city, key))
         stats = {"cache": len(seen) == 0, "online": 0, "missing": 0, "total": len(todo)}

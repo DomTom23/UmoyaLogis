@@ -33,9 +33,31 @@ def vias_of(plan: dict) -> list[Via]:
     return [Via(id=i + 1, leg=int(v["leg"]), lat=float(v["lat"]), lon=float(v["lon"])) for i, v in enumerate(plan["vias"])]
 
 
+def heal_coordinates(plan: dict, geocode) -> None:
+    """Współrzędne zapisane w planie, które leżą poza krajem punktu (np. zapisane przed poprawką geokodowania: punkt na Antarktydzie),
+    ustalamy od nowa z kodu pocztowego. Poprawka dotyczy planu w pamięci na czas obliczeń - zapis w bazie zmienia się przy najbliższej edycji."""
+    from .postal import plausible
+
+    def bad(country, lat, lon) -> bool:
+        return bool(country) and (lat is None or lon is None or not plausible(country, lat, lon))
+
+    for o in plan["orders"]:
+        for side in ("start", "end"):
+            c, p = o.get(f"{side}_country"), o.get(f"{side}_postal")
+            if p and bad(c, o.get(f"{side}_lat"), o.get(f"{side}_lon")):
+                o[f"{side}_lat"], o[f"{side}_lon"] = geocode(c, p)
+    for s in plan["stops"]:
+        if s.get("kind") == "W" and s.get("postal") and bad(s.get("country"), s.get("lat"), s.get("lon")):
+            s["lat"], s["lon"] = geocode(s["country"], s["postal"])
+    st = plan.get("start")
+    if st and st.get("postal") and bad(st.get("country"), st.get("lat"), st.get("lon")):
+        st["lat"], st["lon"] = geocode(st["country"], st["postal"])
+
+
 def evaluate_plan(ctx, plan: dict, vehicle: dict):
     """(Eval | None, powód braku, lista problemów). Trasy są w pamięci podręcznej, więc ponowne wyznaczanie
     następuje tylko po zmianie punktów. Płatne odcinki z planu (prom/pociąg/…) zwiększają koszty i obniżają zysk."""
+    heal_coordinates(plan, ctx.geocode)
     problems = ws.validate(plan, vehicle["max_ldm"], vehicle["max_weight_t"]) if (plan["orders"] or plan["stops"]) else []
     if not plan["orders"] and not plan["stops"]:
         return None, "empty", problems

@@ -403,6 +403,17 @@ with tab_data:
     with st.expander("🔎 Sprawdź kod pocztowy (diagnostyka położenia)"):
         st.caption("Wpisz kraj i kod - zobaczysz, jak aplikacja go odczytuje, które warianty zapisu sprawdza i skąd bierze "
                    "położenie. Przydatne, gdy kod jest na pewno dobry, a oferta dostaje „środek kraju”.")
+        _pdb = _geocoder(st.session_state.get("opt_online", True)).db.stats()
+        if _pdb["total"]:
+            st.success(f"Lokalna baza kodów pocztowych: {_pdb['total']:,} kodów w {len(_pdb['countries'])} krajach "
+                       f"(zbudowana {_pdb['built']}). Ma pierwszeństwo przed usługami online i działa bez internetu.".replace(",", " "))
+        else:
+            st.warning("Brak lokalnej bazy kodów pocztowych - położenie ustalają usługi online (wolniej i mniej pewnie). "
+                       "Zbuduj ją na serwerze: `.\\deploy\\update_postal_codes.ps1` (patrz DEPLOY.md).")
+        _rep = _geocoder(st.session_state.get("opt_online", True)).cache_report
+        if _rep["dropped"] or _rep["fixed"]:
+            st.info(f"Przy wczytaniu pamięci podręcznej kodów usunięto {_rep['dropped']} i naprawiono {_rep['fixed']} wpisów "
+                    "z błędnymi współrzędnymi (poza granicami kraju).")
         with st.form("code_check_form", border=False):
             k1, k2, k3, k4 = st.columns([1, 2, 2, 1.3])
             chk_c = k1.text_input("Kraj", "PL", max_chars=2, key="chk_country")
@@ -415,9 +426,10 @@ with tab_data:
             g = _geocoder(st.session_state.get("opt_online", True))
             steps: list[str] = []
             lat, lon, src = g.locate(chk_c.strip().upper(), chk_p.strip(), chk_t.strip(), trace=steps)
-            label = {"online": "znaleziono online", "cache": "z pamięci podręcznej", "prefiks": "PRZYBLIŻONE z podobnych kodów",
+            label = {"baza": "z lokalnej bazy kodów pocztowych", "online": "znaleziono online", "cache": "z pamięci podręcznej",
+                     "prefiks": "PRZYBLIŻONE z podobnych kodów",
                      "kraj": "NIE ZNALEZIONO - środek kraju"}[src]
-            (st.success if src in ("online", "cache") else st.warning)(f"{chk_c.upper()} {chk_p}: {lat:.4f}, {lon:.4f} - {label}.")
+            (st.success if src in ("baza", "online", "cache") else st.warning)(f"{chk_c.upper()} {chk_p}: {lat:.4f}, {lon:.4f} - {label}.")
             st.write("Warianty kodu: " + ", ".join(f"`{x}`" for x in postal_candidates(chk_c.strip().upper(), chk_p.strip())))
             for step_txt in steps:
                 st.write("• " + step_txt)
@@ -695,12 +707,16 @@ def _unlocated_codes(bad: pd.DataFrame, geocoder: Geocoder) -> None:
             column_config={"Szerokość": st.column_config.NumberColumn("Szerokość (lat)", min_value=-90.0, max_value=90.0, format="%.5f"),
                            "Długość": st.column_config.NumberColumn("Długość (lon)", min_value=-180.0, max_value=180.0, format="%.5f")})
         if st.button("💾 Zapisz podane współrzędne", key="geo_manual_save"):
-            n = 0
+            n, bad = 0, 0
             for r in man.itertuples():
                 if pd.notna(r.Szerokość) and pd.notna(r.Długość):
-                    geocoder.set_manual(r.Kraj, r.Kod, r.Szerokość, r.Długość)
-                    n += 1
-            if n:
+                    try:
+                        geocoder.set_manual(r.Kraj, r.Kod, r.Szerokość, r.Długość)
+                        n += 1
+                    except ValueError as e:
+                        st.error(f"{r.Kraj} {r.Kod}: {e}")
+                        bad += 1
+            if n and not bad:
                 st.rerun()
             st.info("Wpisz szerokość i długość w tabeli, aby zapisać współrzędne.")
 

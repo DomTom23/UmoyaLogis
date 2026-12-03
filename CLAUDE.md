@@ -62,6 +62,12 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   ciężarówek) próbuje: radius 2 km -> przyciągnięcie do dróg min. tertiary (5 km) -> to samo bez wymiarów/wagi pojazdu; użyta uproszczona
   próba trafia do `Leg.note` / `RouteResult.notes` i jest pokazywana użytkownikowi. Chwilowe 429/502/503/504 są ponawiane; trasy z odcinkami
   liczonymi linią prostą nie zostają w pamięci podręcznej (30 s, arkusze wcale).
+- **Kody pocztowe i współrzędne**: `Geocoder.locate` (kolejność): ręczny wpis (`[lat, lon, "m"]` w cache) -> lokalna baza `ltl/postal.py`
+  (`PostalDB`, plik `postal_codes.db` obok bazy; budowa `scripts/build_postal_db.py` z GeoNames, `deploy/update_postal_codes.ps1`, start kontenera buduje ją
+  sam) -> cache -> zippopotam/Nominatim -> przybliżenie. Każde współrzędne przechodzą `postal.repair/plausible` (prostokąty krajów): wyniki
+  online spoza kraju są odrzucane, cache jest czyszczony przy wczytaniu (`cache_report`), `set_manual` rzuca `ValueError`, a
+  `ws_eval.heal_coordinates` liczy od nowa zapisane w planie punkty spoza kraju (Dortmund na Antarktydzie). Źródło `"baza"` = dokładne.
+  Skrypt budujący nie podmienia bazy, gdy kody kontrolne (`postal.CHECKPOINTS`) odbiegają od właściwych miejsc.
 - Funkcje Workspace w React (API): kolejność punktów (`PUT /stops`), punkty dodatkowe (`/waypoints`), punkty pośrednie na mapie
   (`/vias`: add_via/move_via/remove_via/reset), dane zlecenia (`PATCH /orders/{id}/data`), kopiowanie (`/copy`), czyszczenie (`/clear`).
 

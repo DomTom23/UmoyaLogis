@@ -45,7 +45,17 @@ administratora”; potrzebne jest hasło z `APP_PASSWORD` w pliku `.env`). Potem
 Workspace (adres `:8502`): menu użytkownika w prawym górnym rogu → „Konta użytkowników”. Logowanie jest wspólne dla
 Kalkulatora (port 8501) i Workspace (port 8502), bo ciasteczko sesji obowiązuje na całym serwerze. Każde konto ma własny
 format ustawień (zapisuje się w nim paliwo, koszty itd.), a jego nazwa jest podpisem zmian i dyspozytorem dodawanych
-zleceń. **Samodzielne zakładanie kont.** Na ekranie logowania każdy może kliknąć „Nie masz konta? Załóż konto” (login, imię i
+zleceń. **Lokalna baza kodów pocztowych.** Położenie kodów (do tras i map) bierzemy z lokalnej bazy SQLite zbudowanej z danych GeoNames
+(CC-BY 4.0) dla krajów z map: PL, DE, FR, BE, NL, LU, IT, AT, CZ, CH, ES, GB, DK, SK, HU. Baza ma pierwszeństwo przed usługami online,
+działa bez internetu, a każdy kod jest sprawdzany (współrzędne muszą leżeć w kraju i nie odbiegać od sąsiednich kodów; wpisy
+spoza kraju - np. na Antarktydzie - są odrzucane). Pierwszą bazę kontener buduje sam przy starcie (log: `data\postal_build.log`);
+odświeżenie: `.\deploy\update_postal_codes.ps1` (1-3 minuty, wymaga internetu). Skrypt kończy się błędem i **nie podmienia**
+dotychczasowej bazy, gdy kody kontrolne (Dortmund, Berlin, Warszawa, Paryż…) wypadną za daleko od właściwego miejsca. Odrzucone wpisy:
+`data\postal_codes_rejected.csv`. Wstępnie błędne współrzędne w pamięci podręcznej (`geocache.json`) są przy starcie usuwane lub naprawiane,
+a ręcznie wpisane współrzędne są sprawdzane i mają pierwszeństwo przed bazą. Bez internetu na serwerze: pobierz pliki `PL.zip`, `DE.zip`… ze
+strony https://download.geonames.org/export/zip/ do folderu i uruchom `python scripts/build_postal_db.py --from-dir folder`.
+
+**Samodzielne zakładanie kont.** Na ekranie logowania każdy może kliknąć „Nie masz konta? Załóż konto” (login, imię i
 nazwisko, hasło). Tryb ustawia administrator w oknie „Konta użytkowników” (lista „Zakładanie kont przez użytkowników”):
 **z kodem firmy** (domyślny, gdy w `.env` jest `APP_PASSWORD`: nowa osoba podaje ten kod i konto działa od razu),
 **z zatwierdzeniem** (konto czeka, aż administrator kliknie „Zatwierdź”; liczba oczekujących widnieje przy pozycji menu;
