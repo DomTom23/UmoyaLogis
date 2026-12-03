@@ -8,6 +8,11 @@ Dwie oferty to duplikat, gdy jednocześnie:
 Waga i LDM NIE mają znaczenia: te same punkty (odbiór i zrzut) to ten sam ładunek, nawet jeśli oferty podają różne
 wagi lub LDM. Z grupy duplikatów zostaje oferta najlepsza: najpierw kwalifikująca się do naszego zestawu, potem z najwyższą ceną.
 
+Dodatkowo (domyślnie włączone, ``DupParams``): ta sama miejscowość (nazwa z oferty, bez dzielnic i dopisków) to to samo miejsce
+(``city_match``), daty to okna załadunku - zachodzące na siebie okna nie wykluczają się (``date_windows``), a duplikaty łączą się w grupy
+przechodnio: A~B i B~C = jedna grupa, zostaje najlepsza oferta (``chain``). Ostatnia zapora działa w optymalizatorze: dwa zlecenia
+o załadunkach i rozładunkach w promieniu ``var_radius_km`` (domyślnie 35 km) nigdy nie trafią do jednego wariantu.
+
 Drugi etap (po ustaleniu położenia kodów pocztowych, ``find_geo_duplicates``): oferty, których załadunek wypada w tym
 samym punkcie na mapie (w promieniu ``geo_radius_km``, nawet gdy kody lub nazwy miejscowości są różne) i rozładunek też,
 przy zgodnych datach (waga i LDM bez znaczenia). Punkty „na środku kraju” i przybliżone z podobnych kodów (kod, którego nie udało się zlokalizować) są
@@ -15,6 +20,8 @@ pomijane - inaczej wszystkie takie oferty wyglądałyby na jedno miejsce.
 """
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass
 
 import numpy as np
@@ -27,7 +34,11 @@ from .geo import haversine_km
 class DupParams:
     enabled: bool = True
     prefix_len: int = 3             # „podobny kod” = ten sam kraj i tyle samo pierwszych znaków kodu
-    geo_radius_km: float = 3.0      # „ten sam punkt na mapie”: odległość między miejscami załadunku (i rozładunku); 0 = wyłączone
+    geo_radius_km: float = 10.0     # tak samo punkt na mapie: odległość między miejscami załadunku (i rozładunku); 0 = wyłączone
+    var_radius_km: float = 35.0     # zapora w wariancie: zlecenia o końcach w tym promieniu nie jadą razem (0 = wyłączona; używa optymalizator)
+    city_match: bool = True         # ta sama miejscowość (z oferty) = to samo miejsce
+    date_windows: bool = True       # daty jako okna załadunku: zachodzące na siebie okna są zgodne
+    chain: bool = True              # duplikaty łączą się przechodnio (A~B, B~C = jedna grupa)
 
 
 def _norm(postal) -> str:
@@ -45,6 +56,21 @@ def prefix(country, postal, n: int) -> str:
         head = str(postal or "").strip().upper().split(" ")[0]
         return _norm(head)
     return _norm(postal)[:n]
+
+
+def city_key(city) -> str:
+    """Nazwa miejscowości do porównań: bez znaków diakrytycznych, wielkości liter i dopisków („Leeds (Garforth)", „Praga - Wola")."""
+    if city is None or city != city:
+        return ""
+    s = unicodedata.normalize("NFKD", str(city)).encode("ascii", "ignore").decode().lower()
+    s = re.split(r"\(|,|/| - ", s)[0]
+    s = " ".join(re.sub(r"[^a-z0-9 ]", " ", s).split())
+    return s if len(s) >= 3 else ""
+
+
+def _same_city(a, b, side: str) -> bool:
+    ca, cb = city_key(a.get(f"{side}_city")), city_key(b.get(f"{side}_city"))
+    return bool(ca) and ca == cb and str(a[f"{side}_country"]).upper() == str(b[f"{side}_country"]).upper()
 
 
 def same_place(c1, p1, c2, p2) -> bool:
@@ -72,47 +98,136 @@ def _dates_compatible(a, b) -> bool:
     return pd.Timestamp(a).date() == pd.Timestamp(b).date()
 
 
+def _day(x):
+    if x is None or x != x:
+        return None
+    try:
+        return pd.Timestamp(x).date()
+    except (ValueError, TypeError):
+        return None
+
+
+def date_range(rec):
+    """Okno załadunku jako (od, do) w dniach: z ``load_from``/``load_to``, a bez nich z ``load_date``; None = brak daty."""
+    lo, hi, d = _day(rec.get("load_from")), _day(rec.get("load_to")), _day(rec.get("load_date"))
+    if lo is None and hi is None:
+        return (d, d) if d is not None else None
+    lo, hi = lo or hi, hi or lo
+    if d is not None:
+        lo, hi = min(lo, d), max(hi, d)
+    return (min(lo, hi), max(lo, hi))
+
+
+def dates_ok(a, b, p: "DupParams" = DupParams()) -> bool:
+    """Czy daty załadunku się nie wykluczają: równe dni albo - przy ``date_windows`` - zachodzące na siebie okna; brak daty = zgodne."""
+    if not p.date_windows:
+        return _dates_compatible(a.get("load_date"), b.get("load_date"))
+    ra, rb = date_range(a), date_range(b)
+    return ra is None or rb is None or (ra[0] <= rb[1] and rb[0] <= ra[1])
+
+
 def is_duplicate(a, b, p: DupParams = DupParams()) -> bool:
     """a, b: wiersze (Series/dict) z kolumnami start_/end_ country i postal oraz load_date (waga i LDM nie są porównywane)."""
-    if not _dates_compatible(a.get("load_date"), b.get("load_date")):
+    if not dates_ok(a, b, p):
         return False
     s_same = same_place(a["start_country"], a["start_postal"], b["start_country"], b["start_postal"])
     e_same = same_place(a["end_country"], a["end_postal"], b["end_country"], b["end_postal"])
+    if p.city_match:
+        s_same = s_same or _same_city(a, b, "start")
+        e_same = e_same or _same_city(a, b, "end")
     s_sim = s_same or similar_place(a["start_country"], a["start_postal"], b["start_country"], b["start_postal"], p.prefix_len)
     e_sim = e_same or similar_place(a["end_country"], a["end_postal"], b["end_country"], b["end_postal"], p.prefix_len)
     return (s_same and e_same) or (s_same and e_sim) or (s_sim and e_same)
 
 
+class _DSU:
+    """Zbiory rozłączne: grupy duplikatów łączące się przechodnio."""
+
+    def __init__(self, items):
+        self.p = {i: i for i in items}
+
+    def find(self, x):
+        while self.p[x] != x:
+            self.p[x] = self.p[self.p[x]]
+            x = self.p[x]
+        return x
+
+    def union(self, a, b):
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.p[rb] = ra
+
+
+def _bucket_keys(r: dict, p: DupParams) -> list:
+    """Klucze koszyków, w których oferta może mieć duplikat: kraje + początki kodów, a przy ``city_match`` także miejscowości."""
+    sc, ec = str(r["start_country"]).upper(), str(r["end_country"]).upper()
+    sp, ep = prefix(r["start_country"], r["start_postal"], p.prefix_len), prefix(r["end_country"], r["end_postal"], p.prefix_len)
+    keys = [("P", sc, ec, sp, ep)]
+    if p.city_match:
+        cs, ce = city_key(r.get("start_city")), city_key(r.get("end_city"))
+        if cs and ce:
+            keys.append(("CC", sc, ec, cs, ce))
+        if cs:
+            keys.append(("CP", sc, ec, cs, ep))
+        if ce:
+            keys.append(("PC", sc, ec, sp, ce))
+    return keys
+
+
 def find_duplicates(df: pd.DataFrame, priority: pd.Series, p: DupParams = DupParams()) -> dict:
     """Zwraca {indeks duplikatu: numer oferty, którą zastępuje}. `priority`: im wyżej, tym lepsza oferta do zachowania
     (przy remisie wygrywa wcześniejsza w tabeli). Porównania tylko w obrębie podobnych par kodów (szybko dla setek ofert).
-    Wiersze są raz zamieniane na słowniki - odczyt `df.loc[i]` w pętli był głównym kosztem."""
+    Wiersze są raz zamieniane na słowniki - odczyt `df.loc[i]` w pętli był głównym kosztem.
+
+    Przy ``chain`` (domyślnie) duplikaty łączą się przechodnio w grupy (A~B i B~C = jedna grupa) i z każdej grupy zostaje najlepsza
+    oferta. Z ``chain`` i ``city_match`` wyłączonymi działa dawna, parami porównująca wersja (porównywana w testach z ``ref_duplicates``)."""
     if not p.enabled or df.empty:
         return {}
     labels = list(df.index)
     recs = dict(zip(labels, df.to_dict("records")))
-    buckets: dict[tuple, list] = {}
-    for idx in labels:
-        r = recs[idx]
-        key = (str(r["start_country"]).upper(), str(r["end_country"]).upper(),
-               prefix(r["start_country"], r["start_postal"], p.prefix_len),
-               prefix(r["end_country"], r["end_postal"], p.prefix_len))
-        buckets.setdefault(key, []).append(idx)
     order = {idx: n for n, idx in enumerate(labels)}
     prio = priority.to_dict()
     dup: dict = {}
+    if not p.chain and not p.city_match:
+        buckets: dict[tuple, list] = {}
+        for idx in labels:
+            buckets.setdefault(_bucket_keys(recs[idx], p)[0], []).append(idx)
+        for members in buckets.values():
+            if len(members) < 2:
+                continue
+            ranked = sorted(members, key=lambda i: (-float(prio.get(i, 0.0)), order[i]))
+            kept: list = []
+            for i in ranked:
+                row = recs[i]
+                hit = next((k for k in kept if is_duplicate(row, recs[k], p)), None)
+                if hit is None:
+                    kept.append(i)
+                else:
+                    dup[i] = recs[hit]["id"]
+        return dup
+    buckets = {}
+    for idx in labels:
+        for key in _bucket_keys(recs[idx], p):
+            buckets.setdefault(key, []).append(idx)
+    dsu, seen = _DSU(labels), set()
     for members in buckets.values():
+        for a in range(len(members)):
+            for b in range(a + 1, len(members)):
+                i, j = members[a], members[b]
+                if (i, j) in seen or dsu.find(i) == dsu.find(j):
+                    continue
+                seen.add((i, j))
+                if is_duplicate(recs[i], recs[j], p):
+                    dsu.union(i, j)
+    groups: dict = {}
+    for idx in labels:
+        groups.setdefault(dsu.find(idx), []).append(idx)
+    for members in groups.values():
         if len(members) < 2:
             continue
         ranked = sorted(members, key=lambda i: (-float(prio.get(i, 0.0)), order[i]))
-        kept: list = []
-        for i in ranked:
-            row = recs[i]
-            hit = next((k for k in kept if is_duplicate(row, recs[k], p)), None)
-            if hit is None:
-                kept.append(i)
-            else:
-                dup[i] = recs[hit]["id"]
+        for i in ranked[1:]:
+            dup[i] = recs[ranked[0]]["id"]
     return dup
 
 
@@ -137,11 +252,11 @@ def find_geo_duplicates(df: pd.DataFrame, priority: pd.Series, p: DupParams = Du
     cand = np.argwhere(np.triu(near_s & near_e, k=1))
     if len(cand) == 0:
         return {}
-    dates = sub["load_date"].tolist() if "load_date" in sub.columns else [None] * len(sub)
+    recs = sub.to_dict("records")
     ids = sub["id"].tolist()
     related: dict[int, set] = {}
     for a, b in cand.tolist():
-        if _dates_compatible(dates[a], dates[b]):
+        if dates_ok(recs[a], recs[b], p):
             related.setdefault(a, set()).add(b)
             related.setdefault(b, set()).add(a)
     if not related:
@@ -149,12 +264,35 @@ def find_geo_duplicates(df: pd.DataFrame, priority: pd.Series, p: DupParams = Du
     order = {i: n for n, i in enumerate(df.index)}
     prio = priority.to_dict()
     ranked = sorted(range(len(idx)), key=lambda k: (-float(prio.get(idx[k], 0.0)), order[idx[k]]))
-    kept: list[int] = []
     dup: dict = {}
-    for k in ranked:
-        hit = next((h for h in kept if h in related.get(k, ())), None)
-        if hit is None:
-            kept.append(k)
-        else:
-            dup[idx[k]] = ids[hit]
+    if not p.chain:
+        kept: list[int] = []
+        for k in ranked:
+            hit = next((h for h in kept if h in related.get(k, ())), None)
+            if hit is None:
+                kept.append(k)
+            else:
+                dup[idx[k]] = ids[hit]
+        return dup
+    # przechodnio: grupy połączonych ofert; w grupie najlepsza oferta jest wzorcem, a dołączają do niej tylko oferty w promieniu
+    # 3 x ``geo_radius_km`` od wzorca (łańcuch kolejnych sąsiadów nie może odpłynąć na drugi koniec miasta lub regionu)
+    dsu = _DSU(range(len(idx)))
+    for a, nb in related.items():
+        for b in nb:
+            dsu.union(a, b)
+    comps: dict = {}
+    for k in range(len(idx)):
+        if k in related:
+            comps.setdefault(dsu.find(k), []).append(k)
+    cap = 3.0 * p.geo_radius_km
+    rank_of = {k: n for n, k in enumerate(ranked)}
+    for members in comps.values():
+        rest = sorted(members, key=rank_of.get)
+        while len(rest) > 1:
+            rep = rest[0]
+            joined = [k for k in rest[1:]
+                      if haversine_km(sl[rep], so[rep], sl[k], so[k]) <= cap and haversine_km(el[rep], eo[rep], el[k], eo[k]) <= cap]
+            for k in joined:
+                dup[idx[k]] = ids[rep]
+            rest = [k for k in rest[1:] if k not in set(joined)]
     return dup

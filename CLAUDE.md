@@ -93,8 +93,12 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   wersji (`save_variant(..., expected_version)`, `PlanConflict`) - nie obchodź jej.
 
 ## Zasady, które obowiązują w tym projekcie
-- **Duplikaty ofert:** te same punkty (kody odbioru i zrzutu, ewent. ten sam punkt na mapie) = duplikat, **niezależnie od wagi
-  i LDM**. Daty załadunku nie mogą się wykluczać.
+- **Duplikaty ofert:** te same punkty (kody odbioru i zrzutu, ta sama miejscowość, ewent. ten sam punkt na mapie - promień `s_dgeo2`, domyślnie 10 km)
+  = duplikat, **niezależnie od wagi i LDM**. Daty załadunku to okna: wykluczają się tylko rozłączne. Duplikaty łączą się przechodnio
+  (grupy, `DupParams.chain`; na mapie wzorzec + dryf do 3 x promień). Opcja `s_dagg` wyłącza miejscowość/okna/grupy. **Zapora w wariancie**
+  (`OptimizerParams.dup_radius_km` = `s_dvar`, 35 km): zlecenia o obu końcach w tym promieniu i zgodnych datach nie trafiają do jednego wariantu.
+  Raport na zestawie ofert (np. eksport „Historia ofert"): `python scripts/dup_report.py plik.csv [--geo]` (dawne vs nowe wykrywanie, grupy, pary, które przeszły).
+  Wzorzec starego zachowania: `DupParams(chain=False, city_match=False, date_windows=False)` (testy porównują z `tests/ref_duplicates.py`).
 - **Zlecenie anulowane:** liczy się tylko „dodatkowe wynagrodzenie”, bez frachtu (`workspace.order_revenue`).
 - **Marża zlecenia** liczona osobno (przychód minus km zlecenia × średni koszt trasy na km); marża trasy liczy całość.
 - Zmiany logiki obliczeń zawsze z testem; optymalizacje muszą dawać **te same wyniki** (testy porównują z `tests/ref_*.py`).

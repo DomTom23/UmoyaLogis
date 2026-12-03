@@ -45,6 +45,7 @@ class OptimizerParams:
     max_evaluations: int = 300_000   # bezpiecznik czasu obliczeń (dzielony sprawiedliwie między zlecenia główne)
     compat_limit: int = 40           # ile najlepszych zgodnych zleceń rozważać przy jednym zleceniu głównym
     allow_single: bool = False       # także warianty z jednym zleceniem (ranking FTL: cały pojazd jedzie z jednym zleceniem)
+    dup_radius_km: float = 0.0       # zapora: zlecenia o załadunkach i rozładunkach w tym promieniu (zgodne daty) nie jadą razem; 0 = wyłączona
 
 
 @dataclass(frozen=True)
@@ -333,8 +334,26 @@ def find_best_combinations(
     else:
         date_ord = False
 
+    # zapora przed duplikatami, które przeszły przez filtr ofert: dwa zlecenia o obu końcach w promieniu ``dup_radius_km`` i zgodnych
+    # datach (okna załadunku zachodzą na siebie albo brak daty) to praktycznie ten sam ładunek - w jednym wariancie podwajałyby przychód
+    dup_near = None
+    if opt.dup_radius_km > 0 and n > 1:
+        from .duplicates import date_range
+        near = (haversine_km(lats[0::2][:, None], lons[0::2][:, None], lats[0::2][None, :], lons[0::2][None, :]) <= opt.dup_radius_km) & \
+               (haversine_km(lats[1::2][:, None], lons[1::2][:, None], lats[1::2][None, :], lons[1::2][None, :]) <= opt.dup_radius_km)
+        np.fill_diagonal(near, False)
+        if near.any():
+            ranges = [date_range(r) for r in df.to_dict("records")]
+            dup_near = [[False] * n for _ in range(n)]
+            for a, b in np.argwhere(near).tolist():
+                ra, rb = ranges[a], ranges[b]
+                if ra is None or rb is None or (ra[0] <= rb[1] and rb[0] <= ra[1]):
+                    dup_near[a][b] = True
+
     def pair_ok(a, b):
         if cargo[a] == cargo[b]:
+            return False
+        if dup_near is not None and dup_near[a][b]:
             return False
         if gap is None:
             return True
