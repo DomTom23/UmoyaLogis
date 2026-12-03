@@ -1,0 +1,376 @@
+"""Testy API Workspace (FastAPI): lista tras z tabelą arkusza, edycje z kontrolą wersji, trasy i warianty."""
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from api import app as api_app  # noqa: E402
+from ltl import workspace as w  # noqa: E402
+from ltl.routing import Leg, RouteResult  # noqa: E402
+from ltl.storage import Store  # noqa: E402
+
+
+def _plan():
+    p = w.new_plan()
+    for i, price in enumerate((1500, 1000)):
+        p["orders"].append(w.clean_order({
+            "id": f"T{i}", "client": "Klient", "start_country": "DE", "start_postal": "10115", "end_country": "FR",
+            "end_postal": "75001", "ldm": 5, "weight_t": 8, "price_eur": price, "distance_km": 1000,
+            "start_lat": 52.5, "start_lon": 13.4, "end_lat": 48.86, "end_lon": 2.35 + i * 0.01,
+            "load_date": "2026-12-01", "unload_date": "2026-12-03"}))
+        p["stops"] += [{"kind": "L", "order_id": f"T{i}"}, {"kind": "U", "order_id": f"T{i}"}]
+    return p
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.delenv("APP_PASSWORD", raising=False)
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    store = Store(str(tmp_path / "t.db"))
+    svc = api_app.reset_service(store)
+
+    def fake_ctx(fmt):                       # trasy "po drogach" z atrapy: proste odcinki 1,2 x linia prosta
+        c = type(svc).ctx(svc, fmt)
+
+        def get_route(v, vias):
+            from ltl.geo import haversine_km
+            legs = []
+            for a, b in zip(v.stops, v.stops[1:]):
+                km = float(haversine_km(a.lat, a.lon, b.lat, b.lon)) * 1.2
+                legs.append(Leg(km=km, hours=km / 65, shape=[(a.lat, a.lon), (b.lat, b.lon)], maneuvers=[]))
+            return RouteResult(legs=legs, provider="test", is_real=True)
+        c.get_route = get_route
+        c.geocode = lambda country, postal: (52.5, 13.4)
+        c.place = lambda country, postal: {"10115": "Berlin", "75001": "Paryż"}.get(postal, "")
+        return c
+    svc.ctx = fake_ctx
+    vid = store.save_vehicle(name="WX 1", start_country="PL", start_postal="62-800", start_city="Kalisz")
+    store.create_route("group", "", vid, _plan(), by="Jan")
+    return TestClient(api_app.app), store, vid
+
+
+def test_fleet_returns_route_and_order_rows(client):
+    c, _, vid = client
+    r = c.get(f"/api/vehicles/{vid}/fleet?scope=group")
+    assert r.status_code == 200
+    [route] = r.json()["routes"]
+    assert route["code"].startswith("TR-") and route["evaluated"] and len(route["children"]) == 2
+    row, kids = route["row"], route["children"]
+    assert row["Frachty (€)"] == 2500 and row["Skąd"] == "PL · Kalisz" and row["Dokąd"] == "FR · Paryż"
+    assert kids[0]["Nr trasy/zlecenia"].endswith("-01") and kids[0]["Skąd"] == "DE · Berlin" and kids[0]["order_id"] == "T0"
+    assert route["cost"]["total"] > 0 and route["route_info"]["provider"] == "test"
+    assert [v["label"] for v in route["variants"]] == ["Wariant 1"]
+
+
+def test_edit_orders_versioned_and_conflict(client):
+    c, store, vid = client
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    vid_, ver = route["variant_id"], route["version"]
+    r = c.patch(f"/api/variants/{vid_}/orders", headers={"X-User": "Ala"}, json={
+        "version": ver, "edits": [{"order_id": "T0", "price_eur": 1700, "pay_status": "opłacone", "pay_term_days": 45,
+                                   "cancelled": False, "dispatcher": "Ala"}]})
+    assert r.status_code == 200 and r.json()["version"] == ver + 1
+    kid = c.get(f"/api/variants/{vid_}").json()["children"][0]
+    assert kid["Frachty (€)"] == 1700 and kid["Płatność status"] == "opłacone" and kid["Termin płatności"] == "45 dni"
+    assert kid["Płatność do"] == "17.01.2027"
+    stale = c.patch(f"/api/variants/{vid_}/orders", json={"version": ver, "edits": [{"order_id": "T0", "client": "X"}]})
+    assert stale.status_code == 409 and stale.json()["code"] == "conflict" and stale.json()["current"]["updated_by"] == "Ala"
+    # anulowanie: tylko dodatkowe wynagrodzenie
+    new = c.get(f"/api/variants/{vid_}").json()["version"]
+    c.patch(f"/api/variants/{vid_}/orders", json={"version": new, "edits": [{"order_id": "T0", "cancelled": True, "extra_pay_eur": 200}]})
+    sheet = c.get(f"/api/variants/{vid_}").json()
+    assert sheet["children"][0]["Łącznie (€)"] == 200 and sheet["row"]["Łącznie (€)"] == 1200
+
+
+def test_paid_sections_routes_and_variants(client):
+    c, store, vid = client
+    sheet = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    vid_ = sheet["variant_id"]
+    r = c.put(f"/api/variants/{vid_}/paid-sections", json={"version": sheet["version"],
+                                                          "sections": [{"kind": "Prom", "name": "Dover-Calais", "cost_eur": 120}]})
+    assert r.status_code == 200
+    s2 = c.get(f"/api/variants/{vid_}").json()
+    assert s2["paid_sections"][0]["cost_eur"] == 120 and s2["row"]["Prom/tunel (€)"] >= 120
+    # warianty: kopia, aktywacja, usuwanie
+    rid = sheet["route_id"]
+    nv = c.post(f"/api/routes/{rid}/variants", json={"copy_from": vid_}).json()["variant_id"]
+    assert c.post(f"/api/routes/{rid}/activate", json={"variant_id": nv}).status_code == 200
+    fleet = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    assert fleet["variant_id"] == nv and [v["active"] for v in fleet["variants"]] == [False, True]
+    assert c.delete(f"/api/variants/{nv}").status_code == 200
+    assert c.delete(f"/api/variants/{vid_}").status_code == 409                       # ostatni wariant zostaje
+    # trasy: nowa, przesunięcie, usunięcie; kolejna trasa zaczyna się tam, gdzie skończyła poprzednia
+    new = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    routes = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]
+    assert len(routes) == 2 and routes[1]["row"]["Skąd"] == "FR · Paryż"
+    assert c.post(f"/api/routes/{new['route_id']}/move", json={"delta": -1}).status_code == 200
+    assert c.delete(f"/api/routes/{new['route_id']}").status_code == 200
+
+
+def test_personal_scope_needs_name_and_isolates(client):
+    c, store, vid = client
+    assert c.get(f"/api/vehicles/{vid}/fleet?scope=personal").status_code == 400
+    assert c.get(f"/api/vehicles/{vid}/fleet?scope=personal", headers={"X-User": "Ania"}).json()["routes"] == []
+    c.post(f"/api/vehicles/{vid}/routes?scope=personal", headers={"X-User": "Ania"})
+    assert len(c.get(f"/api/vehicles/{vid}/fleet?scope=personal", headers={"X-User": "ania"}).json()["routes"]) == 1
+    assert c.get(f"/api/vehicles/{vid}/fleet?scope=personal", headers={"X-User": "Ewa"}).json()["routes"] == []
+
+
+def test_map_and_pool(client):
+    import pandas as pd
+    c, store, vid = client
+    vid_ = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]["variant_id"]
+    m = c.get(f"/api/variants/{vid_}/map").json()
+    assert len(m["stops"]) == 5 and len(m["legs"]) == 4                          # start + 2 x (załadunek, rozładunek)
+    store.save_pool("Domyślny", pd.DataFrame([{"id": "Z9", "client": "N", "start_country": "DE", "start_postal": "20095",
+                                              "end_country": "FR", "end_postal": "75001", "start_lat": 53.5, "start_lon": 10.0,
+                                              "end_lat": 48.8, "end_lon": 2.3, "ldm": 3.0, "weight_t": 4.0, "price_eur": 800.0}]))
+    assert c.get("/api/pool").json()["orders"][0]["id"] == "Z9"
+    ver = c.get(f"/api/variants/{vid_}").json()["version"]
+    assert c.post(f"/api/variants/{vid_}/orders", json={"version": ver, "order_ids": ["Z9"]}, headers={"X-User": "Ala"}).status_code == 200
+    assert [k["order_id"] for k in c.get(f"/api/variants/{vid_}").json()["children"]] == ["T0", "T1", "Z9"]
+
+
+# ---------------------------------------------------------------- konta i logowanie
+def test_accounts_setup_login_identity_and_admin(client, monkeypatch):
+    from ltl.accounts import Accounts
+    Accounts.reset_locks()
+    c, store, vid = client
+    assert c.get("/api/session").json()["mode"] == "open"
+    monkeypatch.setenv("APP_PASSWORD", "serwer-1")
+    assert c.get("/api/session").json()["mode"] == "setup"
+    assert c.get("/api/vehicles").status_code == 401 and c.get("/api/vehicles").json()["detail"]["code"] == "setup"
+    bad = c.post("/api/setup", json={"setup_password": "zle", "username": "andrzej", "display_name": "Andrzej Oleksy", "password": "haslo1234"})
+    assert bad.status_code == 400
+    ok = c.post("/api/setup", json={"setup_password": "serwer-1", "username": "andrzej", "display_name": "Andrzej Oleksy", "password": "haslo1234"})
+    assert ok.status_code == 200 and "ltl_session" in c.cookies                      # po założeniu konta od razu zalogowany
+    s = c.get("/api/session").json()
+    assert s["mode"] == "login" and s["user"]["role"] == "admin" and s["user"]["format_name"] == "Andrzej Oleksy"
+    assert "Andrzej Oleksy" in c.get("/api/config").json()["formats"] and c.get("/api/config").json()["format"] == "Andrzej Oleksy"
+    # tożsamość z konta: podpis zmiany i dyspozytor, nagłówek X-User jest ignorowany
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group", headers={"X-User": "Ktos Inny"}).json()["routes"][0]
+    pool = [{"id": "Z1", "client": "N", "start_country": "DE", "start_postal": "20095", "end_country": "FR", "end_postal": "75001",
+             "start_lat": 53.5, "start_lon": 10.0, "end_lat": 48.8, "end_lon": 2.3, "ldm": 3.0, "weight_t": 4.0, "price_eur": 800.0}]
+    import pandas as pd
+    store.save_pool("Andrzej Oleksy", pd.DataFrame(pool))
+    r = c.post(f"/api/variants/{route['variant_id']}/orders", headers={"X-User": "Ktos Inny"},
+               json={"version": route["version"], "order_ids": ["Z1"], "format": "Andrzej Oleksy"})
+    assert r.status_code == 200
+    sheet = c.get(f"/api/variants/{route['variant_id']}").json()
+    assert sheet["updated_by"] == "Andrzej Oleksy" and sheet["children"][-1]["Dyspozytor"] == "Andrzej Oleksy"
+    # administrator zakłada konto użytkownika; zwykły użytkownik nie ma dostępu do kont
+    assert c.post("/api/users", json={"username": "ania", "display_name": "Ania Góral", "password": "haslo5678"}).status_code == 200
+    assert c.post("/api/users", json={"username": "ania", "display_name": "X", "password": "haslo5678"}).status_code == 400   # login zajęty
+    c.post("/api/logout")
+    assert c.get("/api/vehicles").status_code == 401
+    assert c.post("/api/login", json={"username": "ania", "password": "zle"}).status_code == 401
+    assert c.post("/api/login", json={"username": "ANIA", "password": "haslo5678"}).status_code == 200      # login bez rozróżniania wielkości liter
+    assert c.get("/api/users").status_code == 403
+    # plan osobisty Ani jest niedostępny dla innych (nawet po numerze trasy)
+    mine = c.post(f"/api/vehicles/{vid}/routes?scope=personal").json()
+    assert c.get(f"/api/vehicles/{vid}/fleet?scope=personal").json()["routes"][0]["route_id"] == mine["route_id"]
+    c.post("/api/logout")
+    c.post("/api/login", json={"username": "andrzej", "password": "haslo1234"})
+    assert c.get(f"/api/vehicles/{vid}/fleet?scope=personal").json()["routes"] == []
+    assert c.delete(f"/api/routes/{mine['route_id']}").status_code == 403
+    assert c.get(f"/api/variants/{mine['variant_id']}").status_code == 403
+    # zmiana hasła wymaga starego; blokada po serii błędnych prób
+    assert c.post("/api/me/password", json={"old_password": "zle", "new_password": "nowehaslo1"}).status_code == 400
+    assert c.post("/api/me/password", json={"old_password": "haslo1234", "new_password": "nowehaslo1"}).status_code == 200
+    Accounts.reset_locks()
+    for _ in range(5):
+        c.post("/api/login", json={"username": "ania", "password": "zle"})
+    locked = c.post("/api/login", json={"username": "ania", "password": "haslo5678"})
+    assert locked.status_code == 401 and "Zbyt wiele" in locked.json()["detail"]["message"]
+    Accounts.reset_locks()
+    # wylogowanie z adresem powrotu: tylko ta sama nazwa hosta
+    r = c.get("/api/logout?next=http://testserver:8501/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "http://testserver:8501/"
+    assert c.get("/api/logout?next=http://evil.example/", follow_redirects=False).headers["location"] == "/"
+
+
+def test_api_registration_flows(client, monkeypatch):
+    from ltl.accounts import Accounts
+    Accounts.reset_locks()
+    c, store, vid = client
+    monkeypatch.setenv("APP_PASSWORD", "firma-1")
+    assert c.post("/api/register", json={"username": "x", "display_name": "X", "password": "haslo1234"}).status_code == 400   # brak administratora
+    c.post("/api/setup", json={"setup_password": "firma-1", "username": "adm", "display_name": "Adm", "password": "haslo1234"})
+    s = c.get("/api/session").json()
+    assert s["registration"] == "code" and s["pending_count"] == 0                       # domyślnie kod firmy (jest APP_PASSWORD)
+    assert c.put("/api/settings/registration", json={"mode": "approval"}).status_code == 200
+    c.post("/api/logout")
+    assert c.get("/api/session").json()["registration"] == "approval"                 # ekran logowania widzi tryb
+    # tryb z zatwierdzeniem: konto czeka, logowanie odrzucone z komunikatem
+    r = c.post("/api/register", json={"username": "jan", "display_name": "Jan K", "password": "haslo5678"})
+    assert r.status_code == 200 and r.json()["pending"] is True and "ltl_session" not in c.cookies
+    bad = c.post("/api/login", json={"username": "jan", "password": "haslo5678"})
+    assert bad.status_code == 401 and "zatwierdzenie" in bad.json()["detail"]["message"]
+    # administrator widzi oczekujące, zatwierdza jedno i odrzuca drugie
+    c.post("/api/register", json={"username": "ola", "display_name": "Ola", "password": "haslo5678"})
+    c.post("/api/login", json={"username": "adm", "password": "haslo1234"})
+    assert c.get("/api/session").json()["pending_count"] == 2
+    users = {u["username"]: u for u in c.get("/api/users").json()}
+    assert users["jan"]["pending"] is True
+    assert c.patch(f"/api/users/{users['jan']['id']}", json={"active": True}).json()["pending"] is False
+    assert c.delete(f"/api/users/{users['ola']['id']}/pending").status_code == 200
+    assert c.delete(f"/api/users/{users['jan']['id']}/pending").status_code == 400      # zatwierdzonych nie odrzucamy
+    # tryb z kodem: zły kod = 400, dobry = konto aktywne i zalogowane
+    assert c.get("/api/settings/registration").json() == {"mode": "approval", "code_set": True, "pending_count": 0}
+    assert c.put("/api/settings/registration", json={"mode": "code"}).status_code == 200
+    assert c.put("/api/settings/registration", json={"mode": "zly"}).status_code == 400
+    c.post("/api/logout")
+    assert c.post("/api/register", json={"username": "ewa", "display_name": "Ewa", "password": "haslo5678", "code": "zly"}).status_code == 400
+    ok = c.post("/api/register", json={"username": "ewa", "display_name": "Ewa Nowak", "password": "haslo5678", "code": "firma-1"})
+    assert ok.status_code == 200 and ok.json()["pending"] is False and "ltl_session" in c.cookies
+    me = c.get("/api/session").json()["user"]
+    assert me["role"] == "user" and me["display_name"] == "Ewa Nowak"
+    assert c.get("/api/settings/registration").status_code == 403                          # zwykły użytkownik nie zmienia trybu
+    # tryb wyłączony
+    c.post("/api/logout")
+    c.post("/api/login", json={"username": "adm", "password": "haslo1234"})
+    c.put("/api/settings/registration", json={"mode": "closed"})
+    c.post("/api/logout")
+    assert c.get("/api/session").json()["registration"] == "closed"
+    assert c.post("/api/register", json={"username": "x1", "display_name": "X", "password": "haslo5678", "code": "firma-1"}).status_code == 400
+    Accounts.reset_locks()
+
+
+# ---------------------------------------------------------------- kolejność punktów, punkty dodatkowe/pośrednie, dane zleceń
+def test_stops_waypoints_vias_order_data_clear_copy(client):
+    c, store, vid = client
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    var, ver = route["variant_id"], route["version"]
+    st = c.get(f"/api/variants/{var}/stops").json()
+    assert [(s["kind"], s["order_id"]) for s in st["stops"]] == [("L", "T0"), ("U", "T0"), ("L", "T1"), ("U", "T1")]
+    assert st["stops"][0]["place"].startswith("DE 10115") and "Przyjazd" in st["stops"][0]["info"]
+    # zmiana kolejności: T1 przed T0 (załadunek i rozładunek razem)
+    ver = c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [2, 3, 0, 1]}).json()["version"]
+    assert [s["order_id"] for s in c.get(f"/api/variants/{var}/stops").json()["stops"]] == ["T1", "T1", "T0", "T0"]
+    # punkt dodatkowy (geokodowanie z atrapy) na pozycji 1, potem uwaga do niego
+    ver = c.post(f"/api/variants/{var}/waypoints", json={"version": ver, "country": "pl", "postal": "00-001", "city": "Warszawa",
+                                                         "note": "odbiór kluczy", "position": 1}).json()["version"]
+    stops = c.get(f"/api/variants/{var}/stops").json()["stops"]
+    assert [s["kind"] for s in stops] == ["L", "W", "U", "L", "U"] and stops[1]["note"] == "odbiór kluczy"
+    bad = c.post(f"/api/variants/{var}/waypoints", json={"version": ver, "country": "POL", "postal": ""})
+    assert bad.status_code == 400
+    ver = c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [0, 1, 2, 3, 4], "notes": {"1": "nowa uwaga"}}).json()["version"]
+    assert c.get(f"/api/variants/{var}/stops").json()["stops"][1]["note"] == "nowa uwaga"
+    # usunięcie punktu dodatkowego, potem całego zlecenia przez usunięcie jego załadunku
+    ver = c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [0, 2, 3, 4], "remove": [1]}).json()["version"]
+    ver = c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [1, 2], "remove": [0]}).json()["version"]
+    assert [s["order_id"] for s in c.get(f"/api/variants/{var}/stops").json()["stops"]] == ["T0", "T0"]
+    assert c.put(f"/api/variants/{var}/stops", json={"version": ver, "order": [9]}).status_code == 400
+    # punkty pośrednie: dodanie, przesunięcie, usunięcie
+    ver = c.post(f"/api/variants/{var}/vias", json={"version": ver, "action": "add_via", "leg": 0, "lat": 51.0, "lon": 8.0}).json()["version"]
+    vias = c.get(f"/api/variants/{var}/map").json()["vias"]
+    assert len(vias) == 1 and vias[0]["leg"] == 0
+    ver = c.post(f"/api/variants/{var}/vias", json={"version": ver, "action": "move_via", "id": vias[0]["id"], "lat": 50.5, "lon": 7.5}).json()["version"]
+    assert c.get(f"/api/variants/{var}/map").json()["vias"][0]["lat"] == 50.5
+    ver = c.post(f"/api/variants/{var}/vias", json={"version": ver, "action": "remove_via", "id": 1}).json()["version"]
+    assert c.get(f"/api/variants/{var}/map").json()["vias"] == []
+    assert c.post(f"/api/variants/{var}/vias", json={"version": ver, "action": "boom"}).status_code == 422
+    # dane zlecenia: poprawa kodu odświeża współrzędne i czyści punkty pośrednie, daty i LDM zapisują się
+    r = c.patch(f"/api/variants/{var}/orders/T0/data", json={"version": ver, "fields": {"end_postal": "75002", "ldm": 7.5, "unload_date": "2026-12-09", "note": "uwaga"}})
+    assert r.status_code == 200
+    kid = c.get(f"/api/variants/{var}").json()["children"][0]
+    assert kid["LDM"] == 7.5 and kid["Koniec/Rozładunek"] == "09.12.2026"
+    ver = r.json()["version"]
+    assert c.patch(f"/api/variants/{var}/orders/NIEMA/data", json={"version": ver, "fields": {"ldm": 1}}).status_code == 400
+    # kopia do pracy osobistej i wyczyszczenie wariantu
+    cp = c.post(f"/api/variants/{var}/copy", json={"to_scope": "personal"}, headers={"X-User": "Ania"})
+    assert cp.status_code == 200
+    mine = c.get(f"/api/vehicles/{vid}/fleet?scope=personal", headers={"X-User": "Ania"}).json()["routes"]
+    assert len(mine) == 1 and len(mine[0]["children"]) == 1
+    assert c.post(f"/api/variants/{var}/copy", json={"to_scope": "personal"}).status_code == 400            # bez imienia
+    ver = c.post(f"/api/variants/{var}/clear", json={"version": ver}).json()["version"]
+    assert c.get(f"/api/variants/{var}").json()["children"] == []
+
+
+# ---------------------------------------------------------------- eksport do Excela i zapisane widoki
+def test_export_xlsx_layout_and_views(client):
+    import io
+    from openpyxl import load_workbook
+    c, store, vid = client
+    r = c.get(f"/api/vehicles/{vid}/export.xlsx?scope=group")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/vnd.openxmlformats")
+    assert "attachment" in r.headers["content-disposition"] and ".xlsx" in r.headers["content-disposition"]
+    wb = load_workbook(io.BytesIO(r.content))
+    assert wb.sheetnames == ["Trasy i zlecenia", "Podsumowanie", "Płatne odcinki"]
+    ws = wb["Trasy i zlecenia"]
+    header = [c_.value for c_ in ws[1]]
+    from ltl.route_sheet import COLUMNS
+    assert header == COLUMNS and len(header) == 27
+    assert ws.cell(row=2, column=1).value.startswith("TR-") and ws.cell(row=3, column=1).value.endswith("-01")
+    assert ws.cell(row=2, column=1).font.bold and not ws.cell(row=3, column=1).font.bold          # wiersz trasy pogrubiony
+    col = {name: i for i, name in enumerate(header, start=1)}
+    assert ws.cell(row=2, column=col["Frachty (€)"]).value == 2500 and ws.cell(row=3, column=col["Frachty (€)"]).value == 1500
+    assert ws.cell(row=3, column=col["Start/Załadunek"]).value.year == 2026                         # daty jako prawdziwe daty Excela
+    assert ws.freeze_panes == "B2" and ws.auto_filter.ref.startswith("A1:")
+    sm = wb["Podsumowanie"]
+    assert sm["B1"].value == "WX 1" and any(str(c_.value).startswith("=SUM") for c_ in sm[sm.max_row])
+    # widoki tabeli: osobno dla każdego użytkownika, jeden domyślny
+    v1 = {"visibility": {"Paliwo (€)": False}, "filters": [{"id": "Skąd", "value": "DE"}], "sorting": [], "pageSize": 50}
+    assert c.put("/api/views/Moj%20widok", json={"data": v1, "is_default": True}, headers={"X-User": "Ania"}).status_code == 200
+    assert c.put("/api/views/Drugi", json={"data": v1}, headers={"X-User": "Ania"}).status_code == 200
+    views = c.get("/api/views", headers={"X-User": "Ania"}).json()
+    assert [(v["name"], v["is_default"]) for v in views] == [("Drugi", False), ("Moj widok", True)] and views[1]["data"] == v1
+    assert c.get("/api/views", headers={"X-User": "Ewa"}).json() == []
+    c.post("/api/views/default", json={"name": "Drugi"}, headers={"X-User": "Ania"})
+    assert [v["name"] for v in c.get("/api/views", headers={"X-User": "Ania"}).json() if v["is_default"]] == ["Drugi"]
+    c.delete("/api/views/Drugi", headers={"X-User": "Ania"})
+    assert [v["name"] for v in c.get("/api/views", headers={"X-User": "Ania"}).json()] == ["Moj widok"]
+
+
+def test_compare_variants_and_map_error(client):
+    c, store, vid = client
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    new = c.post(f"/api/routes/{route['route_id']}/variants?scope=group", json={"copy_from": route["variant_id"]}).json()["variant_id"]
+    r = c.get(f"/api/routes/{route['route_id']}/compare")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["code"] == route["code"] and [v["variant_id"] for v in data["variants"]] == [route["variant_id"], new]
+    assert all(v["cost"] and v["route_info"]["km"] > 0 and v["schedule"] for v in data["variants"])
+    assert c.get("/api/routes/99999/compare").status_code == 404
+    assert "error" in c.get(f"/api/variants/{route['variant_id']}/map").json()          # powód linii prostej widoczny na mapie
+
+
+def test_route_start_point_and_departure_date(client):
+    c, store, vid = client
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    vidv = route["variant_id"]
+    st = c.get(f"/api/variants/{vidv}/stops").json()["start"]
+    assert st["custom"] is False and "62-800" in st["vehicle"] and st["auto_depart"]            # domyślnie start pojazdu, wyjazd automatyczny
+    assert route["row"]["Start/Załadunek"] == st["auto_depart"][8:10] + "." + st["auto_depart"][5:7] + "." + st["auto_depart"][:4]
+    r = c.put(f"/api/variants/{vidv}/start", json={"version": route["version"], "country": "de", "postal": "10115", "city": "Berlin",
+                                                    "start_at": "2026-12-03T06:00"})
+    assert r.status_code == 200
+    sheet = c.get(f"/api/variants/{vidv}").json()
+    assert sheet["row"]["Start/Załadunek"] == "03.12.2026" and "Berlin" in sheet["row"]["Skąd"] and sheet["start_at"] == "2026-12-03T06:00"
+    st = c.get(f"/api/variants/{vidv}/stops").json()["start"]
+    assert st["custom"] is True and st["country"] == "DE" and st["place"].startswith("DE 10115") and st["start_at"] == "2026-12-03T06:00"
+    assert c.get(f"/api/variants/{vidv}/map").json()["stops"][0]["kind"] == "S"
+    # błędne dane i powrót do startu pojazdu
+    assert c.put(f"/api/variants/{vidv}/start", json={"version": r.json()["version"], "country": "DEU", "postal": "1"}).status_code == 400
+    assert c.put(f"/api/variants/{vidv}/start", json={"version": r.json()["version"], "start_at": "nie-data"}).status_code == 400
+    r2 = c.put(f"/api/variants/{vidv}/start", json={"version": r.json()["version"]})
+    assert r2.status_code == 200
+    st = c.get(f"/api/variants/{vidv}/stops").json()["start"]
+    assert st["custom"] is False and st["start_at"] is None
+    assert c.post(f"/api/variants/{vidv}/recalc").status_code == 200
+    # kolejna trasa podpowiada koniec poprzedniej jako start
+    second = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    assert c.get(f"/api/variants/{second['variant_id']}/stops").json()["start"]["prev_end"]["country"] == "FR"
+
+
+def test_plan_with_coordinates_outside_country_is_healed_on_evaluation(client):
+    """Zlecenie zapisane z błędnymi współrzędnymi (Dortmund na Antarktydzie) dostaje poprawne z kodu pocztowego przy liczeniu trasy."""
+    c, store, vid = client
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    v = store.get_variant(route["variant_id"])
+    plan = v["data"]
+    plan["orders"][0]["start_country"], plan["orders"][0]["start_postal"] = "DE", "44135"
+    plan["orders"][0]["start_lat"], plan["orders"][0]["start_lon"] = -78.2, 7.5          # Antarktyda
+    store.save_variant(route["variant_id"], plan, by="test", expected_version=v["version"])
+    m = c.get(f"/api/variants/{route['variant_id']}/map").json()
+    assert all(-5 < s["lat"] < 70 for s in m["stops"]) and all(-5 < p[0] < 70 for leg in m["legs"] for p in leg)

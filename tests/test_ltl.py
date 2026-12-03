@@ -72,7 +72,7 @@ def test_costs():
     t = trip_time(585, 2, p)  # 9 h jazdy + 2 h postoju -> 2 dni
     assert t["days"] == 2
     c = operating_cost(1000, 2, p)
-    assert abs(c["fuel"] - 1000 * 0.30 * 1.55) < 1e-6 and abs(c["tolls"] - 200) < 1e-6
+    assert abs(c["fuel"] - 1000 * 0.27 * 1.70) < 1e-6 and abs(c["tolls"] - 200) < 1e-6
     assert trip_time(65 * 120, 2, p)["days"] > trip_time(65 * 56, 2, p)["days"] + 6  # tygodniowy odpoczynek
 
 
@@ -460,13 +460,15 @@ def test_client_extracted_from_vertical_and_row_formats():
 def test_price_rules_estimates_and_minimums():
     rows = [("CH", "FR", 4.0, None), ("CH", "FR", 3.0, None), ("FR", "CH", 2.0, None), ("FR", "CH", 1.9, None),
             ("FR", "GB", 2.0, None), ("FR", "GB", 1.0, None), ("GB", "FR", 4.0, None), ("GB", "FR", 3.0, None),
-            ("FR", "DE", 13.6, None), ("FR", "CH", 1.0, 900.0), ("GB", "CH", 4.0, None)]
+            ("FR", "DE", 11.9, None), ("FR", "CH", 1.0, 900.0), ("GB", "CH", 4.0, None)]
     df = pd.DataFrame(rows, columns=["start_country", "end_country", "ldm", "price_eur"])
     out = apply_price_rules(df, DEFAULT_RULES)
-    assert out.price_used_eur.fillna(-1).tolist() == [600, -1, 500, -1, 600, -1, 600, -1, 2720, 900, 1000]
+    # Europa (200) obejmuje FR, ale z GB i CH obowiązuje ich stawka 150 do całej Europy (także GB->CH: 150, nie 250 z „do Szwajcarii");
+    # FR->DE 11,9 LDM (13,6 byłoby już FTL: bez ceny szacunkowej)
+    assert out.price_used_eur.fillna(-1).tolist() == [600, -1, 500, -1, 600, -1, 600, -1, 2380, 900, 600]
     assert out.price_kind.tolist() == ["szacunek", "brak", "szacunek", "brak", "szacunek", "brak", "szacunek",
-                                       "brak", "szacunek", "oferta", "szacunek"]   # GB->CH: wyższa stawka (250 > 150); FR->DE: BENELUX/DE 200
-    assert "poniżej minimum" in out.price_note.iloc[1] and "BENELUX" in out.price_note.iloc[8]
+                                       "brak", "szacunek", "oferta", "szacunek"]   # GB->CH: wyższa stawka (250 > 150); FR->DE: Europa 200
+    assert "poniżej minimum" in out.price_note.iloc[1] and "Europa" in out.price_note.iloc[8]
     assert (apply_price_rules(df, DEFAULT_RULES, enabled=False).price_kind != "szacunek").all()
     assert frame_to_rules(rules_to_frame(DEFAULT_RULES)) == DEFAULT_RULES
 
@@ -618,7 +620,7 @@ def test_fleet_eligibility_reasons():
     assert "FTL" in check_eligibility(df, FleetProfile(allow_ftl=False)).iloc[0]
 
 
-def test_cabotage_excluded_and_benelux_de_rule():
+def test_cabotage_excluded_and_europe_rule():
     df = pd.DataFrame([("DE", "DE", 5.0, None), ("DE", "PL", 5.0, None), ("NL", "FR", 2.0, None),
                        ("PL", "PL", 3.0, 300.0), ("FR", "ES", 5.0, None)],
                       columns=["start_country", "end_country", "ldm", "price_eur"])
@@ -626,10 +628,35 @@ def test_cabotage_excluded_and_benelux_de_rule():
     assert why.tolist() == ["kabotaż (ten sam kraj)", "", "", "kabotaż (ten sam kraj)", ""]
     assert (check_eligibility(df, FleetProfile(exclude_cabotage=False)) == "").all()
     out = apply_price_rules(df, DEFAULT_RULES)
-    # DE->DE krajowe: bez szacunku; DE->PL: 5 x 200 = 1000; NL->FR: 400 < 500 -> brak; FR->ES: brak reguły
-    assert out.price_used_eur.fillna(-1).tolist() == [-1, 1000, -1, 300, -1]
+    # DE->DE krajowe: bez szacunku; DE->PL: 5 x 200 = 1000; NL->FR: 400 < 500 -> brak; FR->ES: Europa (z FR) 1000
+    assert out.price_used_eur.fillna(-1).tolist() == [-1, 1000, -1, 300, 1000]
     rules = frame_to_rules(rules_to_frame(DEFAULT_RULES))
-    assert [r for r in rules if "BENELUX" in r.label][0].countries == ("BE", "NL", "LU", "DE")
+    assert [r for r in rules if r.label == "Europa"][0].countries == ("BE", "NL", "LU", "DE", "IT", "AT", "CZ", "SK", "FR")
+    for cc in ("BE", "NL", "LU", "DE", "IT", "AT", "CZ", "SK", "FR"):                        # każdy kraj Europy: 5 LDM do PL = 1000 EUR
+        got = apply_price_rules(pd.DataFrame([(cc, "PL", 5.0, None), ("PL", cc, 5.0, None)],
+                                             columns=["start_country", "end_country", "ldm", "price_eur"]), DEFAULT_RULES)
+        assert got.price_used_eur.tolist() == [1000, 1000], cc
+    assert apply_price_rules(pd.DataFrame([("ES", "PL", 5.0, None)], columns=["start_country", "end_country", "ldm", "price_eur"]),
+                             DEFAULT_RULES).price_kind.tolist() == ["brak"]                   # Hiszpania nie jest w regule
+
+
+def test_saved_benelux_rule_is_migrated_to_europe_keeping_user_prices():
+    from ltl.settings import RULES_KEY, sanitize
+    old = [{"Aktywna": True, "Reguła": "z/do BENELUX i DE", "Kierunek": "z lub do kraju", "Kraj": "BE,NL,LU,DE", "EUR/LDM": 230.0,
+            "Min. przychód (EUR)": 600.0},
+           {"Aktywna": True, "Reguła": "z/do BENELUX i DE", "Kierunek": "z lub do kraju", "Kraj": "NL,DE", "EUR/LDM": 200.0,
+            "Min. przychód (EUR)": 500.0},                                                       # własna zmiana krajów - zostaje
+           {"Aktywna": False, "Reguła": "do Anglii", "Kierunek": "do kraju (rozładunek)", "Kraj": "GB", "EUR/LDM": 300.0,
+            "Min. przychód (EUR)": 500.0}]
+    out = sanitize({RULES_KEY: old})[RULES_KEY]
+    assert out[0]["Reguła"] == "Europa" and out[0]["Kraj"] == "BE,NL,LU,DE,IT,AT,CZ,SK,FR"
+    assert out[0]["Wyjątki (zał.>rozł.)"] == "GB>*,CH>*"
+    v1 = [{**out[0], "Wyjątki (zał.>rozł.)": "GB>FR,CH>FR"}, {**out[0], "Reguła": "Europa", "Wyjątki (zał.>rozł.)": "GB>FR"}]
+    mig = sanitize({RULES_KEY: v1})[RULES_KEY]
+    assert mig[0]["Wyjątki (zał.>rozł.)"] == out[0]["Wyjątki (zał.>rozł.)"] and mig[1]["Wyjątki (zał.>rozł.)"] == "GB>FR"   # własne zostają
+    assert out[0]["EUR/LDM"] == 230.0 and out[0]["Min. przychód (EUR)"] == 600.0               # stawka użytkownika bez zmian
+    assert out[1] == old[1]
+    assert out[2] == {**old[2], "Wyjątki (zał.>rozł.)": "CH>*"}                      # „do Anglii" nie dotyczy tras z CH (tam stawka z CH)
 
 
 def test_code_search():
@@ -656,10 +683,10 @@ def test_same_cargo_offered_twice_never_combined():
 
 
 def test_domestic_routes_do_not_get_cross_border_estimates():
-    df = pd.DataFrame([("GB", "GB", 13.6, None), ("GB", "FR", 13.6, None)],
+    df = pd.DataFrame([("GB", "GB", 11.9, None), ("GB", "FR", 11.9, None)],
                       columns=["start_country", "end_country", "ldm", "price_eur"])
     out = apply_price_rules(df, DEFAULT_RULES)
-    assert out.price_kind.tolist() == ["brak", "szacunek"] and out.price_used_eur.iloc[1] == 13.6 * 150
+    assert out.price_kind.tolist() == ["brak", "szacunek"] and out.price_used_eur.iloc[1] == 11.9 * 150      # GB->FR: wyjątek Europy, stawka z GB
 
 
 def test_geocoder_prefetch_parallel_and_budget(monkeypatch):
@@ -774,6 +801,11 @@ def test_variant_detail_tables_and_price_per_km():
     od = order_table(v[0], df, {"A"})
     assert set(od["Zlecenie"]) == {"A", "B"} and od.set_index("Zlecenie").loc["A", "Cena z"] == "szacunek"
     assert od["Kody do wyszukania"].iloc[0] == "DE 10115 → FR 75001" and od["EUR/km"].notna().all()
+    a = od.set_index("Zlecenie").loc["A"]                                      # każde zlecenie osobno: własny dystans, EUR/LDM i t/LDM
+    assert a["Km"] == 1050 and a["EUR/LDM"] == 250.0 and a["t/LDM"] == round(8 / 6, 2) and a["EUR/km"] == round(1500 / 1050, 2)
+    zero = df.copy(); zero.loc[0, "ldm"] = 0.0; zero["distance_est_km"] = [float("nan"), 1050.0]
+    z = order_table(v[0], zero, set()).set_index("Zlecenie").loc["A"]
+    assert z["EUR/LDM"] is None or pd.isna(z["EUR/LDM"]) and pd.isna(z["t/LDM"]) and pd.isna(z["Km"])     # brak LDM / dystansu: puste, bez błędu
     html = route_chain_html(v[0])
     assert html.count("#1a9850") == 2 and html.count("#d73027") == 2          # zielone ▲ załadunki, czerwone ▼ rozładunki
     fr = ranked_to_frame([Ranked(v[0], route, evaluate_route(v[0], route, CostParams()))])
@@ -966,3 +998,1280 @@ def test_own_cargo_date_two_digit_year_and_invalid_values():
     assert _date(pd.Timestamp("2026-11-02")) == datetime.date(2026, 11, 2)
     assert _date("2026-11-02") == datetime.date(2026, 11, 2)
     assert _date(None) is None and _date(float("nan")) is None and _date(pd.NaT) is None and _date("to nie data") is None
+
+
+def test_near_duplicates_same_codes_similar_codes_and_date_ignoring_weight_ldm():
+    import datetime, time
+    from ltl.duplicates import DupParams, find_duplicates, is_duplicate, prefix, similar_place
+
+    def r(i, sc, sp, ec, ep, w, l, d=datetime.date(2026, 11, 2), city_a="", city_b=""):
+        return dict(id=i, start_country=sc, start_postal=sp, start_city=city_a, end_country=ec, end_postal=ep,
+                    end_city=city_b, weight_t=w, ldm=l, load_date=d)
+
+    df = pd.DataFrame([r("A", "DE", "20095", "PL", "00-001", 5, 3, city_a="Hamburg", city_b="Warszawa"),
+                       r("B", "DE", "20095", "PL", "00-001", 5.2, 3.1, city_a="Altona", city_b="Mokotów"),   # inne miejscowości
+                       r("C", "DE", "20099", "PL", "00-001", 5, 3),            # odbiór: podobny kod, zrzut identyczny
+                       r("D", "DE", "20095", "PL", "00-002", 5, 3),            # odbiór identyczny, zrzut podobny
+                       r("E", "DE", "30095", "PL", "00-001", 5, 3),            # inny rejon odbioru
+                       r("F", "DE", "20095", "PL", "00-001", 9, 3),            # inna waga - te same punkty = duplikat
+                       r("G", "DE", "20095", "PL", "00-001", 5, 6),            # inny LDM - te same punkty = duplikat
+                       r("H", "DE", "20095", "PL", "00-001", 5, 3, d=datetime.date(2026, 11, 5)),   # inna data
+                       r("I", "DE", "21095", "PL", "01-001", 5, 3),            # oba końce tylko "podobne" (inne rejony)
+                       r("J", "DE", "20095", "FR", "00-001", 5, 3)])           # inny kraj zrzutu
+    prio = pd.Series([100, 300, 10, 50, 10, 10, 10, 10, 10, 10], index=df.index)
+    dup = find_duplicates(df, prio)
+    assert dup == {0: "B", 2: "B", 3: "B", 5: "B", 6: "B"}     # zostaje B (najwyższy priorytet); waga i LDM nie mają znaczenia
+    assert find_duplicates(df, prio, DupParams(enabled=False)) == {}
+    assert find_duplicates(df, prio, DupParams(prefix_len=5)).keys() == {0, 5, 6}                                    # ostry próg: te same kody
+    nan = df.copy()
+    nan.loc[nan.id == "B", ["weight_t", "ldm"]] = float("nan")                                                       # brak wagi/LDM też nie przeszkadza
+    assert find_duplicates(nan, prio).keys() == dup.keys()
+    # wyższy priorytet (kwalifikuje się do zestawu) wygrywa nawet z droższą ofertą
+    assert find_duplicates(df.head(2), pd.Series([1e9, 900.0], index=df.index[:2])) == {1: "A"}
+    # GB: porównanie po części przed spacją, kody krótsze niż próg muszą być identyczne
+    assert prefix("GB", "WF5 9TG", 3) == "WF5" and similar_place("GB", "WF5 9TG", "GB", "WF5 1AB", 3)
+    assert not similar_place("GB", "WF5 9TG", "GB", "WF6 9TG", 3) and not similar_place("PL", "00-001", "DE", "00001", 3)
+    assert similar_place("BE", "1000", "BE", "1000", 5) and not similar_place("BE", "1000", "BE", "1001", 5)
+    # szybkość: 700 ofert
+    big = pd.concat([df.assign(id=df.id + str(k)) for k in range(70)], ignore_index=True)
+    t = time.time()
+    find_duplicates(big, pd.Series(0.0, index=big.index))
+    assert time.time() - t < 5
+
+
+def _win(day, h1, h2):
+    from ltl.schedule import to_h
+    import datetime as _dt
+    return (to_h(_dt.datetime(2026, 11, day, h1)), to_h(_dt.datetime(2026, 11, day, h2)))
+
+
+def test_schedule_simulation_rest_waiting_windows_and_tolerance():
+    from ltl.schedule import ScheduleParams, StopSpec, from_h, simulate
+    p = ScheduleParams()
+    L = StopSpec("L", "A", _win(2, 8, 12), 2)
+    U = StopSpec("U", "A", _win(3, 6, 18), 2)
+    r = simulate([13.0], [L, U], p)                                   # 2 h obsługi + 13 h jazdy: odpoczynek dobowy w drodze
+    assert r.feasible and from_h(r.stops[0].arrive_h).hour == 8 and r.stops[1].rest_h == 11.0
+    assert from_h(r.stops[1].arrive_h).strftime("%d %H:%M") == "03 10:00" and abs(r.total_h - 28) < 1e-6
+    # przyjazd przed otwarciem okna = czekanie; za późno = niezgodne z terminami, tolerancja to łagodzi
+    early = simulate([1.0], [StopSpec("S", "S"), StopSpec("L", "A", _win(2, 8, 12), 2)], ScheduleParams(start_at=from_h(_win(2, 6, 7)[0])))
+    assert early.feasible and early.stops[1].wait_h == 1.0            # start 6:00 + 1 h jazdy = 7:00, okno od 8:00
+    assert simulate([5.0], [StopSpec("S", "S"), StopSpec("L", "A", _win(2, 8, 12), 2)],
+                    ScheduleParams(start_at=from_h(_win(2, 8, 9)[0]))).feasible is False   # 8:00 + 5 h = 13:00 > 12:00
+    assert simulate([5.0], [StopSpec("S", "S"), StopSpec("L", "A", _win(2, 8, 12), 2)],
+                    ScheduleParams(start_at=from_h(_win(2, 8, 9)[0]), tolerance_h=1.5)).feasible
+    # limity jazdy: 56 h w tygodniu -> odpoczynek tygodniowy
+    long = simulate([20.0] * 4, [StopSpec("S", "S")] + [StopSpec("W", f"P{i}") for i in range(4)], ScheduleParams(start_at=from_h(_win(2, 6, 7)[0])))
+    assert long.rest_h >= 48 and long.stops[-1].rest_h > 0 or long.rest_h >= 48
+    # start automatyczny: pojazd rusza tak, by zdążyć na początek pierwszego okna (bez czekania)
+    auto = simulate([6.0], [StopSpec("S", "S"), StopSpec("L", "A", _win(5, 8, 12), 2)], p)
+    assert from_h(auto.stops[1].arrive_h).strftime("%d %H:%M") == "05 08:00" and auto.stops[1].wait_h == 0
+    assert from_h(auto.start_h).strftime("%d %H:%M") == "05 02:00"
+
+
+def test_order_windows_from_columns_and_date_only_defaults():
+    import datetime as _dt
+    from ltl.schedule import ScheduleParams, from_h, order_windows, resolve_window, sync_windows
+    p = ScheduleParams()
+    df = pd.DataFrame([{"id": "A", "load_date": _dt.date(2026, 11, 2), "unload_date": _dt.date(2026, 11, 3),
+                        "load_from": pd.Timestamp("2026-11-02 08:00"), "load_to": pd.Timestamp("2026-11-02 15:00"),
+                        "unload_from": pd.NaT, "unload_to": pd.NaT},
+                       {"id": "B", "load_date": _dt.date(2026, 11, 2), "unload_date": None,
+                        "load_from": pd.Timestamp("2026-11-02 00:00:00"), "load_to": pd.Timestamp("2026-11-04 23:59:59"),
+                        "unload_from": pd.NaT, "unload_to": pd.NaT}])
+    w = order_windows(df, p)
+    assert (from_h(w["A"]["L"][0]).hour, from_h(w["A"]["L"][1]).hour) == (8, 15)       # godziny z oferty
+    assert (from_h(w["A"]["U"][0]).hour, from_h(w["A"]["U"][1]).hour) == (6, 18)       # sama data = godziny przeładunków
+    assert from_h(w["B"]["L"][1]).strftime("%d %H") == "04 18" and w["B"]["U"] is None   # zakres dat, brak rozładunku = bez okna
+    assert resolve_window(None, None, None, p) is None
+    # ręczna zmiana daty unieważnia stare godziny z oferty
+    changed = df.copy()
+    changed.loc[0, "load_date"] = _dt.date(2026, 11, 9)
+    assert pd.isna(sync_windows(changed).loc[0, "load_from"])
+
+
+def test_cards_give_time_windows_and_storage_roundtrip(tmp_path):
+    df = parse_sources([CARDS])
+    first = df[df.start_postal == "53021"].iloc[0]                       # "30.10, 13:00" ... "02.11, 08:00"
+    assert str(first.load_from) == "2026-10-30 13:00:00" and str(first.unload_from) == "2026-11-02 08:00:00"
+    two = df[df.start_postal == "57800"].iloc[0]                         # "30.10, 08:00 - 15:00"
+    assert (str(two.load_from), str(two.load_to)) == ("2026-10-30 08:00:00", "2026-10-30 15:00:00")
+    ranged = df[df.start_postal == "38590"].iloc[0]                      # dwie linie dat: 29.10 12:00 -> 02.11 12:00
+    assert (str(ranged.load_from), str(ranged.load_to)) == ("2026-10-29 12:00:00", "2026-11-02 12:00:00")
+    st = Store(tmp_path / "w.db")
+    st.save_orders("okna", df)
+    back = st.load_orders("okna")
+    assert back.load_from.notna().sum() == df.load_from.notna().sum() and back.load_to.iloc[0] == df.load_to.iloc[0]
+
+
+def test_optimizer_orders_stops_by_windows_and_rejects_impossible():
+    import datetime as _dt
+    from ltl.optimizer import TimeCtx
+    from ltl.schedule import ScheduleParams, order_windows
+    rows = [("A", 52.5, 13.4, 48.9, 2.35, 6.0, 10, 1500), ("B", 52.4, 16.9, 45.7, 4.8, 6.0, 10, 1500)]
+    df = _orders(rows)
+    df["load_date"] = _dt.date(2026, 11, 2)
+    df["unload_date"] = _dt.date(2026, 11, 6)
+    df["load_from"], df["load_to"] = pd.Timestamp("2026-11-02 06:00"), pd.Timestamp("2026-11-02 18:00")
+    df["unload_from"], df["unload_to"] = pd.Timestamp("2026-11-03 06:00"), pd.Timestamp("2026-11-10 18:00")
+    p = ScheduleParams()
+
+    def seqs(d, **kw):
+        v, _ = find_best_combinations(d, CostParams(), OptimizerParams(max_detour_km=800),
+                                      time_ctx=TimeCtx(p, order_windows(d, p)), **kw)
+        return [[(s.order_id, s.kind) for s in x.stops] for x in v]
+
+    assert seqs(df)[0] == [("B", "L"), ("A", "L"), ("A", "U"), ("B", "U")]            # najkrótsza kolejność mieści się w oknach
+    a_first = df.copy()
+    a_first["load_from"] = [pd.Timestamp("2026-11-02 06:00"), pd.Timestamp("2026-11-02 13:00")]
+    a_first["load_to"] = [pd.Timestamp("2026-11-02 08:00"), pd.Timestamp("2026-11-02 18:00")]
+    assert seqs(a_first)[0][:2] == [("A", "L"), ("B", "L")]                            # okna wymuszają A przed B
+    b_first = df.copy()
+    b_first["load_from"] = [pd.Timestamp("2026-11-02 13:00"), pd.Timestamp("2026-11-02 06:00")]
+    b_first["load_to"] = [pd.Timestamp("2026-11-02 18:00"), pd.Timestamp("2026-11-02 08:00")]
+    assert seqs(b_first)[0][:2] == [("B", "L"), ("A", "L")]
+    both_early = df.copy()
+    both_early["load_to"] = pd.Timestamp("2026-11-02 07:00")                          # dwa załadunki 300 km od siebie w godzinę
+    assert seqs(both_early) == []
+    tight = df.copy()
+    tight["unload_to"] = [pd.Timestamp("2026-11-10 18:00"), pd.Timestamp("2026-11-03 18:00")]   # B rozładunek dzień po załadunku (>1000 km)
+    assert seqs(tight) == []
+    # bez okien (wyłączone w ustawieniach) ta sama para jest dozwolona
+    off = TimeCtx(ScheduleParams(enabled=False), order_windows(tight, p))
+    assert find_best_combinations(tight, CostParams(), OptimizerParams(max_detour_km=800), time_ctx=off)[0]
+    # punkt dodatkowy trafia w miejsce, które mieści się w oknach; start pojazdu liczy się do harmonogramu
+    from ltl.optimizer import Stop
+    on_way = Stop("P1", "W", "DE", "50667", "Kolonia", 50.94, 6.96)
+    assert any(k == "W" for _, k in sum(seqs(df, waypoints=(on_way,)), []))
+    far_start = Stop("START", "S", "ES", "28001", "", 40.4, -3.7)
+    assert seqs(df, origin=far_start)                                                 # start automatyczny: pojazd ruszy odpowiednio wcześniej
+    fixed = ScheduleParams(start_at=pd.Timestamp("2026-11-02 06:00").to_pydatetime())  # a przy stałym starcie o 6:00 z Madrytu nie zdąży
+    v, _ = find_best_combinations(df, CostParams(), OptimizerParams(max_detour_km=800), origin=far_start,
+                                  time_ctx=TimeCtx(fixed, order_windows(df, fixed)))
+    assert v == []
+
+
+def test_idle_days_waiting_for_windows_cost_money():
+    import datetime as _dt
+    from ltl.optimizer import TimeCtx, Stop
+    from ltl.route_edit import evaluate_route, route_for_variant
+    from ltl.routing import TruckProfile
+    from ltl.schedule import ScheduleParams, order_windows
+    rows = [("A", 52.5, 13.4, 48.9, 2.35, 6.0, 10, 1500), ("B", 52.4, 16.9, 45.7, 4.8, 6.0, 10, 1500)]
+    df = _orders(rows)
+    df["load_date"] = _dt.date(2026, 11, 2)
+    df["unload_date"] = _dt.date(2026, 11, 6)
+    df["load_from"], df["load_to"] = pd.Timestamp("2026-11-02 06:00"), pd.Timestamp("2026-11-02 18:00")
+    df["unload_from"], df["unload_to"] = pd.Timestamp("2026-11-12 06:00"), pd.Timestamp("2026-11-20 18:00")   # okno otwiera się dopiero 12.11
+    for charge in (True, False):
+        p = ScheduleParams(charge_idle_days=charge)
+        ctx = TimeCtx(p, order_windows(df, p))
+        v, _ = find_best_combinations(df, CostParams(), OptimizerParams(max_detour_km=800), time_ctx=ctx)
+        r = route_for_variant(v[0], [], TruckProfile(), "none", "", "", 65.0)
+        ev = evaluate_route(v[0], r, CostParams(), ctx)
+        assert ev["schedule"].wait_h > 24                                   # pojazd czeka na otwarcie okna rozładunku
+        if charge:
+            assert ev["idle_days"] >= 1 and ev["idle_cost"] == ev["idle_days"] * 300.0
+            charged, idle_cost = ev["profit"], ev["idle_cost"]
+        else:
+            assert ev["idle_cost"] == 0
+            free = ev["profit"]
+    assert charged < free and abs((free - charged) - idle_cost) < 1e-6              # różnica to dokładnie koszt dni czekania
+
+
+# ----------------------------------------------------------------- workspace
+def _wo(i, ldm=4.0, w=5.0, price=500.0, sp="62-800", ep="75001", lat=52.0, lon=17.0):
+    return {"id": i, "client": "K", "start_country": "pl", "start_postal": sp, "start_city": "A",
+            "end_country": "fr", "end_postal": ep, "end_city": "B", "start_lat": lat, "start_lon": lon,
+            "end_lat": 48.85, "end_lon": 2.35, "ldm": ldm, "weight_t": w, "price_eur": price,
+            "load_date": "2026-12-01", "unload_date": "2026-12-03"}
+
+
+def test_workspace_plan_edit_and_validate():
+    from ltl import workspace as ws
+    p = ws.new_plan("t")
+    assert ws.add_orders(p, [_wo("A"), _wo("B"), _wo("A")]) == ["A", "B"]       # duplikat numeru pominięty
+    assert [(s["kind"], s["order_id"]) for s in p["stops"]] == [("L", "A"), ("U", "A"), ("L", "B"), ("U", "B")]
+    assert ws.validate(p) == []
+    ws.reorder(p, [0, 2, 1, 3])                                                  # L A, L B, U A, U B
+    assert ws.validate(p) == [] and ws.peaks(p) == (8.0, 10.0)
+    ws.reorder(p, [2, 0, 1, 3])                                                  # U A przed L A
+    assert any("rozładunek jest przed załadunkiem" in x for x in ws.validate(p))
+    p2 = ws.new_plan()
+    ws.add_orders(p2, [_wo("X", ldm=9.0), _wo("Y", ldm=9.0)])
+    ws.reorder(p2, [0, 2, 1, 3])
+    assert any("Przeładowanie" in x for x in ws.validate(p2, max_ldm=13.6))
+    assert not any("Przeładowanie" in x for x in ws.validate(p2, max_ldm=20))
+
+
+def test_workspace_waypoints_and_removal():
+    from ltl import workspace as ws
+    p = ws.new_plan()
+    ws.add_orders(p, [_wo("A"), _wo("B")])
+    w1 = ws.add_waypoint(p, "de", "10115", "Berlin", 52.5, 13.4, "magazyn", position=2)
+    w2 = ws.add_waypoint(p, "pl", "00-001", "", 52.2, 21.0)
+    assert (w1, w2) == ("P1", "P2") and p["stops"][2]["order_id"] == "P1"
+    ws.remove_stop(p, 2)                                                         # punkt dodatkowy znika sam
+    assert [s["order_id"] for s in p["stops"] if s["kind"] == "W"] == ["P2"] and len(p["orders"]) == 2
+    ws.remove_stop(p, 0)                                                         # załadunek A = usunięcie zlecenia A
+    assert ws.order_ids(p) == ["B"] and all(s.get("order_id") != "A" for s in p["stops"])
+
+
+def test_workspace_update_orders_geocodes_changes():
+    from ltl import workspace as ws
+    p = ws.new_plan()
+    ws.add_orders(p, [_wo("A"), _wo("B")])
+    calls = []
+    rows = [dict(p["orders"][0], end_postal="69001"), _wo("C", ep="10115")]
+    res = ws.update_orders(p, rows, geocode=lambda c, pc: (calls.append((c, pc)), (1.0, 2.0))[1])
+    assert res["added"] == ["C"] and res["removed"] == ["B"] and "A" in res["relocated"]
+    assert ("FR", "69001") in calls and ("FR", "10115") in calls
+    assert ws.order_ids(p) == ["A", "C"]
+    assert [(s["kind"], s["order_id"]) for s in p["stops"]] == [("L", "A"), ("U", "A"), ("L", "C"), ("U", "C")]
+
+
+def test_workspace_variant_and_roundtrip():
+    from ltl import workspace as ws
+    from ltl.costs import CostParams
+    from ltl.optimizer import Stop
+    p = ws.new_plan()
+    ws.add_orders(p, [_wo("A")])
+    v = ws.to_variant(p, Stop("START", "S", "PL", "62-800", "", 52.0, 17.0), CostParams())
+    assert [s.kind for s in v.stops] == ["S", "L", "U"] and v.revenue == 500.0 and v.total_km > 1000
+    assert ws.to_variant(ws.new_plan(), None, CostParams()) is None
+    frame = ws.orders_frame(p)
+    assert frame.loc[0, "id"] == "A" and frame.loc[0, "load_date"].isoformat() == "2026-12-01"
+    back = ws.from_variant(v, frame)
+    assert ws.order_ids(back) == ["A"] and [s["kind"] for s in back["stops"]] == ["L", "U"]
+
+
+def test_store_vehicles_and_plans_with_conflicts(tmp_path):
+    from ltl.storage import NameExists, PlanConflict, Store
+    s = Store(tmp_path / "w.db")
+    v = s.save_vehicle(name="WX 111", start_country="pl", start_postal="62-800", max_ldm=13.6)
+    s.save_vehicle(name="WX 222")
+    with __import__("pytest").raises(NameExists):
+        s.save_vehicle(name="WX 111")
+    assert list(s.vehicles()["name"]) == ["WX 111", "WX 222"]
+    # praca osobista: każdy użytkownik ma własny plan; grupowa: wspólny
+    assert s.save_plan("personal", "ala", v, {"orders": [1]}, 0, "ala") == 1
+    assert s.get_plan("personal", "ola", v) is None and s.get_plan("personal", "ala", v)["version"] == 1
+    assert s.save_plan("group", "", v, {"orders": [1, 2]}, 0, "ala") == 1
+    with __import__("pytest").raises(PlanConflict) as ei:                        # druga osoba nie zna wersji 1
+        s.save_plan("group", "", v, {"orders": []}, 0, "ola")
+    assert ei.value.current["updated_by"] == "ala"
+    assert s.save_plan("group", "", v, {"orders": [1, 2, 3]}, 1, "ola") == 2
+    assert s.plans_overview("group", "")[v]["n_orders"] == 3
+    s.retire_vehicle(v)
+    assert list(s.vehicles()["name"]) == ["WX 222"] and s.get_plan("group", "", v) is not None
+    s.delete_vehicle(v)
+    assert s.get_plan("group", "", v) is None
+
+
+def test_workspace_stop_edits_and_orders_update():
+    from ltl import workspace as ws
+    p = ws.new_plan()
+    ws.add_orders(p, [_wo("A"), _wo("B"), _wo("C")])
+    ws.add_waypoint(p, "de", "10115", "Berlin", 52.5, 13.4, "x")
+    # przestawienie: C na początek (numer 0), usunięcie punktu dodatkowego i zlecenia B
+    nums = [2, 3, 4, 5, 0, 0.5, 6]
+    dels = [False, False, True, False, False, False, True]
+    dropped = ws.apply_stop_edits(p, nums, dels, [None] * 7)
+    assert dropped == {"B"} and ws.order_ids(p) == ["A", "C"]
+    assert [(s["kind"], s["order_id"]) for s in p["stops"]] == [("L", "C"), ("U", "C"), ("L", "A"), ("U", "A")]
+    # aktualizacja zleceń (jak z edycji w interfejsie): zmiana ceny, nowe zlecenie bez numeru, usunięte zlecenie C
+    a_row = dict(p["orders"][0], price_eur=999.0)
+    new_row = dict(_wo("M1"), client="Nowy", start_country="PL", start_postal="00-001", start_lat=None, start_lon=None,
+                   end_country="DE", end_postal="10115", end_lat=None, end_lon=None, ldm=3.0, weight_t=4.0, price_eur=700.0)
+    res = ws.update_orders(p, [a_row, new_row], geocode=lambda c, pc: (50.0, 10.0))
+    assert res["added"] == ["M1"] and res["removed"] == ["C"] and ws.order_ids(p) == ["A", "M1"]
+    assert p["orders"][0]["price_eur"] == 999.0 and p["orders"][0]["start_lat"] == 52.0     # istniejące współrzędne zachowane
+    assert p["orders"][1]["start_lat"] == 50.0 and p["orders"][1]["client"] == "Nowy"
+
+
+def test_workspace_live_edit_detection_and_blank_location():
+    from ltl import workspace as ws
+    p = ws.new_plan()
+    ws.add_orders(p, [_wo("A"), _wo("B")])
+    same = [dict(o) for o in p["orders"]]
+    assert not ws.orders_differ(p, same)                                         # brak zmian = brak zapisu
+    assert ws.orders_differ(p, [dict(same[0], price_eur=1.0), same[1]])           # zmiana ceny
+    assert ws.orders_differ(p, same[:1])                                          # usunięty wiersz
+    partial = {"id": "N", "start_country": "PL", "start_postal": "00-001"}        # niepełny nowy wiersz: jeszcze nie liczymy
+    assert not ws.orders_differ(p, same + [partial])
+    full = {**_wo("N"), "start_lat": None, "end_lat": None}
+    assert ws.orders_differ(p, same + [full])
+    # kasowanie kodu czyści współrzędne (stara lokalizacja nie może zostać)
+    res = ws.update_orders(p, [dict(same[0], end_postal=""), same[1]], geocode=lambda c, pc: (1.0, 2.0))
+    assert p["orders"][0]["end_lat"] is None and any("nie ustalono położenia" in x for x in ws.validate(p))
+    # edycje kolejności
+    q = ws.new_plan()
+    ws.add_orders(q, [_wo("A"), _wo("B")])
+    assert not ws.stop_edits_pending(q, [1, 2, 3, 4], [False] * 4, [None] * 4)
+    assert ws.stop_edits_pending(q, [1, 3, 2, 4], [False] * 4, [None] * 4)
+    assert ws.stop_edits_pending(q, [1, 2, 3, 4], [False, False, True, False], [None] * 4)
+
+
+# ------------------------------------------------- dopisywanie ofert i wczytywanie eksportu historii
+def test_history_export_csv_roundtrip(tmp_path):
+    from ltl.ingest import parse_sources_report, read_source
+    from ltl.sample import SAMPLE_TEXT
+    from ltl.storage import Store
+    orders, _ = parse_sources_report([("p", SAMPLE_TEXT)])
+    st_ = Store(tmp_path / "h.db")
+    st_.record_offers(orders)
+    exported = st_.query_history(limit=1000).to_csv(index=False, sep=";").encode("utf-8-sig")   # jak „Pobierz CSV”
+    frame = read_source("historia_ofert.csv", exported)
+    assert not isinstance(frame, str) and len(frame) == len(orders)
+    back, rep = parse_sources_report([("historia_ofert.csv", frame)])
+    assert len(back) == len(orders) and rep[0]["found"] == len(orders)
+    key = ["start_country", "start_postal", "end_country", "end_postal", "ldm", "weight_t"]
+    assert sorted(map(tuple, back[key].astype(str).values)) == sorted(map(tuple, orders[key].astype(str).values))
+    assert (back["vehicles"] == orders["vehicles"]).all() or set(back["vehicles"]) <= set(orders["vehicles"]) | {""}
+    # zwykły plik z nagłówkami po polsku nadal idzie przez parser tekstowy
+    assert isinstance(read_source("o.csv", "Załadunek;Rozładunek;Data;Waga;LDM;Cena\nDE 20095;PL 00-001;2026-12-01;5;4;900\n".encode()), str)
+
+
+def test_append_orders_keeps_edits_dedupes_and_numbers():
+    from ltl.ingest import append_orders, parse_sources_report
+    from ltl.sample import SAMPLE_TEXT
+    old, _ = parse_sources_report([("p", SAMPLE_TEXT)])
+    old = old.copy()
+    old.loc[0, "price_eur"] = 1234.0                              # ręczna poprawka musi zostać
+    n = len(old)
+    combined, st_ = append_orders(old, old.copy())                # te same oferty drugi raz = wszystkie powtórzenia
+    assert len(combined) == n and st_ == {"added": 0, "duplicates": n} and combined.loc[0, "price_eur"] == 1234.0
+    extra = old.iloc[:2].copy()
+    extra["start_postal"] = ["99999", "88888"]                    # naprawdę nowe oferty
+    combined, st_ = append_orders(old, extra)
+    assert len(combined) == n + 2 and st_["added"] == 2
+    assert combined["id"].is_unique and list(combined["id"][:n]) == list(old["id"])
+    assert all(i[0] == old["id"].iloc[0][0] for i in combined["id"][n:])        # kolejne numery tego samego źródła
+    only_new, st2 = append_orders(None, extra)                    # brak starych = po prostu nowe
+    assert len(only_new) == 2 and st2["added"] == 2
+
+
+def test_geo_duplicates_same_map_point():
+    import pandas as pd
+    from ltl.duplicates import DupParams, find_geo_duplicates
+
+    def row(i, sp, slat, slon, ep, elat, elon, ldm=4.0, w=5.0, geo="online", date="2026-12-01", price=500.0):
+        return {"id": i, "start_country": "FR", "start_postal": sp, "end_country": "DE", "end_postal": ep,
+                "start_lat": slat, "start_lon": slon, "end_lat": elat, "end_lon": elon, "weight_t": w, "ldm": ldm,
+                "load_date": date, "start_geo": geo, "end_geo": geo, "price_eur": price}
+    df = pd.DataFrame([
+        row("A", "75001", 48.860, 2.340, "10115", 52.53, 13.38, price=400),
+        row("B", "75002", 48.865, 2.343, "10117", 52.52, 13.39, price=900),      # ten sam punkt (<3 km), inne kody
+        row("C", "69001", 45.76, 4.83, "10115", 52.53, 13.38),                    # inny punkt załadunku
+        row("D", "75003", 48.862, 2.341, "10115", 52.53, 13.38, ldm=9.0),         # inny LDM, ale te same punkty = duplikat
+        row("E", "75004", 48.861, 2.342, "10115", 52.53, 13.38, geo="kraj"),      # nie zlokalizowano - środek kraju
+    ])
+    prio = pd.Series([1.0, 2.0, 1.0, 1.0, 1.0], index=df.index)
+    dup = find_geo_duplicates(df, prio, DupParams(geo_radius_km=3.0))
+    assert dup == {0: "B", 3: "B"}                                                # zostaje droższa oferta B (LDM bez znaczenia)
+    assert find_geo_duplicates(df, prio, DupParams(geo_radius_km=0.0)) == {}      # wyłączone
+    far = df.copy(); far.loc[1, ["start_lat", "start_lon"]] = [49.5, 2.3]         # >3 km od A
+    assert find_geo_duplicates(far, prio, DupParams(geo_radius_km=3.0)) == {3: "A"}   # B daleko; zostaje para A~D
+    other_date = df.copy(); other_date.loc[1, "load_date"] = "2026-12-05"
+    assert find_geo_duplicates(other_date, prio, DupParams(geo_radius_km=3.0)) == {3: "A"}
+
+
+# ------------------------------------------------------------ geokodowanie kodów pocztowych (odporność)
+def test_postal_candidates_cover_country_formats():
+    from ltl.geo import postal_candidates as pc
+    assert pc("NL", "4611 AA") == ["4611AA", "4611"] and pc("NL", "4611") == ["4611"]
+    assert pc("PL", "62800")[0] == "62-800" and "62800" in pc("PL", "62800") and pc("PL", " 62 800")[0] == "62-800"
+    assert pc("CZ", "11000")[0] == "110 00" and "11000" in pc("CZ", "11000")
+    assert pc("GB", "NN11 4") == ["NN11"] and pc("GB", "SW1A 1AA") == ["SW1A"] and pc("GB", "G1 1") == ["G1"]
+    assert pc("FR", "FR-75001") == ["75001"] and pc("LU", "L-1234") == ["1234"] and pc("IE", "D02 X285") == ["D02"]
+    assert pc("PT", "4000-001") == ["4000-001", "4000"]
+
+
+class _Resp:
+    def __init__(self, body):
+        self.b = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self, *a):
+        return self.b
+
+
+def _fake_net(monkeypatch, zip_known=None, mode=None, log=None):
+    import json
+    import urllib.error
+    import urllib.request
+    zip_known = zip_known or {}
+    mode = mode if mode is not None else {"zip": "ok", "nom": "ok"}
+
+    def fake(req, timeout=None):
+        url = req if isinstance(req, str) else req.full_url
+        (log if log is not None else []).append(url)
+        if "zippopotam" in url:
+            if mode["zip"] == "down":
+                raise urllib.error.URLError("timed out")
+            code = urllib.request.unquote(url.rsplit("/", 1)[1])
+            if code in zip_known:
+                lat, lon = zip_known[code]
+                return _Resp(json.dumps({"places": [{"latitude": str(lat), "longitude": str(lon)}]}).encode())
+            raise urllib.error.HTTPError(url, 404, "nf", {}, None)
+        if mode["nom"] == "down":
+            raise urllib.error.URLError("down")
+        return _Resp(b"[]")
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    return mode
+
+
+def test_geocoder_tries_code_variants(monkeypatch):
+    from ltl.geo import Geocoder
+    _fake_net(monkeypatch, zip_known={"4611": (51.49, 4.29), "110 00": (50.08, 14.43)})
+    g = Geocoder(online=True, cache_path=None)
+    assert g.locate("NL", "4611AA")[2] == "online"          # zippopotam zna tylko 4 cyfry
+    assert g.locate("CZ", "11000")[2] == "online"           # wersja ze spacją
+    assert g.locate("NL", "4611 AA")[2] == "cache"          # inny zapis tego samego kodu = ten sam wpis
+
+
+def test_geocoder_network_errors_are_not_permanent(monkeypatch):
+    from ltl.geo import Geocoder
+    mode = _fake_net(monkeypatch, zip_known={"75001": (48.86, 2.34)})
+    g = Geocoder(online=True, cache_path=None)
+    g.locate("FR", "99999")                                  # jedna awaria sieci nie wyłącza usługi
+    mode["zip"] = "down"
+    g.locate("FR", "88888")
+    assert g.online and g._service_ok("zippopotam")
+    mode["zip"] = "ok"
+    assert g.locate("FR", "75001")[2] == "online"
+    mode["zip"] = "down"                                     # seria błędów wstrzymuje usługę, ale tylko na chwilę
+    for c in ("11111", "22222", "33333"):
+        g.locate("FR", c)
+    assert not g._service_ok("zippopotam")
+    g.reset_failures()
+    assert g._service_ok("zippopotam")
+
+
+def test_geocoder_prefix_guess_miss_cache_manual_and_legacy(monkeypatch):
+    from ltl.geo import Geocoder
+    log = []
+    _fake_net(monkeypatch, zip_known={}, log=log)
+    g = Geocoder(online=True, cache_path=None)
+    g._cache["FR|75001"] = [48.86, 2.34]
+    g._cache["FR|75008"] = [48.87, 2.31]
+    lat, lon, src = g.locate("FR", "75099")                  # nieznany, ale podobny do znanych (75…)
+    assert src == "prefiks" and 48.8 < lat < 48.9
+    assert g.locate("FR", "99999")[2] == "kraj"              # nic podobnego = środek kraju
+    n = len(log)
+    g.locate("FR", "99999")
+    assert len(log) == n                                     # nieznany kod pamiętany: bez ponownego pytania sieci
+    g.set_manual("FR", "99999", 45.0, 3.0)
+    assert g.locate("FR", "99999")[:3] == (45.0, 3.0, "cache")
+    g._cache["CZ|11000"] = [50.0, 14.0]                      # klucz ze starej wersji (kod bez spacji)
+    assert g.locate("CZ", "110 00")[2] == "cache"
+    off = Geocoder(online=False, cache_path=None)
+    assert off.locate("DE", "20095")[2] == "kraj" and not off.nominatim_ok
+
+
+def test_geocoder_nominatim_city_fallback(monkeypatch):
+    from ltl.geo import Geocoder
+    g = Geocoder(online=True, cache_path=None)
+    monkeypatch.setattr(g, "_fetch", lambda c, code: None)
+    monkeypatch.setattr(g, "_fetch_nominatim", lambda c, p: None)
+    monkeypatch.setattr(g, "_fetch_nominatim_city", lambda c, p, city: (52.0, 21.0) if city == "Warszawa" else None)
+    assert g.locate("PL", "00-001", "Warszawa")[2] == "online"
+    assert g.locate("PL", "00-002", "")[2] == "prefiks"       # bez miasta, ale podobny do znanego kodu
+    assert g.locate("DE", "20095", "")[2] == "kraj"
+
+
+# ------------------------------------------- optymalizacja wydajności: wyniki muszą być identyczne jak we wzorcach
+def _synthetic_orders(n, seed):
+    import datetime as dt
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    base = dt.date(2026, 12, 1)
+    rows = []
+    for i in range(n):
+        a = rng.uniform([44.0, 0.0], [54.0, 18.0])
+        b = a + rng.uniform([-4.0, -5.0], [4.0, 6.0])
+        rows.append({"id": f"T{i + 1}", "start_country": "FR", "start_postal": f"{10000 + i}", "start_city": "A",
+                     "end_country": "DE", "end_postal": f"{20000 + i}", "end_city": "B",
+                     "start_lat": a[0], "start_lon": a[1], "end_lat": b[0], "end_lon": b[1],
+                     "ldm": float(rng.choice([0.5, 1.2, 2.0, 3.5, 5.0, 8.0, 13.6])), "weight_t": float(rng.choice([0.5, 2.0, 6.0, 12.0, 24.0])),
+                     "price_eur": float(rng.integers(200, 2500)), "load_date": base + dt.timedelta(days=int(rng.integers(0, 4)))})
+    return pd.DataFrame(rows)
+
+
+def test_optimizer_matches_reference_implementation():
+    import ref_optimizer as old
+    from ltl import optimizer as new
+    from ltl.optimizer import OptimizerParams, Stop
+    origin = Stop("START", "S", "PL", "62-800", "", 52.0, 17.0)
+    wp = (Stop("P1", "W", "DE", "10115", "Berlin", 52.52, 13.4),)
+
+    def sig(vs):
+        return [(tuple(v.order_ids), round(v.profit, 6), round(v.total_km, 6), [(s.kind, s.order_id) for s in v.stops]) for v in vs]
+    for seed, kw, prm in ((1, {}, {}), (2, {"origin": origin}, {"max_detour_km": 150.0}),
+                          (3, {"origin": origin, "waypoints": wp}, {"hard_cap_orders": 4}),
+                          (4, {}, {"max_load_date_gap_days": None})):
+        df = _synthetic_orders(60, seed)
+        a, sa = old.find_best_combinations(df, CostParams(), OptimizerParams(top_n=15, **prm), **kw)
+        b, sb = new.find_best_combinations(df, CostParams(), OptimizerParams(top_n=15, **prm), **kw)
+        assert a and sig(a) == sig(b) and sa == sb, f"różnice dla ziarna {seed}"
+
+
+def test_best_route_and_insert_match_reference_on_random_inputs():
+    import random
+    import numpy as np
+    import ref_optimizer as old
+    from ltl import optimizer as new
+    from ltl.geo import road_distance_matrix
+    random.seed(11)
+    np.random.seed(11)
+    for _ in range(600):
+        n = random.randint(2, 8)
+        D = road_distance_matrix(np.random.uniform(40, 55, 2 * n), np.random.uniform(-5, 20, 2 * n))
+        ldm = np.random.choice([0.5, 2, 4, 6, 8, 10, 13.6], n).astype(float)
+        wt = np.random.choice([1, 5, 12, 20, 24], n).astype(float)
+        mx_l, mx_w = random.choice([13.6, 10.0]), random.choice([24.0, 15.0])
+        d0 = None if random.random() < 0.5 else np.random.uniform(0, 500, 2 * n)
+        forb = random.randint(0, 2 * n - 1)
+        ok = None if random.random() < 0.6 else (lambda seq, f=forb: seq[-1] != f)
+        idx = random.sample(range(n), min(random.choice([1, 2, 2, 3]), n))
+        assert old._best_route(idx, D, ldm, wt, mx_l, mx_w, d0=d0, ok=ok) == new._best_route(idx, D, ldm, wt, mx_l, mx_w, d0=d0, ok=ok)
+        base = random.sample(range(n), random.randint(1, n - 1))
+        j = random.choice([x for x in range(n) if x not in base])
+        r = old._best_route(sorted(base), D, ldm, wt, mx_l, mx_w)
+        if r:
+            assert old._insert(r[1], j, D, ldm, wt, mx_l, mx_w, ok) == new._insert(r[1], j, D.tolist(), ldm, wt, mx_l, mx_w, ok)
+
+
+def test_merge_edits_matches_reference_implementation():
+    from ltl.ingest import parse_sources_report
+    import random
+    import numpy as np
+    import ref_ordertable as old
+    from ltl.ordertable import merge_edits
+    from ltl.sample import SAMPLE_TEXT
+    work, _ = parse_sources_report([("p", SAMPLE_TEXT)])
+    random.seed(5)
+    for trial in range(40):
+        ids = list(work["id"])
+        view = random.sample(ids, random.randint(2, len(ids)))
+        ed = work[work["id"].isin(view)].copy()
+        for i in random.sample(list(ed.index), min(3, len(ed))):
+            ed.loc[i, "price_eur"] = random.choice([100.0, np.nan, 555.5])
+        ed = ed.drop(index=random.sample(list(ed.index), min(2, max(len(ed) - 1, 0))))      # zawsze coś zostaje
+        for k in range(random.randint(0, 3)):
+            r = ed.iloc[0].copy()
+            r["id"] = None if k % 2 == 0 else f"X{k}{trial}"
+            ed = pd.concat([ed, r.to_frame().T], ignore_index=True)
+        if trial % 7 == 0 and len(ed):
+            ed = pd.concat([ed, ed.iloc[[0]]], ignore_index=True)
+        pd.testing.assert_frame_equal(old.merge_edits(work, view, ed).reset_index(drop=True),
+                                      merge_edits(work, view, ed).reset_index(drop=True), check_dtype=False)
+
+
+def test_sync_windows_and_duplicates_match_reference():
+    import datetime as dt
+    import random
+    import ref_duplicates as dold
+    import ref_schedule as sold
+    from ltl.duplicates import DupParams, find_duplicates, find_geo_duplicates
+    from ltl.schedule import sync_windows
+    random.seed(3)
+    base = dt.date(2026, 12, 1)
+    for _ in range(80):
+        rows = []
+        for _i in range(random.randint(1, 25)):
+            r = {}
+            for side in ("load", "unload"):
+                f = random.choice([pd.NaT, pd.Timestamp(base) + pd.Timedelta(days=random.randint(0, 4), hours=random.randint(0, 20))])
+                r[f"{side}_date"] = random.choice([None, base + dt.timedelta(days=random.randint(0, 4))])
+                r[f"{side}_from"] = f
+                r[f"{side}_to"] = f + pd.Timedelta(hours=3) if f is not pd.NaT else pd.NaT
+            rows.append(r)
+        df = pd.DataFrame(rows)
+        for c in ("load_from", "load_to", "unload_from", "unload_to"):
+            df[c] = pd.to_datetime(df[c])
+        pd.testing.assert_frame_equal(sold.sync_windows(df), sync_windows(df), check_dtype=False)
+    from ltl.ingest import parse_sources_report
+    from ltl.sample import SAMPLE_TEXT
+    df, _ = parse_sources_report([("p", SAMPLE_TEXT)])
+    extra = df.copy()
+    extra["id"] = ["Z" + i for i in extra["id"]]
+    extra["start_postal"] = extra["start_postal"].astype(str).str[:3] + "99"
+    both = pd.concat([df, extra], ignore_index=True)
+    prio = pd.Series(range(len(both)), index=both.index, dtype=float)
+    # nowa reguła = stara przy nieskończonej tolerancji wagi i LDM (waga i LDM nie mają znaczenia)
+    loose = dict(tolerance_pct=1e9, ldm_abs=1e9, weight_abs_t=1e9)
+    legacy = dict(chain=False, city_match=False, date_windows=False)       # dawne, parami porównujące zasady = wzorzec z ref_duplicates
+    for prm, old_prm in ((DupParams(**legacy), dold.DupParams(**loose)), (DupParams(prefix_len=4, **legacy), dold.DupParams(prefix_len=4, **loose))):
+        assert dold.find_duplicates(both, prio, old_prm) == find_duplicates(both, prio, prm)
+    g = both.assign(start_lat=48.0 + (both.index % 5) * 0.01, start_lon=2.0, end_lat=52.0, end_lon=13.0, start_geo="cache", end_geo="cache")
+    for r in (3.0, 30.0):
+        assert dold.find_geo_duplicates(g, prio, dold.DupParams(geo_radius_km=r, **loose)) == \
+            find_geo_duplicates(g, prio, DupParams(geo_radius_km=r, **legacy))
+
+
+def test_route_cache_is_bounded_and_dedupes_parallel_requests():
+    import threading
+    import time as _t
+    from ltl import routing
+    c = routing.LRUCache(3)
+    for i in range(6):
+        c[i] = i
+    assert len(c) == 3 and 0 not in c and c.get(5) == 5
+    calls = []
+
+    def slow():
+        calls.append(1)
+        _t.sleep(0.15)
+        return "leg"
+    routing._LEG_CACHE.clear()
+    out = []
+    ts = [threading.Thread(target=lambda: out.append(routing._cached(("k", 1), slow))) for _ in range(6)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert out == ["leg"] * 6 and len(calls) == 1            # sześć wątków, jedno zapytanie
+    routing._LEG_CACHE.clear()
+
+
+# ------------------------------------------------------------ formaty ustawień
+def test_settings_sanitize_snapshot_and_store(tmp_path):
+    from ltl import settings as cfg
+    from ltl.storage import Store
+    d = cfg.sanitize({"s_fuel": 99.0, "s_cons": "abc", "s_gap": 2.6, "s_win": "tak", "s_provider": "Nieznany",
+                      "s_bodies": ["firanka", "kosmiczny"], "bzdura": 1, "origin_country": "DE",
+                      cfg.RULES_KEY: [{"Kraj": "CH"}]}, ("firanka",), ("firanka", "mega"))
+    assert d["s_fuel"] == 4.0                                   # poza zakresem -> przycięte
+    assert d["s_cons"] == 27.0 and d["s_win"] is True           # błędny typ -> domyślne
+    assert d["s_gap"] == 3 and isinstance(d["s_gap"], int)       # liczby całkowite zostają całkowite
+    assert d["s_provider"] == cfg.PROVIDERS[0] and d["s_bodies"] == ["firanka"] and "bzdura" not in d
+    assert d["origin_country"] == "DE" and d[cfg.RULES_KEY] == [{"Kraj": "CH"}]
+    snap = cfg.snapshot({"s_speed": 70.0, "s_fuel": 1.8, "inne": 5}, [{"a": 1}])
+    assert snap == {"s_speed": 70.0}                            # tylko znane klucze formatu; koszty i reguły są wspólne
+    assert cfg.global_snapshot({"s_fuel": 1.8, "s_speed": 70.0, "inne": 5}, [{"a": 1}]) == {"s_fuel": 1.8, cfg.RULES_KEY: [{"a": 1}]}
+    st_ = Store(tmp_path / "f.db")
+    assert st_.list_formats() == [] and st_.get_format("Ania") is None
+    st_.save_format("Ania", snap)
+    st_.save_format("andrzej", {"s_speed": 60.0})
+    st_.save_format("Ania", {"s_speed": 55.0})                  # nadpisanie tej samej nazwy
+    assert st_.list_formats() == ["andrzej", "Ania"] and st_.get_format("Ania") == {"s_speed": 55.0}
+    st_.delete_format("Ania")
+    assert st_.list_formats() == ["andrzej"]
+
+
+# ---------------------------------------------------------------- trasy, warianty i tabela w układzie arkusza
+def _sheet_plan():
+    from ltl import workspace as w
+    p = w.new_plan()
+    for i, (a, b, price, ld, ud) in enumerate([("GB", "DE", 1500, "2026-11-02", "2026-11-04"),
+                                               ("GB", "NL", 1000, "2026-11-03", "2026-11-05")]):
+        p["orders"].append(w.clean_order({"id": f"T{i}", "client": "abc", "start_country": a, "start_postal": "E1",
+                                          "end_country": b, "end_postal": "1000", "ldm": 5, "weight_t": 8, "price_eur": price,
+                                          "distance_km": 600 - 200 * i, "load_date": ld, "unload_date": ud, "pay_term_days": 30}))
+        p["stops"] += [{"kind": "L", "order_id": f"T{i}"}, {"kind": "U", "order_id": f"T{i}"}]
+    return p
+
+
+def test_sheet_rows_sums_and_margins():
+    from ltl import route_sheet as rs
+    plan = _sheet_plan()
+    ev = {"total": 1200.0, "profit": 1300.0, "fees": 100.0, "fuel": 500.0, "tolls": 300.0}
+    route, orders, end = rs.build_sheet("TR-2026/11-0001", plan, ev, 1100, 5, {"place": "PL · Poznań", "date": None},
+                                        lambda c, p: "Londyn")
+    assert [o["Nr trasy/zlecenia"] for o in orders] == ["TR-2026/11-0001-01", "TR-2026/11-0001-02"]
+    assert route["Frachty (€)"] == 2500 and route["LDM"] == 10 and route["Skąd"] == "PL · Poznań"
+    assert route["Dokąd"] == "NL · Londyn" and end["date"].isoformat() == "2026-11-05"
+    assert route["Koszt dzienny (€)"] == 240.0 and route["Stawka €/km"] == round(2500 / 1100, 2)
+    # marża zlecenia liczona osobno: przychód minus km zlecenia po średniej stawce kosztów trasy (1200 € / 1100 km)
+    assert orders[0]["Marża łącznie (€)"] == round(1500 - 1200 / 1100 * 600, 2)
+    assert orders[1]["Marża łącznie (€)"] == round(1000 - 1200 / 1100 * 400, 2) and route["Marża łącznie (€)"] == 1300.0
+    assert orders[0]["Marża €/km"] == round(orders[0]["Marża łącznie (€)"] / 600, 2)
+    assert orders[0]["Płatność do"] == "04.12.2026" and orders[0]["Termin płatności"] == "30 dni"
+    assert orders[0]["Skąd"] == "GB · Londyn" and orders[0]["Koszt razem (€)"] is None
+    assert not {"Status", "Tagi", "Odcinki", "Pojazd (zestaw)", "Kierowca"} & set(rs.COLUMNS) and "Marża łącznie (€)" in rs.COLUMNS
+
+
+def test_sheet_edits_roundtrip_and_paid_sections():
+    import copy
+    from ltl import route_sheet as rs
+    plan = _sheet_plan()
+    route, orders, _ = rs.build_sheet("TR-1", plan, None, None, None, None)
+    df = rs.sheet_frame(orders)
+    assert not rs.apply_sheet_edits(copy.deepcopy(plan), df)                      # bez zmian = bez zapisu
+    df.loc[0, ["Frachty (€)", "Płatność status", "Termin płatności", "Dyspozytor"]] = [1700, "opłacone", "45 dni", "Ala"]
+    df.loc[1, "Płatność status"] = "nieznany"                                       # spoza listy = bez zmiany
+    assert rs.apply_sheet_edits(plan, df)
+    o = plan["orders"][0]
+    assert (o["price_eur"], o["pay_status"], o["pay_term_days"], o["dispatcher"]) == (1700, "opłacone", 45, "Ala")
+    assert plan["orders"][1]["pay_status"] == "nieopłacone"
+    paid = rs.clean_paid_sections([{"kind": None, "name": "Dover-Calais", "cost_eur": 120}, {"kind": "Pociąg", "name": "", "cost_eur": None},
+                                   {"kind": None, "name": None, "cost_eur": None}])
+    assert paid == [{"kind": "Prom", "name": "Dover-Calais", "cost_eur": 120.0}, {"kind": "Pociąg", "name": "", "cost_eur": 0.0}]
+    plan["paid_sections"] = paid
+    assert rs.paid_total(plan) == 120.0
+
+
+def test_store_routes_variants_numbering_and_migration(tmp_path):
+    import sqlite3
+    from ltl.storage import PlanConflict, Store
+    path = str(tmp_path / "r.db")
+    s = Store(path)
+    v = s.save_vehicle(name="A")
+    s.save_plan("group", "", v, {"orders": [{"id": "T1"}], "stops": []}, 0, "ala")
+    with sqlite3.connect(path) as c:
+        c.execute("DELETE FROM meta")                                               # baza sprzed migracji
+    s = Store(path)
+    [r1] = s.list_routes("group", "", v)
+    assert r1["code"].endswith("-0001") and s.list_variants(r1["id"])[0]["n_orders"] == 1
+    r2, var2 = s.create_route("group", "", v)
+    assert s.list_routes("group", "", v)[-1]["code"].endswith("-0002")
+    v2 = s.add_variant(r2, label="B")
+    assert [x["label"] for x in s.list_variants(r2)] == ["Wariant 1", "B"]
+    assert s.delete_variant(v2) and not s.delete_variant(var2)                       # ostatniego wariantu nie usuniemy
+    assert s.save_variant(var2, {"orders": [1, 2]}, 1, "x") == 2
+    with pytest.raises(PlanConflict):
+        s.save_variant(var2, {}, 1, "y")
+    s.move_route(r2, -1)
+    assert [r["id"] for r in s.list_routes("group", "", v)] == [r2, r1["id"]]
+    assert s.routes_overview("group", "")[v]["n_routes"] == 2
+    s.delete_vehicle(v)
+    assert s.list_routes("group", "", v) == []
+
+
+def test_geocoder_place_name_uses_zippopotam_then_caches(tmp_path, monkeypatch):
+    import io, json as _json
+    from ltl import geo
+    calls = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake_urlopen(url, timeout=0):
+        calls.append(url)
+        return Resp(_json.dumps({"places": [{"place name": "Berlin", "latitude": "52.5", "longitude": "13.4"}]}).encode())
+
+    monkeypatch.setattr(geo.urllib.request, "urlopen", fake_urlopen)
+    g = geo.Geocoder(online=True, cache_path=tmp_path / "gc.json")
+    assert g.place_name("DE", "10115") == "Berlin" and len(calls) == 1
+    assert g.place_name("DE", "10115") == "Berlin" and len(calls) == 1            # drugi raz z cache
+    g.save()
+    assert geo.Geocoder(online=False, cache_path=tmp_path / "gc.json").place_name("DE", "10115") == "Berlin"
+    assert geo.Geocoder(online=False, cache_path=None).place_name("FR", "75001") == ""   # offline bez cache: puste
+
+
+def test_extra_pay_counts_only_for_cancelled_orders():
+    import copy
+    from ltl import route_sheet as rs, workspace as w
+    plan = _sheet_plan()
+    plan["orders"][0]["extra_pay_eur"] = 300.0
+    assert w.order_revenue(plan["orders"][0]) == 1500.0                         # nieanulowane: fracht, dodatkowe ignorowane
+    ev = {"total": 1100.0, "profit": 0.0, "fees": 0.0, "fuel": 0.0, "tolls": 0.0}
+    route, orders, _ = rs.build_sheet("TR-1", plan, ev, 1100, 5, None)
+    assert route["Łącznie (€)"] == 2500 and route["Dodatkowe wynagrodzenie (€)"] == 0 and orders[0]["Łącznie (€)"] == 1500
+    plan["orders"][0]["cancelled"] = True                                        # anulowane: tylko dodatkowe, bez frachtu
+    assert w.order_revenue(plan["orders"][0]) == 300.0
+    route, orders, _ = rs.build_sheet("TR-1", plan, ev, 1100, 5, None)
+    assert route["Frachty (€)"] == 1000 and route["Dodatkowe wynagrodzenie (€)"] == 300 and route["Łącznie (€)"] == 1300
+    assert orders[0]["Anulowane"] is True and orders[0]["Łącznie (€)"] == 300
+    probe = copy.deepcopy(plan)
+    df = rs.sheet_frame(orders)
+    df.loc[0, "Anulowane"] = False
+    assert rs.apply_sheet_edits(probe, df) and probe["orders"][0]["cancelled"] is False
+    for k, o in enumerate(plan["orders"]):
+        o.update(start_lat=51.5, start_lon=-0.1, end_lat=52.0 + k, end_lon=5.0 + k)
+    v = w.to_variant(plan, None, __import__("ltl.costs", fromlist=["CostParams"]).CostParams())
+    assert v.revenue == 1300                                                       # wariant (koszty, zysk) liczy ten sam przychód
+
+
+# ---------------------------------------------------------------- Kalkulator (jedyna strona Streamlita)
+def test_calculator_page_loads_and_saves_pool_for_workspace(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from ltl.storage import Store
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    at.run()
+    assert not at.exception
+    assert [t.label for t in at.tabs] == ["📥 1 · Dane", "📝 2 · Zlecenia", "🏁 3 · Start i punkty", "🏆 4 · Warianty i trasa", "🚚 5 · Warianty FTL"]
+    at.checkbox(key="opt_online").uncheck()
+    next(b for b in at.button if "przykład" in (b.label or "")).click()
+    at.run()
+    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    pool, _ = Store().get_pool("Domyślny")                                   # zlecenia z wyszukiwania dla Workspace (React) w bazie
+    assert len(pool) >= 2 and {"id", "start_postal", "price_eur"} <= set(pool[0])
+    assert not any("Workspace" == t.label for t in at.tabs)                  # Workspace nie jest już częścią Streamlita
+
+
+def test_valhalla_retries_with_wider_snapping_when_start_cannot_be_routed(monkeypatch):
+    """Start na drodze zamkniętej dla ciężarówek / w odciętym kawałku sieci: serwer odpowiada błędem, ale z szerszym promieniem
+    szukania drogi trasa się wyznacza (zamiast linii prostej)."""
+    from ltl import routing as R
+    calls = []
+
+    def fake_post(url, payload, headers=None, timeout=25.0):
+        calls.append(payload)
+        if not payload["locations"][0].get("radius"):
+            raise R.RoutingHTTPError('HTTP 400: {"error_code":442,"error":"No path could be found for input"}')
+        shape = R.encode_polyline([(51.7, 18.0), (52.5, 13.4)], 6) if hasattr(R, "encode_polyline") else None
+        return {"trip": {"legs": [{"shape": shape, "summary": {"length": 420.0, "time": 18000.0}, "maneuvers": []}]}}
+
+    if not hasattr(R, "encode_polyline"):
+        def enc(points, precision=6):
+            out, plat, plon = "", 0, 0
+            for lat, lon in points:
+                for v, p in ((round(lat * 10 ** precision), plat), (round(lon * 10 ** precision), plon)):
+                    d = v - p
+                    d = ~(d << 1) if d < 0 else d << 1
+                    while d >= 0x20:
+                        out += chr((0x20 | (d & 0x1F)) + 63)
+                        d >>= 5
+                    out += chr(d + 63)
+                plat, plon = round(lat * 10 ** precision), round(lon * 10 ** precision)
+            return out
+        R.encode_polyline = enc
+    monkeypatch.setattr(R, "_post", fake_post)
+    R._LEG_CACHE._d.clear()
+    pts = [{"lat": 51.7, "lon": 18.0, "type": "break"}, {"lat": 52.5, "lon": 13.4, "type": "break"}]
+    res = R.route_valhalla(pts, R.TruckProfile(), "http://x.test")
+    assert res.straight_legs == [] and res.is_real and abs(res.km - 420.0) < 1e-6
+    assert len(calls) == 2 and calls[1]["locations"][0]["radius"] == R.SNAP_RADIUS_M
+    # gdy i szersze szukanie nie pomaga - linia prosta z opisem błędu
+    monkeypatch.setattr(R, "_post", lambda *a, **k: (_ for _ in ()).throw(R.RoutingHTTPError("HTTP 400: nope")))
+    R._LEG_CACHE._d.clear()
+    res = R.route_valhalla(pts, R.TruckProfile(), "http://y.test")
+    assert res.straight_legs == [0] and "nope" in res.error
+
+
+def test_route_cache_does_not_keep_partially_failed_routes_and_post_retries(monkeypatch):
+    """Trasa z odcinkiem liczonym linią prostą (serwer zawiódł) nie może zostać w pamięci na stałe - po powrocie serwera ma się
+    wyliczyć od nowa; chwilowe błędy serwera (503) są ponawiane."""
+    import time as _t
+    from ltl import routing as R
+    from ltl import ws_eval
+    from ltl.optimizer import Stop, Variant
+    leg = lambda: R.Leg(shape=[(0, 0), (1, 1)], km=10, hours=1)
+    results = [R.RouteResult(legs=[leg(), leg()], provider="x", is_real=False, straight_legs=[1]),
+               R.RouteResult(legs=[leg(), leg()], provider="x", is_real=True, straight_legs=[])]
+    calls = []
+    monkeypatch.setattr(ws_eval, "route_for_variant", lambda *a, **k: calls.append(1) or results[len(calls) - 1])
+    cache = R.LRUCache(10)
+    rcfg = type("C", (), {"provider": "valhalla", "truck": R.TruckProfile(), "valhalla_url": "u", "ors_key": "", "speed_kmh": 65.0,
+                          "opts": R.RouteOptions()})()
+    get = ws_eval.make_route_fn(rcfg, cache)
+    v = Variant(order_ids=[], stops=[Stop("S", "S", "PL", "1", "", 50.0, 19.0), Stop("A", "L", "DE", "2", "", 52.0, 10.0)],
+                revenue=0, cost={}, profit=0, total_km=0, loaded_km=0, empty_km=0, detour_km=0, days=0, drive_h=0, peak_ldm=0, peak_weight_t=0)
+    assert get(v, []).straight_legs == [1] and get(v, []).straight_legs == [1] and len(calls) == 1      # krótko pamięta
+    real_time = _t.time
+    monkeypatch.setattr(ws_eval.time, "time", lambda: real_time() + 60)
+    assert get(v, []).straight_legs == [] and len(calls) == 2                                            # po chwili liczy od nowa
+
+    import io, urllib.error
+    seen = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake_open(req, timeout=0):
+        seen.append(1)
+        if len(seen) < 3:
+            raise urllib.error.HTTPError("u", 503, "busy", {}, io.BytesIO(b"busy"))
+        return Resp(b'{"ok": true}')
+    monkeypatch.setattr(R.urllib.request, "urlopen", fake_open)
+    monkeypatch.setattr(R.time, "sleep", lambda s: None)
+    assert R._post("http://x", {}) == {"ok": True} and len(seen) == 3
+
+
+def test_valhalla_442_ladder_snaps_to_main_roads_then_drops_truck_limits(monkeypatch):
+    """HTTP 442 „No path could be found" (start na wiejskiej drodze z limitem dla ciężarówek): kolejne próby przyciągają punkty do dróg
+    głównych, a na końcu pomijają ograniczenia pojazdu - z uwagą dla użytkownika, co uproszczono."""
+    from ltl import routing as R
+    err = R.RoutingHTTPError('HTTP 400: {"error_code":442,"error":"No path could be found for input"}')
+    shape = R.encode_polyline([(50.8, 19.1), (52.4, 10.8)], 6)
+    ok = {"trip": {"legs": [{"shape": shape, "summary": {"length": 700.0, "time": 28000.0}, "maneuvers": []}]}}
+    pts = [{"lat": 50.8, "lon": 19.1, "type": "break"}, {"lat": 52.4, "lon": 10.8, "type": "break"}]
+
+    def run(accept):
+        calls = []
+
+        def fake(url, payload, headers=None, timeout=25.0):
+            calls.append(payload)
+            if accept(payload):
+                return ok
+            raise err
+        monkeypatch.setattr(R, "_post", fake)
+        R._LEG_CACHE.clear()
+        return R.route_valhalla(pts, R.TruckProfile(), "http://t.test"), calls
+
+    res, calls = run(lambda p: p["locations"][0].get("search_filter") is not None)
+    assert res.straight_legs == [] and len(calls) == 3 and "dróg głównych" in res.notes[0] and "bez ograniczeń" not in res.notes[0]
+    res, calls = run(lambda p: "weight" not in p["costing_options"]["truck"])
+    assert res.straight_legs == [] and len(calls) == 4 and "bez ograniczeń wymiarów" in res.notes[0]
+    res, calls = run(lambda p: False)
+    assert res.straight_legs == [0] and "442" in res.error and not res.notes
+
+
+def test_ghost_routes_are_grey_labeled_and_light():
+    """Nieaktywne warianty rankingu: jedna uproszczona linia na wariant (wszystkie odcinki), podpis = numer z tabeli, limit liczby."""
+    from ltl.mapview import ghost_routes
+    from ltl.routing import Leg, RouteResult
+    import numpy as np
+    shape = [(50 + i * 0.001, 19 + i * 0.002) for i in range(2000)]
+    r = RouteResult(legs=[Leg(shape=shape, km=1, hours=1), Leg(shape=shape[::-1], km=1, hours=1)])
+    out = ghost_routes([("#2", "T1 + T2", r), ("#3", "T3", RouteResult()), ("#4", "T4", r)])
+    assert [g["label"] for g in out] == ["#2", "#4"]                       # pusta trasa pominięta
+    assert out[0]["title"] == "T1 + T2" and 2 <= len(out[0]["shape"]) < 400  # uproszczona, nie 4000 punktów
+    assert len(ghost_routes([(f"#{i}", "", r) for i in range(100)], limit=40)) == 40
+
+
+def test_calculator_removing_variants_and_orders_recomputes_ranking(tmp_path, monkeypatch):
+    """Usuwanie z wyszukiwania: wariant (zestaw zleceń) ginie z rankingu, usunięte zlecenie znika ze wszystkich wariantów
+    i z puli dla Workspace; „Przywróć wszystko" wraca do pełnej listy."""
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from ltl.storage import Store
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    at.run()
+    at.checkbox(key="opt_online").uncheck()
+    next(b for b in at.button if "przykład" in (b.label or "")).click()
+    at.run()
+    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    sets = lambda: ["+".join(sorted(r.variant.order_ids)) for r in at.session_state["ranked"]["ranked"]]
+    start = sets()
+    assert len(start) >= 3
+    # 1) usuń tylko pierwszy wariant: znika z rankingu, jego zlecenia zostają
+    next(b for b in at.button if (b.label or "").startswith("🗑️ Usuń tylko ten wariant")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["removed"]["variants"] == [start[0]] and start[0] not in sets() and not at.session_state["removed"]["orders"]
+    assert len(sets()) >= len(start) - 1
+    # 2) usuń zlecenie z kolejnego pierwszego wariantu: nie ma go w żadnym wariancie ani w puli dla Workspace
+    victim = at.session_state["ranked"]["ranked"][0].variant.order_ids[0]
+    at.multiselect[next(i for i, m in enumerate(at.multiselect) if (m.label or "") == "Zlecenia do usunięcia")].select(victim)
+    at.run()
+    next(b for b in at.button if (b.label or "").startswith("🗑️ Usuń zaznaczone zlecenia")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["removed"]["orders"] == [victim]
+    assert all(victim not in s.split("+") for s in sets())
+    assert victim not in {o["id"] for o in Store().get_pool("Domyślny")[0]}
+    # 3) przywróć wszystko
+    next(b for b in at.button if "Przywróć wszystko" in (b.label or "")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["removed"] == {"aid": at.session_state["removed"]["aid"], "orders": [], "variants": []}
+    assert sets() == start
+
+
+def test_in_switzerland_bbox_prefilter_gives_same_result_as_full_ray_casting():
+    import numpy as np
+    from ltl import regions as R
+    rng = np.random.default_rng(3)
+    lat, lon = rng.uniform(44, 49, 20000), rng.uniform(4, 13, 20000)
+    assert (R.in_switzerland(lat, lon) == R._ray_cast(lat, lon)).all()
+    assert R.in_switzerland([46.8, 52.5], [8.2, 13.4]).tolist() == [True, False]            # Szwajcaria / Berlin
+    assert R.in_switzerland([], []).shape == (0,) and not R.shape_in_switzerland([])
+
+
+def test_price_rule_exceptions_parsing_and_editing():
+    from ltl.pricing import PriceRule, parse_pairs
+    assert parse_pairs("GB>FR, ch>fr;DE > PL, bad, X>Y, GB>FRA") == [("GB", "FR"), ("CH", "FR"), ("DE", "PL")]
+    df = pd.DataFrame([("GB", "FR", 5.0, None), ("CH", "FR", 5.0, None), ("FR", "GB", 5.0, None), ("IT", "FR", 5.0, None),
+                       ("DE", "FR", 5.0, None)], columns=["start_country", "end_country", "ldm", "price_eur"])
+    out = apply_price_rules(df, DEFAULT_RULES)
+    # GB->FR i CH->FR: 5 x 150 = 750 (reguły z GB / z CH); FR->GB: do Anglii 300; IT->FR i DE->FR: Europa 200
+    assert out.price_used_eur.tolist() == [750, 750, 1500, 1000, 1000]
+    # z GB i CH do całej Europy (także BE/NL/LU/DE i między sobą) stawka 150; w drugą stronę (do GB/CH z innych krajów) wyższe stawki
+    d2 = pd.DataFrame([(o, d, 5.0, None) for o in ("GB", "CH") for d in ("IT", "AT", "CZ", "SK", "DE", "NL")] +
+                      [("IT", "GB", 5.0, None), ("AT", "CH", 5.0, None), ("GB", "CH", 5.0, None), ("CH", "GB", 5.0, None)],
+                      columns=["start_country", "end_country", "ldm", "price_eur"])
+    assert apply_price_rules(d2, DEFAULT_RULES).price_used_eur.tolist() == [750] * 12 + [1500, 1250, 750, 750]
+    assert parse_pairs("GB>*, *>FR, *>*, GB>") == [("GB", "*"), ("*", "FR")]
+    frame = rules_to_frame(DEFAULT_RULES)
+    frame.loc[frame["Reguła"] == "Europa", "Wyjątki (zał.>rozł.)"] = ""                    # użytkownik kasuje wyjątki w edytorze
+    assert apply_price_rules(df, frame_to_rules(frame)).price_used_eur.tolist()[:2] == [1000, 1000]
+    assert frame_to_rules(rules_to_frame(DEFAULT_RULES)) == DEFAULT_RULES                  # kolejny zapis/odczyt bez zmian
+    old = frame.drop(columns=["Wyjątki (zał.>rozł.)"])                                     # stary format zapisany bez kolumny wyjątków
+    assert frame_to_rules(old)[-1] == PriceRule("Europa", "both", "BE,NL,LU,DE,IT,AT,CZ,SK,FR", 200.0, 500.0)
+
+
+def test_ftl_is_type_or_more_than_11_9_ldm_and_has_no_estimated_price():
+    from ltl.eligibility import FTL_MIN_LDM, FleetProfile, check_eligibility, is_ftl
+    from ltl.pipeline import classify_orders
+    from ltl.duplicates import DupParams
+    assert FTL_MIN_LDM == 11.9
+    df = pd.DataFrame({"start_country": ["DE"] * 6, "end_country": ["PL"] * 6, "start_postal": list("123456"), "end_postal": list("abcdef"),
+                       "ldm": [11.9, 11.91, 13.6, 5.0, 5.0, None], "price_eur": [None, None, None, None, 900.0, None],
+                       "load_type": ["", "", "LTL", "FTL", "ftl", ""], "weight_t": [5.0] * 6})
+    assert is_ftl(df).tolist() == [False, True, True, True, True, False]                    # 11,9 jeszcze nie FTL; „FTL" z oferty też; typ „LTL" nie chroni
+    why = check_eligibility(df, FleetProfile(allow_ftl=False))
+    assert why.tolist() == ["", "FTL", "FTL", "FTL", "FTL", ""]                              # wyłączone FTL naprawdę je wyłącza
+    assert (check_eligibility(df, FleetProfile(allow_ftl=True)) == "").all()
+    priced = apply_price_rules(df, DEFAULT_RULES)
+    assert priced.price_kind.tolist() == ["szacunek", "brak", "brak", "brak", "oferta", "brak"]   # FTL bez ceny: brak szacunku; z ceną - oferta
+    assert priced.price_note.iloc[1] == "FTL: bez ceny szacunkowej" and priced.price_used_eur.iloc[4] == 900.0
+    out = classify_orders(df, DEFAULT_RULES, True, FleetProfile(allow_ftl=True, exclude_cabotage=False), DupParams(enabled=False))
+    assert out.load_type.tolist() == ["", "FTL", "FTL", "FTL", "FTL", ""]                    # typ uzupełniony dla >11,9 LDM
+    assert "FTL" in out.exclusion.iloc[1] and out.exclusion.iloc[4] == ""                     # FTL z ceną wchodzi do wyszukiwania
+    off = classify_orders(df, DEFAULT_RULES, True, FleetProfile(allow_ftl=False, exclude_cabotage=False), DupParams(enabled=False))
+    assert [("FTL" in e) for e in off.exclusion] == [False, True, True, True, True, False]
+
+
+def test_calculator_ftl_has_own_ranking_and_switch_really_disables_it(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    at.run()
+    at.checkbox(key="opt_online").uncheck()
+    next(b for b in at.button if "przykład" in (b.label or "")).click()
+    at.run()
+    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    sets = lambda k: sorted("+".join(sorted(r.variant.order_ids)) for r in at.session_state[k]["ranked"])
+    assert "🚚 5 · Warianty FTL" in [t.label for t in at.tabs]
+    assert sets("ranked_ftl") == ["T1", "T2", "T6"]                      # trzy zlecenia 13,6 LDM z przykładu: osobny ranking FTL
+    ltl = sets("ranked")
+    assert ltl and not any(i in ("T1", "T2", "T6") for s in ltl for i in s.split("+"))     # w rankingu LTL nie ma zleceń FTL
+    # wyłączenie FTL: oferty FTL są wykluczone z wyszukiwania, zakładka FTL pokazuje komunikat, LTL bez zmian
+    at.checkbox(key="s_ftl").uncheck()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("Wyszukiwanie FTL jest wyłączone" in i.value for i in at.info)
+    assert sets("ranked") == ltl
+    from ltl.storage import Store
+    pool_ids = {o["id"] for o in Store().get_pool("Domyślny")[0]}
+    assert not ({"T1", "T2", "T6"} & pool_ids)                           # nie trafiają też do puli dla Workspace
+
+
+def test_optimizer_single_order_variants_only_when_allowed():
+    from ltl.optimizer import OptimizerParams, find_best_combinations
+    df = _orders([("F", 52.5, 13.4, 48.8, 2.3, 13.6, 20.0, 2500), ("S1", 52.4, 13.5, 48.9, 2.4, 1.0, 1.0, 300)])
+    df["load_date"] = [pd.Timestamp("2026-10-30").date()] * 2
+    cost = CostParams()
+    plain, _ = find_best_combinations(df, cost, OptimizerParams(max_detour_km=500))
+    assert all(len(v.order_ids) >= 2 for v in plain)
+    single, _ = find_best_combinations(df, cost, OptimizerParams(max_detour_km=500, allow_single=True))
+    assert {tuple(v.order_ids) for v in single} >= {("F",)}              # samo FTL jest wariantem
+
+
+def _dup_row(i, sp, ep, sc="DE", ec="PL", scity="", ecity="", d="2026-12-07", lf=None, lt=None):
+    return dict(id=i, start_country=sc, start_postal=sp, start_city=scity, end_country=ec, end_postal=ep, end_city=ecity,
+                load_date=d, load_from=lf, load_to=lt, weight_t=5.0, ldm=3.0)
+
+
+def test_city_key_dates_as_windows_and_chain_closure_in_duplicates():
+    import pandas as pd
+    from ltl.duplicates import DupParams, city_key, dates_ok, find_duplicates
+    assert city_key("Évreux") == city_key("EVREUX") == "evreux" and city_key("Leeds (Garforth)") == "leeds"
+    assert city_key("Praga - Wola") == "praga" and city_key("Ab") == "" and city_key(None) == "" and city_key(float("nan")) == ""
+    # ta sama miejscowość = to samo miejsce, mimo różnych kodów w innych rejonach
+    df = pd.DataFrame([_dup_row("A", "20095", "00-001", scity="Hamburg", ecity="Warszawa"),
+                       _dup_row("B", "22113", "01-777", scity="HAMBURG", ecity="Warszawa"),        # inne kody (inne początki), te same miejscowości
+                       _dup_row("C", "23552", "01-777", scity="Lübeck", ecity="Warszawa")])         # inne miasto odbioru
+    prio = pd.Series([2.0, 1.0, 1.0], index=df.index)
+    assert find_duplicates(df, prio, DupParams(chain=False, city_match=False, date_windows=False)) == {}
+    assert find_duplicates(df, prio, DupParams()) == {1: "A"}
+    # daty jako okna: zachodzące na siebie okna zgodne, rozłączne się wykluczają, brak daty = zgodne
+    win = lambda a, b: dict(load_date=a, load_from=pd.Timestamp(a), load_to=pd.Timestamp(b) + pd.Timedelta(hours=23))
+    assert dates_ok(win("2026-12-07", "2026-12-09"), dict(load_date="2026-12-08"), DupParams())
+    assert not dates_ok(win("2026-12-07", "2026-12-09"), dict(load_date="2026-12-08"), DupParams(date_windows=False))      # dawniej: różne dni
+    assert not dates_ok(win("2026-12-07", "2026-12-08"), dict(load_date="2026-12-12"), DupParams())
+    assert dates_ok(dict(load_date=None), dict(load_date="2026-12-12"), DupParams())
+    # przechodniość: A~B, B~C, ale A!~C; priorytety A > C > B. Dawna wersja zostawia C, nowa łączy całą grupę w A
+    ch = pd.DataFrame([_dup_row("A", "20095", "00-001"), _dup_row("B", "20095", "00-002"), _dup_row("C", "20099", "00-002")])
+    p2 = pd.Series([3.0, 1.0, 2.0], index=ch.index)
+    assert find_duplicates(ch, p2, DupParams(chain=False, city_match=False)) == {1: "A"}
+    assert find_duplicates(ch, p2, DupParams()) == {1: "A", 2: "A"}
+
+
+def test_geo_chain_is_capped_and_variant_guard_blocks_near_identical_orders():
+    import pandas as pd
+    from ltl.duplicates import DupParams, find_geo_duplicates
+    from ltl.optimizer import OptimizerParams, find_best_combinations
+
+    def row(i, slat, elat, d="2026-12-01"):
+        return {"id": i, "start_country": "FR", "start_postal": "x", "end_country": "GB", "end_postal": "y", "start_lat": slat, "start_lon": 2.0,
+                "end_lat": elat, "end_lon": -1.0, "weight_t": 5.0, "ldm": 3.0, "load_date": d, "start_geo": "online", "end_geo": "online"}
+    # łańcuch sąsiadów co 8 km (A..F: 0, 8, ..., 40 km od A); promień 10 km, więc limit dryfu od wzorca = 30 km
+    km = 8 / 111.2
+    chain = pd.DataFrame([row(c, 48.0 + k * km, 52.0 + k * km) for k, c in enumerate("ABCDEF")])
+    prio = pd.Series([6, 5, 4, 3, 2, 1.0], index=chain.index)
+    ids = chain["id"].tolist()
+    named = lambda d: {ids[i]: v for i, v in d.items()}
+    # bez łączenia przechodniego: każdy jest duplikatem tylko zachowanego sąsiada (A zostaje, B jego duplikatem, C - B już nie zachowane...)
+    assert named(find_geo_duplicates(chain, prio, DupParams(geo_radius_km=10.0, chain=False))) == {"B": "A", "D": "C", "F": "E"}
+    # grupa przechodnia: A wchłania B, C, D (do 30 km); E (32 km) i F zostają osobną grupą z wzorcem E
+    assert named(find_geo_duplicates(chain, prio, DupParams(geo_radius_km=10.0))) == {"B": "A", "C": "A", "D": "A", "F": "E"}
+    # zapora w wariancie: dwa zlecenia o końcach w 35 km i zgodnych datach nie jadą razem; rozłączne daty albo większa odległość - jadą
+    base = dict(start_country="FR", end_country="GB", start_postal="1", end_postal="2", weight_t=3.0, price_eur=900.0,
+                unload_date=None, client="", load_from=None, load_to=None, start_city="", end_city="")
+
+    def orders(d2, off_km):
+        a = dict(base, id="A", start_lat=48.0, start_lon=2.0, end_lat=52.0, end_lon=-1.0, ldm=3.0, load_date=pd.Timestamp("2026-12-01").date())
+        b = dict(base, id="B", start_lat=48.0 + off_km / 111.2, start_lon=2.0, end_lat=52.0 + off_km / 111.2, end_lon=-1.0, ldm=4.0,
+                 load_date=pd.Timestamp(d2).date())
+        return pd.DataFrame([a, b])
+    cost = CostParams()
+    together = lambda df, prm: any(set(v.order_ids) == {"A", "B"} for v in find_best_combinations(df, cost, prm)[0])
+    free, guard = OptimizerParams(max_detour_km=500, max_load_date_gap_days=None), OptimizerParams(max_detour_km=500, max_load_date_gap_days=None, dup_radius_km=35.0)
+    assert together(orders("2026-12-01", 20), free)                    # bez zapory łączą się
+    assert not together(orders("2026-12-01", 20), guard)               # 20 km < 35 km, ta sama data: to samo zlecenie
+    assert together(orders("2026-12-01", 60), guard)                   # 60 km > 35 km: osobne ładunki
+    assert together(orders("2026-12-09", 20), guard)                   # rozłączne daty: osobne ładunki
+
+
+def test_dup_report_script_runs_on_history_export(tmp_path, capsys):
+    import sys
+    from pathlib import Path as _P
+    sys.path.insert(0, str(_P(__file__).resolve().parent.parent / "scripts"))
+    import dup_report
+    head = "id;source;client;start_country;start_postal;start_city;end_country;end_postal;end_city;load_date;unload_date;weight_t;ldm;distance_km;price_eur;load_type\n"
+    rows = ["1;Timocom;A;DE;20095;Hamburg;PL;00-001;Warszawa;2026-12-07;2026-12-08;5;3;900;800;LTL",
+            "2;Timocom;B;DE;20095;Hamburg;PL;00-001;Warszawa;2026-12-07;2026-12-08;9;6;900;900;LTL",        # te same kody: duplikat
+            "3;Trans.eu;;DE;22113;HAMBURG;PL;01-777;Warszawa;2026-12-07;2026-12-08;5;3;900;700;LTL",        # ta sama miejscowość, inne kody
+            "4;Trans.eu;;FR;75001;Paris;GB;SW1A 1;London;2026-12-07;2026-12-08;2;2;900;700;LTL"]
+    csv = tmp_path / "h.csv"
+    csv.write_text(head + "\n".join(rows) + "\n", encoding="utf-8")
+    assert dup_report.main([str(csv), "--out", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "Duplikaty STARE: 1" in out and "NOWE: 2" in out                      # nowe wykrywanie łapie też tę samą miejscowość
+    assert (tmp_path / "dup_report_groups.csv").exists() and (tmp_path / "dup_report_survivors.csv").exists()
+
+
+def test_start_script_survives_crlf_checkout_and_dockerfile_strips_cr(tmp_path):
+    """Windows (autocrlf) zamienia LF na CRLF w scripts/start.sh, przez co `sh` w kontenerze kończył się błędem składni przy `then`."""
+    import subprocess
+    from pathlib import Path as _P
+    root = _P(__file__).resolve().parent.parent
+    docker = (root / "Dockerfile").read_text()
+    assert "sed -i 's/\\r$//' scripts/start.sh" in docker                              # Dockerfile usuwa CR po skopiowaniu plików
+    assert "*.sh text eol=lf" in (root / ".gitattributes").read_text()                   # a git nie powinien ich dodawać
+    crlf = tmp_path / "start.sh"
+    crlf.write_bytes((root / "scripts" / "start.sh").read_text().replace("\n", "\r\n").encode())
+    bad = subprocess.run(["sh", "-n", str(crlf)], capture_output=True, text=True)
+    assert bad.returncode != 0                                                         # CRLF rzeczywiście psuje skrypt...
+    crlf.write_bytes(crlf.read_bytes().replace(b"\r\n", b"\n"))                         # ...a to samo, co robi sed w Dockerfile, go naprawia
+    assert subprocess.run(["sh", "-n", str(crlf)], capture_output=True, text=True).returncode == 0
+
+
+def test_timocom_uklad_pionowy_jedno_pole_na_linie():
+    """Kopia z Timocom (każde pole w osobnej linii, oferta kończy się „n/m”, opisem pojazdu i „Nie”)."""
+    from pathlib import Path
+    from ltl.parsers import parse_orders
+    txt = (Path(__file__).parent / "data" / "timocom_pionowy.txt").read_text(encoding="utf-8")
+    df = parse_orders(txt)
+    assert len(df) == 13
+    assert (df["source"] == "Timocom").all()
+    a = df.iloc[0]
+    assert a.client == '"Omega Logistic" Daniel Kowalski'
+    assert (a.start_country, a.start_postal, a.start_city) == ("GB", "LL48 6", "Blaenau Ffestiniog")
+    assert (a.end_country, a.end_postal, a.end_city) == ("PL", "33-380", "Krynica-Zdrój")
+    assert (a.load_date.month, a.load_date.day) == (12, 3) and (a.unload_date.month, a.unload_date.day) == (12, 4)
+    assert (a.weight_t, a.ldm, a.distance_km, a.price_eur) == (29.0, 13.6, 2181.0, 5000.0)
+    assert (a.load_to - a.load_from).days == 5          # „03.12 +5” = okno 5 dni
+    # puste kody (IE), cena „-”, cena w GBP, opis pojazdu (ADR)
+    assert df.iloc[3].end_postal == "1" and df.iloc[3].end_city == "Dublin"
+    assert df.iloc[9].end_postal == "" and df.iloc[9].status == "Do negocjacji"
+    assert round(df.iloc[6].price_eur) == 580 and "GBP" in df.iloc[6].defaults_used
+    assert df.iloc[10].extras == "ADR" and df.iloc[10].client == "DEDICATED LOGISTICS SPECIALISTS LIMITED"
+    # żadna oferta nie dostaje danych sąsiedniej (klient „Nie”, rozładunek przed załadunkiem)
+    assert "Nie" not in set(df.client)
+    assert (df.unload_date >= df.load_date).all()
+
+
+def test_ustawienia_wspolne_dla_wszystkich_formatow(tmp_path):
+    """Koszty, kursy walut i reguły cen są jedne dla wszystkich kont i formatów (także w Workspace)."""
+    from ltl import runtime
+    from ltl import settings as cfg
+    from ltl.storage import Store
+    st_ = Store(tmp_path / "g.db")
+    st_.save_format(cfg.DEFAULT_FORMAT, {"s_fuel": 2.2, "s_speed": 60.0, cfg.RULES_KEY: [{"Kraj": "CH", "Aktywna": True}]})
+    st_.save_format("Ania", {"s_fuel": 1.1, "s_speed": 70.0})
+    g = cfg.load_global(st_)                                    # pierwszy raz: przejmuje wartości formatu „Domyślny”
+    assert g["s_fuel"] == 2.2 and g["s_gbp"] == 1.16 and g[cfg.RULES_KEY][0]["Kraj"] == "CH"
+    rev = st_.global_settings_rev()
+    assert rev and cfg.load_global(st_)["s_fuel"] == 2.2 and st_.global_settings_rev() == rev   # bez ponownego zapisu
+    vals_ania = runtime.format_values(st_.get_format("Ania"), g)
+    vals_def = runtime.format_values(st_.get_format(cfg.DEFAULT_FORMAT), g)
+    assert vals_ania["s_fuel"] == vals_def["s_fuel"] == 2.2     # koszt wspólny, mimo innego w formacie Ani
+    assert vals_ania["s_speed"] == 70.0 and vals_def["s_speed"] == 60.0     # prędkość nadal osobista
+    new = st_.save_global_settings({**cfg.global_part(g), "s_fuel": 1.9})
+    assert new != rev and runtime.format_values(st_.get_format("Ania"), cfg.load_global(st_))["s_fuel"] == 1.9
+
+
+def test_poziomy_duplikatow_i_dokladnosc():
+    from ltl import settings as cfg
+    assert cfg.sanitize({})["s_dlevel"] == "Standard"
+    assert cfg.sanitize({"s_dpre": 4, "s_dgeo2": 3.0, "s_dvar": 15.0, "s_dagg": False})["s_dlevel"] == "Łagodny"    # starszy format
+    assert cfg.sanitize({"s_dpre": 2, "s_dgeo2": 7.0})["s_dlevel"] == "Własny"
+    m = cfg.sanitize({"s_dlevel": "Mocny", "s_dvar": 10.0})
+    assert m["s_dvar"] == 50.0 and m["s_dgeo2"] == 15.0         # poziom gotowy nadpisuje wartości szczegółowe
+    c = cfg.sanitize({"s_dlevel": "Własny", "s_dvar": 10.0})
+    assert c["s_dvar"] == 10.0
+    assert cfg.sanitize({"s_ncheck": 27})["s_ncheck"] == 20 and cfg.sanitize({"s_ncheck": 33})["s_ncheck"] == 40
+
+
+def test_jeden_model_odpoczynku_i_kursy_walut():
+    from ltl.costs import CostParams, trip_time, weekly_rest_days
+    from ltl.parsers import RawOrder, to_dataframe
+    from ltl.schedule import ScheduleParams
+    assert [weekly_rest_days(h) for h in (24, 45, 48, 49)] == [1.0, 2.0, 2.0, 3.0]
+    assert ScheduleParams().weekly_rest_h == 45.0 and CostParams().weekly_rest_days == weekly_rest_days(45)
+    a = trip_time(6000, 2, CostParams(weekly_rest_days=weekly_rest_days(24)))
+    b = trip_time(6000, 2, CostParams(weekly_rest_days=weekly_rest_days(48)))
+    assert b["days"] > a["days"]                                 # dłuższy odpoczynek tygodniowy = więcej dni w kosztach
+
+    def raw(cur):
+        return RawOrder(start=("GB", "E1", "London"), end=("DE", "10115", "Berlin"), price_eur=1000.0, currency=cur,
+                        weight_t=5.0, ldm=6.0)
+    gbp = to_dataframe([raw("GBP")], "Timocom", gbp_eur=1.25).iloc[0].price_eur
+    chf = to_dataframe([raw("CHF")], "Timocom", chf_eur=1.10).iloc[0].price_eur
+    assert gbp == 1250.0 and chf == 1100.0
+
+
+def test_kalkulator_koszty_wspolne_i_poziom_duplikatow(tmp_path, monkeypatch):
+    """Koszt zmieniony w jednej sesji jest widoczny w nowej (inny format); poziom duplikatów ustawia szczegóły."""
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from ltl.resources import store as Store          # ta sama baza, której używa aplikacja (zasób jest współdzielony w procesie)
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "w.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    app = str(Path(__file__).resolve().parent.parent / "app.py")
+    at = AppTest.from_file(app, default_timeout=180)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("Techniczne" in (e.label or "") for e in at.sidebar.expander)          # tryb otwarty: sekcja techniczna widoczna
+    assert at.number_input(key="s_dvar").disabled and at.number_input(key="s_dvar").value == 35.0     # „Standard”
+    at.radio(key="s_dlevel").set_value("Mocny")
+    at.number_input(key="s_fuel").set_value(2.5)
+    at.number_input(key="s_gbp").set_value(1.3)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.number_input(key="s_dvar").value == 50.0
+    g = Store().get_global_settings()
+    assert g["s_fuel"] == 2.5 and g["s_gbp"] == 1.3
+    Store().save_format("Ania", {"s_fuel": 1.0, "s_speed": 72.0})
+    at2 = AppTest.from_file(app, default_timeout=180)
+    at2.query_params["f"] = "Ania"
+    at2.run()
+    assert not at2.exception, [e.value for e in at2.exception]
+    assert at2.number_input(key="s_fuel").value == 2.5 and at2.number_input(key="s_speed").value == 72.0
+    assert at2.radio(key="s_dlevel").value == "Standard"                                 # poziom duplikatów jest osobisty
+    Store().save_global_settings({**g, "s_fuel": 3.0})                                   # zmiana z innej sesji
+    at.run()
+    assert at.number_input(key="s_fuel").value == 3.0                                    # sesja ją podchwytuje

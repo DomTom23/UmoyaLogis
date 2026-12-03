@@ -1,0 +1,118 @@
+import { useEffect, useState } from "react";
+import { GitCompare, X } from "lucide-react";
+import { OrdersPanel } from "./OrdersPanel";
+import { PaidEditor } from "./PaidEditor";
+import { StopsPanel, type StopActions } from "./StopsPanel";
+import { fmtDec1, fmtInt, fmtMoney } from "./format";
+import type { Config, PaidSection, RouteSheet, Scope } from "./types";
+
+export interface DrawerActions extends StopActions {
+  onSavePaid: (sections: PaidSection[]) => void;
+  onSaveSettings: (b: { label: string; note: string; start_at: string | null }) => void;
+  onOrderData: (orderId: string, fields: Record<string, unknown>) => void;
+  onClear: () => void;
+  onCopy: (toScope: Scope) => void;
+}
+
+const eur = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${fmtMoney(v)} €`);
+type Tab = "summary" | "stops" | "orders" | "settings";
+const TABS: [Tab, string][] = [["summary", "Podsumowanie"], ["stops", "Przebieg trasy"], ["orders", "Dane zleceń"], ["settings", "Ustawienia"]];
+
+export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, onClose, onCompare, onEditRoute }: {
+  route: RouteSheet; config: Config; fmt: string; scope: Scope; canPersonal: boolean; actions: DrawerActions; onClose: () => void; onCompare: () => void; onEditRoute: () => void;
+}) {
+  const [tab, setTab] = useState<Tab>("summary");
+  const [label, setLabel] = useState(route.label);
+  const [note, setNote] = useState(route.note);
+  useEffect(() => { setLabel(route.label); setNote(route.note); }, [route.variant_id, route.version]);
+  const c = route.cost, s = route.schedule, info = route.route_info;
+  const margin = c?.profit ?? null;
+  const other: Scope = scope === "group" ? "personal" : "group";
+  return (
+    <div className="drawer-shade" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <aside className="drawer">
+        <header>
+          <div>
+            <div className="small muted">Trasa</div>
+            <h2>{route.code}</h2>
+            <div className="small muted">Wariant „{route.label}” · wersja {route.version} · zmiana: {route.updated_by || "—"}, {route.updated_at.replace("T", " ").slice(0, 16)}</div>
+          </div>
+          <div className="row-actions" style={{ alignItems: "center" }}>
+            {route.variants.length > 1 && <button className="btn-sm" onClick={onCompare} title="Zalety i wady wariantów tej trasy: tabela i wykresy"><GitCompare size={13} /> Porównanie wariantów</button>}
+            <button className="icon-btn" onClick={onClose}><X size={18} /></button>
+          </div>
+        </header>
+        <div className="drawer-tabs">
+          {TABS.map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}
+        </div>
+
+        {tab === "summary" && (
+          <>
+            {route.problems.map((p, i) => <div key={i} className="alert warn">{p}</div>)}
+            {!route.evaluated && <div className="alert info">Trasy nie da się jeszcze policzyć (za mało punktów albo brak współrzędnych) - w tabeli są tylko dane ze zleceń.</div>}
+            {c && (
+              <div className="kpis">
+                <div className="kpi"><span>Marża łącznie</span><b className={margin !== null && margin >= 0 ? "pos" : "neg"}>{eur(margin)}</b></div>
+                <div className="kpi"><span>Przychód</span><b>{eur(c.revenue)}</b></div>
+                <div className="kpi"><span>Koszty</span><b>{eur(c.total)}</b><em>paliwo {fmtInt(c.fuel ?? 0)} · myto {fmtInt(c.tolls ?? 0)} · praca {fmtInt(c.labor ?? 0)}{c.fees ? ` · przeprawy ${fmtInt(c.fees)}` : ""}</em></div>
+                <div className="kpi"><span>Km pełne / puste</span><b>{fmtInt(c.loaded_km ?? 0)} / {fmtInt(c.empty_km ?? 0)}</b></div>
+                <div className="kpi"><span>Naczepa</span>
+                  <b className={(c.peak_ldm ?? 0) <= route.limits.max_ldm && (c.peak_weight_t ?? 0) <= route.limits.max_weight_t ? "pos" : "neg"}>
+                    {fmtDec1(c.peak_ldm ?? 0)} / {route.limits.max_ldm} LDM</b>
+                  <em>{fmtDec1(c.peak_weight_t ?? 0)} / {route.limits.max_weight_t} t</em></div>
+                {s && <div className="kpi"><span>Terminy</span><b className={s.feasible ? "pos" : "neg"}>{s.feasible ? "w oknach" : `+${s.max_late_h.toFixed(1)} h`}</b>
+                  <em>{(s.total_h / 24).toFixed(1)} dnia · czekanie {s.wait_h.toFixed(0)} h</em></div>}
+              </div>
+            )}
+            {info && (
+              <p className="small">
+                {info.real ? `Trasa po drogach dla ciężarówek (${info.provider}): ${fmtInt(info.km)} km, ${info.hours.toFixed(1)} h jazdy.`
+                  : `Brak routingu po drogach (${info.error || "serwer niedostępny"}) - trasa orientacyjna (linia prosta).`}
+                {info.real && info.straight_legs.length > 0 && ` Odcinki ${info.straight_legs.map((i) => i + 1).join(", ")} liczone linią prostą (serwer tras nie wyznaczył drogi${info.error ? `: ${info.error}` : ""}).`}
+              </p>
+            )}
+            {!!info?.notes?.length && <div className="alert info">Trasę wyznaczono po uproszczeniu zapytania do serwera tras ({info.notes.join("; ")}).</div>}
+            {s && s.late.length > 0 && <div className="alert warn">Plan nie mieści się w oknach czasowych: {s.late.map((l) => `${l.order_id} ${l.kind === "L" ? "załadunek" : "rozładunek"} (+${l.late_h.toFixed(1)} h)`).join("; ")}.</div>}
+            {route.crossings.length > 0 && <p className="small">Wykryte na trasie: {route.crossings.map((x) => x.name).join("; ")}.</p>}
+            <h3>Płatne odcinki trasy (prom / pociąg / tunel / inne)</h3>
+            <p className="small muted">Koszt zwiększa kolumnę Prom/tunel i koszty trasy. Przeprawy wykryte automatycznie są wliczone osobno.</p>
+            <PaidEditor sections={route.paid_sections} kinds={config.paid_kinds} onSave={actions.onSavePaid} />
+          </>
+        )}
+
+        {tab === "stops" && (
+          <>
+            <div className="edit-roads">
+              <div><b>Drogi, którymi jedziemy</b><div className="small muted">Przeciągnij fragment trasy na mapie na inną drogę - trasa i koszty przeliczą się od razu.</div></div>
+              <button className="btn-sm primary" disabled={!route.evaluated} onClick={onEditRoute}>Edytuj drogi na mapie</button>
+            </div>
+            <StopsPanel route={route} fmt={fmt} actions={actions} />
+          </>
+        )}
+        {tab === "orders" && <OrdersPanel route={route} onSave={actions.onOrderData} />}
+
+        {tab === "settings" && (
+          <>
+            <label className="field">Nazwa wariantu<input value={label} maxLength={60} onChange={(e) => setLabel(e.target.value)} /></label>
+            <p className="small muted">Punkt startowy i datę wyjazdu ustawisz w zakładce „Przebieg trasy”.</p>
+            <label className="field">Notatka<textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} /></label>
+            <div className="row-actions"><button className="btn-sm primary" onClick={() => actions.onSaveSettings({ label, note, start_at: route.start_at })}>Zapisz ustawienia</button></div>
+
+            <h3>Kopiowanie</h3>
+            <p className="small muted">Kopia tego wariantu jako nowa trasa tego samego auta w {other === "group" ? "pracy grupowej (widocznej dla wszystkich)" : "pracy osobistej (widocznej tylko dla Ciebie)"}.</p>
+            <div className="row-actions" style={{ justifyContent: "flex-start" }}>
+              <button className="btn-sm" disabled={other === "personal" && !canPersonal} onClick={() => actions.onCopy(other)}>
+                Kopiuj do {other === "group" ? "pracy grupowej" : "pracy osobistej"}</button>
+            </div>
+
+            <h3>Wyczyść wariant</h3>
+            <p className="small muted">Usuwa wszystkie zlecenia i punkty tego wariantu (trasa i inne warianty zostają).</p>
+            <div className="row-actions" style={{ justifyContent: "flex-start" }}>
+              <button className="btn-sm danger" onClick={() => confirm(`Usunąć wszystkie zlecenia i punkty wariantu „${route.label}”?`) && actions.onClear()}>Wyczyść wariant</button>
+            </div>
+          </>
+        )}
+      </aside>
+    </div>
+  );
+}

@@ -1,0 +1,353 @@
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, Bell, CalendarDays, HelpCircle, Inbox, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, Truck, User, Users } from "lucide-react";
+import { ApiError, api, setApiUser } from "./api";
+import { AccountsDialog, PasswordDialog } from "./AccountsDialog";
+import { AddDialog } from "./AddDialog";
+import { AuthScreen, nextUrl } from "./AuthScreen";
+import { CalendarTab } from "./CalendarTab";
+import { OffersTab } from "./OffersTab";
+import { Ctx } from "./ctx";
+import { RouteDrawer } from "./Drawer";
+import { RoutesTable } from "./RoutesTable";
+import { VehiclesDialog } from "./VehiclesDialog";
+import { buildRows, type TRow } from "./rows";
+import { initials } from "./format";
+import type { PaidSection, RouteSheet, Scope } from "./types";
+
+// ciężkie widoki z mapą (Leaflet) i wykresami ładują się dopiero przy pierwszym użyciu - lista tras startuje szybciej
+const MapTab = lazy(() => import("./MapTab").then((m) => ({ default: m.MapTab })));
+const RouteEditor = lazy(() => import("./RouteEditor").then((m) => ({ default: m.RouteEditor })));
+const CompareDialog = lazy(() => import("./CompareDialog").then((m) => ({ default: m.CompareDialog })));
+const Loading = () => <div className="empty">Ładowanie widoku…</div>;
+
+function usePersisted<T>(key: string, init: T): [T, (v: T) => void] {
+  const [v, setV] = useState<T>(() => {
+    try { const s = localStorage.getItem(key); return s === null ? init : (JSON.parse(s) as T); } catch { return init; }
+  });
+  return [v, (n: T) => { setV(n); try { localStorage.setItem(key, JSON.stringify(n)); } catch { /* brak dostępu do pamięci przeglądarki */ } }];
+}
+
+interface Toast { id: number; level: "ok" | "warn" | "err"; text: string }
+type Tab = "lista" | "zlecenia" | "kalendarz" | "mapa";
+
+export default function App() {
+  const qc = useQueryClient();
+  const urlUser = new URLSearchParams(location.search).get("u") ?? "";
+  const [user, setUser] = usePersisted<string>("ltl_user", urlUser);
+  const [scope, setScope] = usePersisted<Scope>("ltl_scope", "group");
+  const [fmt, setFmt] = usePersisted<string>("ltl_fmt", "");
+  const [vehicleId, setVehicleId] = usePersisted<number | null>("ltl_vehicle", null);
+  const [selected, setSelected] = useState<Record<number, number>>({});
+  const [tab, setTab] = useState<Tab>("lista");
+  const [drawerRoute, setDrawerRoute] = useState<number | null>(null);
+  const [addFor, setAddFor] = useState<number | "new" | null>(null);
+  const [compareRoute, setCompareRoute] = useState<number | null>(null);
+  const [editRoute, setEditRoute] = useState<number | null>(null);
+  const [vehiclesOpen, setVehiclesOpen] = useState(false);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [userMenu, setUserMenu] = useState(false);
+
+  const toast = useCallback((level: Toast["level"], text: string) => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t, { id, level, text }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), level === "ok" ? 3500 : 7000);
+  }, []);
+
+  const session = useQuery({ queryKey: ["session"], queryFn: api.session });
+  const authed = session.data?.authenticated ?? false;
+  const account = session.data?.user ?? null;                        // zalogowane konto (null w trybie otwartym)
+  setApiUser(account ? "" : user);                                   // z kontem tożsamość ustala serwer (ciasteczko), nie nagłówek
+  const config = useQuery({ queryKey: ["config", fmt], queryFn: () => api.config(fmt || undefined), enabled: authed });
+  const effFmt = config.data?.format ?? fmt;
+  const needName = scope === "personal" && !account && !user.trim();
+  const vehicles = useQuery({ queryKey: ["vehicles", scope, user], queryFn: () => api.vehicles(scope), enabled: authed && !needName,
+    refetchInterval: 15000 });
+  const vehicleList = vehicles.data ?? [];
+  const vid = vehicleList.find((v) => v.id === vehicleId)?.id ?? vehicleList[0]?.id ?? null;
+  const selStr = Object.entries(selected).map(([r, v]) => `${r}:${v}`).join(",");
+  const fleet = useQuery({
+    queryKey: ["fleet", vid, scope, user, effFmt, selStr],
+    queryFn: () => api.fleet(vid!, scope, effFmt, selStr),
+    enabled: authed && !needName && vid !== null && !!config.data,
+    // poprzednie dane zostają na ekranie tylko przy odświeżeniu tego samego auta i trybu (nie pokazujemy tras z innego trybu/auta)
+    placeholderData: (prev, prevQuery) => (prevQuery && prevQuery.queryKey[1] === vid && prevQuery.queryKey[2] === scope && prevQuery.queryKey[3] === user ? prev : undefined),
+    refetchInterval: 8000,                                    // zmiany innych osób (praca grupowa) pojawiają się same
+  });
+  const routes: RouteSheet[] = fleet.data?.routes ?? [];
+  const rows = useMemo(() => buildRows(routes), [routes]);
+  const vehicle = vehicleList.find((v) => v.id === vid);
+
+  useEffect(() => { document.title = "Trasy/Zlecenia - Symulator tras LTL"; }, []);
+  // konto ma własny format ustawień: po zalogowaniu (zmianie konta) przełączamy się na niego
+  useEffect(() => { if (account) setFmt(account.format_name); }, [account?.username]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // strona /login otwarta przez zalogowanego (np. z linku w Kalkulatorze): wróć od razu pod adres z ?next=
+  useEffect(() => { if (authed && location.pathname === "/login") location.href = nextUrl() ?? "/"; }, [authed]);
+
+  /** Wykonuje zmianę; konflikt wersji (ktoś zapisał wcześniej) = ostrzeżenie i odświeżenie. */
+  const run = useCallback(async (fn: () => Promise<unknown>, ok?: string) => {
+    try {
+      await fn();
+      if (ok) toast("ok", ok);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) { qc.invalidateQueries({ queryKey: ["session"] }); }
+      else if (e instanceof ApiError && e.conflict) toast("warn", `${e.message}. Wczytano najnowszą wersję - ponów zmianę.`);
+      else toast("err", e instanceof Error ? e.message : String(e));
+    } finally {
+      qc.invalidateQueries({ queryKey: ["fleet"] });
+      qc.invalidateQueries({ queryKey: ["vehicles"] });
+      qc.invalidateQueries({ queryKey: ["map"] });
+      qc.invalidateQueries({ queryKey: ["compare"] });
+    }
+  }, [qc, toast]);
+
+  // Zmiany wariantu idą po kolei (jedna po drugiej) i każda używa wersji zwróconej przez poprzednią - dzięki temu dwie szybkie
+  // zmiany tej samej osoby (np. status i termin płatności) nie kończą się fałszywym konfliktem wersji.
+  const queues = useRef<Record<number, Promise<unknown>>>({});
+  const versions = useRef<Record<number, number>>({});
+  const mutate = useCallback((r: RouteSheet, call: (version: number) => Promise<{ version: number }>, ok?: string) =>
+    run(() => {
+      const next = (queues.current[r.variant_id] ?? Promise.resolve()).catch(() => undefined).then(async () => {
+        const res = await call(Math.max(r.version, versions.current[r.variant_id] ?? 0));
+        versions.current[r.variant_id] = res.version;
+        return res;
+      });
+      queues.current[r.variant_id] = next;
+      return next;
+    }, ok), [run]);
+
+  /** Dodanie zleceń z listy wyszukiwania jednym kliknięciem: do wybranej trasy (kolejka wersji) albo do nowej trasy. */
+  const addFromPool = useCallback(async (target: number | "new", orderIds: string[]): Promise<number | null> => {
+    const r = target === "new" ? undefined : routes.find((x) => x.route_id === target);
+    const what = orderIds.length === 1 ? `Dodano zlecenie ${orderIds[0]}` : `Dodano zlecenia (${orderIds.length})`;
+    if (r) {
+      await mutate(r, (v) => api.addOrders(r.variant_id, v, orderIds, [], effFmt, scope), `${what} do ${r.code}.`);
+      qc.invalidateQueries({ queryKey: ["pool"] });
+      return null;
+    }
+    let newId: number | null = null;
+    await run(async () => {
+      const created = await api.createRoute(vid!, scope);
+      newId = created.route_id;
+      await api.addOrders(created.variant_id, 1, orderIds, [], effFmt, scope);
+    }, `${what} do nowej trasy.`);
+    return newId;
+  }, [routes, mutate, run, effFmt, scope, vid, qc]);
+
+  const ctx = useMemo(() => config.data && ({
+    config: config.data,
+    onEdit: (row: TRow, field: string, value: string | number | boolean | null) =>
+      mutate(row.route, (v) => api.editOrders(row.route.variant_id, v, [{ order_id: row.orderId, [field]: value }], scope)),
+    onOpenRoute: (row: TRow) => setDrawerRoute(row.route.route_id),
+    onSavePaid: (r: RouteSheet, sections: PaidSection[]) =>
+      mutate(r, (v) => api.paidSections(r.variant_id, v, sections, scope), "Zapisano płatne odcinki."),
+    dispatchers: [...new Set(routes.flatMap((r) => r.children.map((c) => String(c["Dyspozytor"] ?? ""))).concat(user.trim() ? [user.trim()] : []).filter(Boolean))],
+    onSelectVariant: (routeId: number, variantId: number) => setSelected((s) => ({ ...s, [routeId]: variantId })),
+  }), [config.data, run, mutate, scope, routes, user]);
+
+  // Esc zamyka najwyższe okno: edytor trasy, porównanie, dodawanie, pojazdy, konta, hasło albo szufladę trasy
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || (e.target as HTMLElement | null)?.closest?.(".leaflet-container")) return;
+      if (editRoute !== null) setEditRoute(null);
+      else if (compareRoute !== null) setCompareRoute(null);
+      else if (addFor !== null) setAddFor(null);
+      else if (vehiclesOpen) setVehiclesOpen(false);
+      else if (accountsOpen) setAccountsOpen(false);
+      else if (passwordOpen) setPasswordOpen(false);
+      else if (drawerRoute !== null) setDrawerRoute(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [editRoute, compareRoute, addFor, vehiclesOpen, accountsOpen, passwordOpen, drawerRoute]);
+
+  if (session.isLoading) return <div className="boot">Ładowanie…</div>;
+  if (session.data && !authed) return <AuthScreen session={session.data} onDone={() => qc.invalidateQueries({ queryKey: ["session"] })} />;
+
+  const drawer = routes.find((r) => r.route_id === drawerRoute);
+  // Kalkulator to osobna aplikacja (Streamlit, port 8501 - ten sam serwer); format ustawień przekazujemy w adresie
+  const calcBase = config.data?.calculator_url || `${location.protocol}//${location.hostname}:8501`;
+  const calcUrl = `${calcBase.replace(/\/$/, "")}/?f=${encodeURIComponent(effFmt || "")}`;
+
+  const rowMenu = (t: TRow, close: () => void) => {
+    const r = t.route;
+    const item = (label: string, fn: () => void, danger = false) =>
+      <button key={label} className={`menu-item ${danger ? "danger" : ""}`} onClick={() => { close(); fn(); }}>{label}</button>;
+    if (t.kind === "order") {
+      return [
+        item("Szczegóły trasy", () => setDrawerRoute(r.route_id)),
+        item("Usuń zlecenie z trasy", () => confirm(`Usunąć zlecenie ${t.orderId} z trasy ${r.code}?`) &&
+          mutate(r, (v) => api.removeOrder(r.variant_id, t.orderId!, v, scope), "Usunięto zlecenie z trasy."), true),
+      ];
+    }
+    const pos = routes.findIndex((x) => x.route_id === r.route_id);
+    return [
+      item("Szczegóły i koszty", () => setDrawerRoute(r.route_id)),
+      item("Dodaj zlecenie do tej trasy", () => setAddFor(r.route_id)),
+      item("Edytuj przebieg trasy (drogi na mapie)", () => setEditRoute(r.route_id)),
+      item("Porównanie wariantów", () => setCompareRoute(r.route_id)),
+      item("Nowy wariant (kopia tego)", () => run(async () => {
+        const v = await api.addVariant(r.route_id, r.variant_id, scope);
+        setSelected((s) => ({ ...s, [r.route_id]: v.variant_id }));
+      }, "Dodano wariant.")),
+      r.variant_id !== r.active_variant_id ? item("Ustaw ten wariant jako aktywny", () => run(() => api.activate(r.route_id, r.variant_id), "Wariant aktywny.")) : null,
+      r.variants.length > 1 ? item("Usuń ten wariant", () => confirm(`Usunąć wariant „${r.label}”?`) &&
+        run(async () => { await api.deleteVariant(r.variant_id); setSelected((s) => { const n = { ...s }; delete n[r.route_id]; return n; }); }, "Usunięto wariant."), true) : null,
+      pos > 0 ? item("Przesuń trasę wcześniej", () => run(() => api.moveRoute(r.route_id, -1))) : null,
+      pos < routes.length - 1 ? item("Przesuń trasę później", () => run(() => api.moveRoute(r.route_id, 1))) : null,
+      item("Usuń trasę", () => confirm(`Usunąć trasę ${r.code} razem ze wszystkimi wariantami?`) &&
+        run(() => api.deleteRoute(r.route_id), "Usunięto trasę."), true),
+    ];
+  };
+
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <div className="top-left">
+          <a className="back-link" href={calcUrl} title="Wróć do Kalkulatora (wyszukiwanie doładunków)"><ArrowLeft size={16} /> Kalkulator</a>
+          <div className="top-title"><Search size={16} /> <b>Trasy/Zlecenia</b></div>
+        </div>
+        <div className="top-right">
+          <div className="seg" title="Praca osobista widoczna jest tylko dla Ciebie (po imieniu); grupowa - dla całej firmy.">
+            <button className={scope === "personal" ? "on" : ""} onClick={() => setScope("personal")}>Osobista</button>
+            <button className={scope === "group" ? "on" : ""} onClick={() => setScope("group")}>Grupowa</button>
+          </div>
+          {account ? (
+            <div className="pop-wrap">
+              <button className="user-chip" onClick={() => setUserMenu(!userMenu)} title="Konto">
+                <span className="avatar">{initials(account.display_name)}</span>{account.display_name}
+              </button>
+              {userMenu && (
+                <div className="popover right" onMouseLeave={() => setUserMenu(false)}>
+                  <div className="small muted pad">Zalogowano jako <b>{account.username}</b> ({account.role === "admin" ? "administrator" : "użytkownik"})</div>
+                  <button className="menu-item" onClick={() => { setUserMenu(false); setPasswordOpen(true); }}><KeyRound size={14} /> Zmień hasło</button>
+                  {account.role === "admin" && <button className="menu-item" onClick={() => { setUserMenu(false); setAccountsOpen(true); }}><Users size={14} /> Konta użytkowników{!!session.data?.pending_count && <span className="badge-count">{session.data.pending_count}</span>}</button>}
+                  <button className="menu-item" onClick={async () => { await api.logout(); qc.invalidateQueries({ queryKey: ["session"] }); }}><LogOut size={14} /> Wyloguj</button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <label className="user-box"><User size={15} /><input placeholder="Twoje imię" value={user} onChange={(e) => setUser(e.target.value)} /></label>
+          )}
+          <select className="sel" value={effFmt} onChange={(e) => setFmt(e.target.value)} title="Format ustawień (koszty i silnik tras)">
+            {(config.data?.formats ?? []).map((f) => <option key={f}>{f}</option>)}
+          </select>
+          <button className="icon-btn outline" title="Koszty: paliwo, spalanie, myto i dzień pracy bierzemy z formatu ustawień Kalkulatora"><HelpCircle size={16} /></button>
+          <button className="icon-btn outline"><Bell size={16} /></button>
+        </div>
+      </header>
+
+      <main className="page">
+        <nav className="crumbs"><a>Pulpit</a> <span>/</span> Trasy/Zlecenia</nav>
+        <div className="page-head">
+          <div>
+            <h1>Trasy/Zlecenia</h1>
+            <p>Planuj trasy, warianty i marżę każdego zlecenia z jednej listy.</p>
+          </div>
+          <div className="head-actions">
+            <button className="btn" onClick={() => setVehiclesOpen(true)}><Truck size={16} /> Pojazdy</button>
+            <button className="btn" disabled={!vehicle} onClick={() => run(() => api.createRoute(vid!, scope), "Utworzono nową trasę.")}><Plus size={16} /> Nowa trasa</button>
+            <button className="btn primary" disabled={!vehicle} onClick={() => setAddFor(routes[routes.length - 1]?.route_id ?? "new")}><Plus size={16} /> Dodaj zlecenie</button>
+          </div>
+        </div>
+
+        <div className="vehicle-bar">
+          <label>Auto
+            <select className="sel wide" value={vid ?? ""} onChange={(e) => { setVehicleId(Number(e.target.value)); setSelected({}); }}>
+              {vehicleList.map((v) => <option key={v.id} value={v.id}>{v.name} · tras: {v.n_routes} · zleceń: {v.n_orders}</option>)}
+            </select>
+          </label>
+          {vehicle && <span className="small muted">Limit {vehicle.max_ldm} LDM / {vehicle.max_weight_t} t · start: {[vehicle.start_country, vehicle.start_postal, vehicle.start_city].filter(Boolean).join(" ") || "—"}</span>}
+          {fleet.isFetching && <span className="small muted">Odświeżanie…</span>}
+          {fleet.isError && fleet.data && <span className="small neg">Brak połączenia z serwerem - pokazuję ostatnio wczytane dane.</span>}
+        </div>
+
+        <div className="tabs">
+          <button className={tab === "lista" ? "on" : ""} onClick={() => setTab("lista")}><List size={15} /> Lista</button>
+          <button className={tab === "zlecenia" ? "on" : ""} onClick={() => setTab("zlecenia")}><Inbox size={15} /> Zlecenia z wyszukiwania</button>
+          <button className={tab === "kalendarz" ? "on" : ""} onClick={() => setTab("kalendarz")}><CalendarDays size={15} /> Kalendarz</button>
+          <button className={tab === "mapa" ? "on" : ""} onClick={() => setTab("mapa")}><MapIcon size={15} /> Mapa</button>
+        </div>
+
+        {needName ? <div className="card"><div className="empty">Wpisz swoje imię (u góry), aby korzystać z pracy osobistej.</div></div>
+          : vehicles.isSuccess && vehicleList.length === 0 ? (
+            <div className="card"><div className="empty">Najpierw dodaj pojazdy. <button className="btn-sm primary" onClick={() => setVehiclesOpen(true)}>Dodaj auto</button></div></div>
+          ) : fleet.isError && !fleet.data ? <div className="card"><div className="empty">Nie udało się wczytać tras: {(fleet.error as Error).message}</div></div>
+          : (
+            <>
+              {tab === "lista" && ctx && (
+                <Ctx.Provider value={ctx}>
+                  <datalist id="dispatchers">{ctx.dispatchers.map((d) => <option key={d} value={d} />)}</datalist>
+                  {routes.length === 0 && fleet.isSuccess && <div className="hint">To auto nie ma jeszcze tras. Użyj „Nowa trasa” albo „Dodaj zlecenie”.</div>}
+                  <RoutesTable rows={rows} onOpen={(t) => setDrawerRoute(t.route.route_id)} rowMenu={rowMenu} notify={toast}
+                    onExportXlsx={() => run(async () => {
+                      const blob = await api.exportFleet(vid!, scope, effFmt, selStr);
+                      const a = document.createElement("a");
+                      a.href = URL.createObjectURL(blob);
+                      a.download = `trasy_${(vehicle?.name ?? "auto").replace(/[^A-Za-z0-9]+/g, "_")}_${new Date().toISOString().slice(0, 10)}.xlsx`;
+                      a.click();
+                      URL.revokeObjectURL(a.href);
+                    }, "Pobrano plik Excel.")} />
+                </Ctx.Provider>
+              )}
+              {tab === "zlecenia" && <OffersTab routes={routes} fmt={effFmt} busy={!vehicle} onAdd={addFromPool} />}
+              {tab === "kalendarz" && <CalendarTab routes={routes} />}
+              {tab === "mapa" && <Suspense fallback={<Loading />}><MapTab routes={routes} fmt={effFmt} onEdit={setEditRoute} /></Suspense>}
+            </>
+          )}
+      </main>
+
+      {drawer && config.data && (
+        <RouteDrawer route={drawer} config={config.data} fmt={effFmt} scope={scope} canPersonal={!!account || !!user.trim()}
+          onClose={() => setDrawerRoute(null)} onCompare={() => { setDrawerRoute(null); setCompareRoute(drawer.route_id); }}
+          onEditRoute={() => { setDrawerRoute(null); setEditRoute(drawer.route_id); }}
+          actions={{
+            onSavePaid: (s) => mutate(drawer, (v) => api.paidSections(drawer.variant_id, v, s, scope), "Zapisano płatne odcinki."),
+            onSaveSettings: (b) => mutate(drawer, (v) => api.settings(drawer.variant_id, v, b, scope), "Zapisano ustawienia wariantu."),
+            onStops: (order, remove, notes) => mutate(drawer, (v) => api.setStops(drawer.variant_id, v, order, remove, notes, scope), "Zapisano kolejność punktów."),
+            onStart: (b) => mutate(drawer, (v) => api.setStart(drawer.variant_id, v, b, effFmt, scope), "Zapisano punkt startowy i wyjazd."),
+            onWaypoint: (w) => mutate(drawer, (v) => api.addWaypoint(drawer.variant_id, v, w, effFmt, scope), "Dodano punkt dodatkowy."),
+            onOrderData: (oid, f) => mutate(drawer, (v) => api.orderData(drawer.variant_id, oid, v, f, effFmt, scope), "Zapisano dane zlecenia."),
+            onClear: () => mutate(drawer, (v) => api.clearVariant(drawer.variant_id, v, scope), "Wyczyszczono wariant."),
+            onCopy: (to) => run(() => api.copyVariant(drawer.variant_id, to, scope), to === "group" ? "Skopiowano do pracy grupowej." : "Skopiowano do pracy osobistej."),
+          }} />
+      )}
+      {addFor !== null && (
+        <AddDialog routes={routes} fmt={effFmt} defaultRouteId={addFor} onClose={() => setAddFor(null)}
+          onSubmit={(target, orderIds, manual) => {
+            setAddFor(null);
+            run(async () => {
+              let t = target;
+              if (!t) {
+                const created = await api.createRoute(vid!, scope);
+                t = { variantId: created.variant_id, version: 1 };
+              }
+              await api.addOrders(t.variantId, t.version, orderIds, manual, effFmt, scope);
+            }, "Dodano zlecenia.");
+          }} />
+      )}
+      {editRoute !== null && routes.find((r) => r.route_id === editRoute) && (() => {
+        const r = routes.find((x) => x.route_id === editRoute)!;
+        return <Suspense fallback={<div className="modal-shade"><div className="modal"><Loading /></div></div>}>
+          <RouteEditor route={r} fmt={effFmt} onClose={() => setEditRoute(null)}
+            onVia={(ev) => mutate(r, (v) => api.via(r.variant_id, v, ev, effFmt, scope))}
+            onRecalc={() => run(async () => { await api.recalc(r.variant_id); }, "Trasa przeliczona ponownie.")} /></Suspense>;
+      })()}
+      {compareRoute !== null && (
+        <Suspense fallback={<div className="modal-shade"><div className="modal"><Loading /></div></div>}>
+          <CompareDialog routeId={compareRoute} code={routes.find((r) => r.route_id === compareRoute)?.code ?? ""} fmt={effFmt}
+            onClose={() => setCompareRoute(null)} onSelect={(variantId) => setSelected((s) => ({ ...s, [compareRoute]: variantId }))} /></Suspense>
+      )}
+      {vehiclesOpen && (
+        <VehiclesDialog vehicles={vehicleList} onClose={() => setVehiclesOpen(false)}
+          onSave={(d, id) => run(() => api.saveVehicle(d, id), "Zapisano pojazd.")}
+          onRetire={(id) => run(() => api.retireVehicle(id), "Wycofano pojazd.")} />
+      )}
+      {accountsOpen && config.data && <AccountsDialog formats={config.data.formats} onClose={() => { setAccountsOpen(false); qc.invalidateQueries({ queryKey: ["session"] }); }} notify={toast} />}
+      {passwordOpen && <PasswordDialog onClose={() => setPasswordOpen(false)} notify={toast} />}
+      <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.level}`}>{t.text}</div>)}</div>
+    </div>
+  );
+}

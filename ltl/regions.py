@@ -22,11 +22,13 @@ SWITZERLAND = [
 ]
 
 
-def in_switzerland(lat, lon) -> np.ndarray:
-    """Test punkt-w-wielokącie (ray casting), wektorowo dla tablic współrzędnych."""
-    lat, lon = np.atleast_1d(np.asarray(lat, float)), np.atleast_1d(np.asarray(lon, float))
-    py = np.array([p[0] for p in SWITZERLAND])
-    px = np.array([p[1] for p in SWITZERLAND])
+_SW_Y = np.array([p[0] for p in SWITZERLAND])
+_SW_X = np.array([p[1] for p in SWITZERLAND])
+_SW_BOX = (_SW_Y.min(), _SW_Y.max(), _SW_X.min(), _SW_X.max())
+
+
+def _ray_cast(lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
+    py, px = _SW_Y, _SW_X
     inside = np.zeros(lat.shape, bool)
     j = len(px) - 1
     for i in range(len(px)):
@@ -34,6 +36,18 @@ def in_switzerland(lat, lon) -> np.ndarray:
             lon < (px[j] - px[i]) * (lat - py[i]) / (py[j] - py[i] + 1e-12) + px[i])
         inside ^= cond
         j = i
+    return inside
+
+
+def in_switzerland(lat, lon) -> np.ndarray:
+    """Test punkt-w-wielokącie (ray casting), wektorowo dla tablic współrzędnych. Najpierw tani test prostokąta otaczającego:
+    trasy prawie nigdy nie leżą w Szwajcarii, więc pełny test robimy tylko dla nielicznych punktów w prostokącie."""
+    lat, lon = np.atleast_1d(np.asarray(lat, float)), np.atleast_1d(np.asarray(lon, float))
+    y0, y1, x0, x1 = _SW_BOX
+    near = (lat >= y0) & (lat <= y1) & (lon >= x0) & (lon <= x1)
+    inside = np.zeros(lat.shape, bool)
+    if near.any():
+        inside[near] = _ray_cast(lat[near], lon[near])
     return inside
 
 

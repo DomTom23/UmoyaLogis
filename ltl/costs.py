@@ -9,8 +9,8 @@ from dataclasses import dataclass
 class CostParams:
     day_cost_eur: float = 300.0        # auto + kierowca za dzień pracy
     avg_speed_kmh: float = 65.0
-    fuel_l_per_100km: float = 30.0
-    fuel_price_eur: float = 1.55
+    fuel_l_per_100km: float = 27.0
+    fuel_price_eur: float = 1.70
     toll_eur_per_km: float = 0.20
     max_drive_h_day: float = 9.0       # limit jazdy na dobę
     max_drive_h_week: float = 56.0     # limit jazdy na tydzień
@@ -19,6 +19,11 @@ class CostParams:
     channel_crossing_eur: float = 0.0  # opłata za Eurotunel / prom przez La Manche (za jedną przeprawę)
     alpine_tunnel_eur: float = 0.0     # opłata za płatny tunel alpejski (za jeden tunel)
     waypoint_stop_h: float = 0.0       # postój w każdym obowiązkowym punkcie dodatkowym
+
+
+def weekly_rest_days(weekly_rest_h: float) -> float:
+    """Tygodniowy odpoczynek w pełnych dobach (45 h = 2 doby): jeden model czasu dla kosztów i harmonogramu."""
+    return float(max(0, math.ceil(weekly_rest_h / 24.0 - 1e-9)))
 
 
 def trip_time(distance_km: float, n_stops: int, p: CostParams, extra_h: float = 0.0) -> dict:

@@ -1,0 +1,235 @@
+Firma
+Miejsce początkowe
+
+Miejsce docelowe
+
+
+
+Typy nadwozia
+
+km
+
+
+Opis pojazdu
+
+"Omega Logistic" Daniel Kowalski
+GB
+LL48 6 
+Blaenau Ffestiniog
+03.12 +5
+PL
+33-380 
+Krynica-Zdrój
+04.12 +5
+29,00
+13,60
+Plandeka, Firanka (Tautliner), Mega
+2181
+5000,00 EUR
+1/1
+-
+Nie
+"Omega Logistic" Daniel Kowalski
+GB
+LL48 6 
+Blaenau Ffestiniog
+03.12 +5
+SK
+082 21 
+Veľký Šariš
+04.12 +7
+29,00
+10,00
+Niskopodwoziówka, Ciężarówka specjalistyczna, Plandeka, Firanka (Tautliner), Platforma, Mega, Naczepa niskopodwoziowa semi
+2259
+5000,00 EUR
+1/1
+-
+Nie
+KingsCote Rojay Ltd
+GB
+SA11 3 
+Neath
+03.12
+CZ
+301 00 
+Plzeň
+08.12
+24,00
+13,60
+Plandeka
+1479
+2000,00 EUR
+1/1
+-
+Nie
+ADI-TRANS sp. z o.o.
+GB
+OX1 3 
+Oksford
+03.12 +4
+IE
+1 
+Dublin
+04.12 +4
+20,00
+13,60
+Plandeka, Jumbo, Firanka (Tautliner), Mega
+515
+1800,00 EUR
+1/1
+-
+Nie
+Imo Logistics sp. z o.o.
+GB
+WN1 1 
+Wigan
+03.12 +4
+PL
+05-830 
+Nadarzyn
+07.12 +3
+1,35
+2,00
+Plandeka, Firanka (Tautliner)
+1965
+1000,00 EUR
+1/1
+-
+Nie
+MXS Logistics Ltd
+GB
+ST6 2 
+Stoke-on-Trent (Hot Lane Industrial Estate)
+03.12
+GB
+RM7 9 
+Romford (Romford)
+03.12
+15,00
+13,60
+Plandeka
+285
+500,00 EUR
+1/1
+-
+Nie
+A. F. B. LOGISTICS Ltd
+GB
+WN8 9PT 
+Skelmersdale (Holland Moor)
+03.12
+GB
+MK6 4BB 
+Milton Keynes (Ashland)
+04.12
+18,00
+13,60
+Plandeka, Firanka (Tautliner), Mega
+259
+500,00 GBP
+1/1
+-
+Nie
+DSV Road A/S
+GB
+WF5 
+Ossett
+03.12 +1
+GB
+CT21 
+Folkestone
+04.12
+5,00
+1,80
+Plandeka
+456
+300,00 EUR
+2/1
+-
+Nie
+Liquid Logistics Group Ltd
+GB
+YO26 4 
+York
+03.12 +1
+FR
+66500 
+Prades
+07.12 +3
+0,81
+5,10
+Plandeka
+1661
+-
+1/1
+-
+Nie
+Derrys Ltd
+GB
+TF3 2 
+Telford
+03.12
+IE
+ 
+Ballinasloe (Portumna Demesne)
+04.12
+15,00
+13,60
+Plandeka, Skrzynia
+515
+-
+1/1
+-
+Nie
+DEDICATED LOGISTICS SPECIALISTS LIMITED
+GB
+M44 5 
+Manchester (Cadishead)
+03.12
+IT
+27015 
+Landriano
+07.12 +1
+24,00
+13,60
+Plandeka
+1603
+-
+1/1
+ADR
+Nie
+Tirolia-Spedition Gesellschaft m.b.H.
+GB
+NN143 
+Kettering
+03.12
+NO
+9360 
+Bardu
+09.12
+24,00
+13,60
+Plandeka
+3497
+-
+1/1
+Rozsuwany dach, Firanka
+Nie
+ANTS - IN GmbH
+GB
+M2 6AA 
+Manchester
+03.12 +4
+IT
+34100 
+Trieste
+09.12 +1
+20,00
+13,00
+Jumbo, Chłodnia, Firanka (Tautliner), Skrzynia, Izoterma, Mega
+1971
+1,00 EUR
+1/1
+-
+Nie

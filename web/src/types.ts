@@ -1,0 +1,63 @@
+export type Cell = string | number | boolean | null;
+export type Row = Record<string, Cell>;
+export interface Child extends Row { order_id: string }
+
+export interface VariantInfo { id: number; label: string; n_orders: number; active: boolean }
+export interface PaidSection { kind: string; name: string; cost_eur: number }
+
+export interface RouteSheet {
+  route_id: number; code: string; seq: number; active_variant_id: number | null; variants: VariantInfo[];
+  variant_id: number; label: string; version: number; updated_by: string; updated_at: string; note: string;
+  start_at: string | null; row: Row; children: Child[]; evaluated: boolean; why: string; problems: string[];
+  route_info: { km: number; hours: number; provider: string; real: boolean; error: string; straight_legs: number[]; notes?: string[] } | null;
+  cost: Record<string, number | null> | null;
+  schedule: { feasible: boolean; max_late_h: number; wait_h: number; rest_h: number; start: string; end: string; total_h: number;
+              late: { order_id: string; kind: string; late_h: number }[] } | null;
+  crossings: { kind: string; name: string }[]; paid_sections: PaidSection[];
+  orders: Record<string, string | number | null>[];
+  end: { place: string; date: string | null }; limits: { max_ldm: number; max_weight_t: number };
+}
+
+export interface Vehicle {
+  id: number; name: string; note: string; body: string; max_ldm: number; max_weight_t: number;
+  start_country: string; start_postal: string; start_city: string; n_routes: number; n_orders: number;
+}
+export interface Account {
+  id: number; username: string; display_name: string; format_name: string; role: "admin" | "user"; active: boolean;
+  created_at: string; last_login: string | null; pending?: boolean;
+}
+export type RegistrationMode = "approval" | "code" | "closed";
+export interface SessionInfo {
+  mode: "open" | "setup" | "login"; authenticated: boolean; user: Account | null;
+  registration?: RegistrationMode; pending_count?: number;
+}
+export interface RegistrationSettings { mode: RegistrationMode; code_set: boolean; pending_count: number }
+export interface Config {
+  formats: string[]; format: string; calculator_url: string; user: Account | null; pay_statuses: string[]; pay_terms: number[]; paid_kinds: string[];
+  settings: { fuel_price_eur: number; fuel_l_per_100km: number; day_cost_eur: number; toll_eur_per_km: number;
+              avg_speed_kmh: number; provider: string };
+}
+export interface PoolOrder {
+  id: string; client?: string; start_country: string; start_postal: string; start_city?: string; end_country: string;
+  end_postal: string; end_city?: string; load_date?: string; unload_date?: string; ldm: number; weight_t: number;
+  price_eur: number; price_used_eur?: number; distance_km?: number | null; distance_est_km?: number | null; profit_single_eur?: number | null;
+}
+export interface MapData {
+  stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];
+  legs: [number, number][][]; vias: { id: number; leg: number; lat: number; lon: number }[]; straight_legs?: number[]; error?: string; notes?: string[]; why: string;
+}
+export type Scope = "group" | "personal";
+export interface TableView {
+  visibility: Record<string, boolean>; filters: { id: string; value: unknown }[]; sorting: { id: string; desc: boolean }[]; pageSize: number;
+}
+export interface SavedView { name: string; data: TableView; is_default: boolean }
+export interface StopRow {
+  index: number; kind: "L" | "U" | "W"; order_id: string; place: string; note: string; client: string; date: string | null;
+  info: Record<string, string | number | null>;
+}
+export interface StartInfo {
+  custom: boolean; start_at: string | null; auto_depart: string | null; country: string; postal: string; city: string; place: string;
+  vehicle: string; prev_end: { country: string; postal: string; city: string } | null;
+}
+export interface StopsData { stops: StopRow[]; problems: string[]; evaluated: boolean; why: string; start: StartInfo }
+export interface CompareData { route_id: number; code: string; active_variant_id: number | null; variants: RouteSheet[] }

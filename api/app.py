@@ -1,0 +1,792 @@
+"""API Workspace (FastAPI) dla frontendu React. Uruchomienie: ``uvicorn api.app:app --port 8502``.
+
+Dane i obliczenia pochodzą z modułów ``ltl`` (ta sama baza SQLite co Kalkulator). Logowanie: konta użytkowników (``ltl.accounts``),
+sesja w ciasteczku ``ltl_session`` wspólnym z Kalkulatorem. Bez kont i bez APP_PASSWORD aplikacja działa otwarcie, a tożsamość
+(tryb osobisty) to imię z nagłówka ``X-User``."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import Response as RawResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from ltl import workspace as ws
+from ltl.export import fleet_to_xlsx
+from ltl.accounts import COOKIE, SESSION_DAYS, Accounts, AuthError, owner_of
+from ltl.storage import InvalidName, NameExists, PlanConflict, Store
+from ltl.ws_service import WorkspaceService, jsonable
+
+app = FastAPI(title="Symulator tras LTL - Workspace API")
+app.add_middleware(GZipMiddleware, minimum_size=1024)      # JSON tras i pliki JS/CSS idą skompresowane (kilka razy mniej danych)
+_service: WorkspaceService | None = None
+
+
+def service() -> WorkspaceService:
+    global _service
+    if _service is None:
+        _service = WorkspaceService(Store(), os.environ.get("VALHALLA_URL"))
+    return _service
+
+
+def reset_service(store: Store | None = None) -> WorkspaceService:
+    """Do testów: podmienia usługę (np. na bazę tymczasową)."""
+    global _service
+    _service = WorkspaceService(store or Store(), os.environ.get("VALHALLA_URL"))
+    return _service
+
+
+# ------------------------------------------------------------------ konta i sesja
+def accounts() -> Accounts:
+    return Accounts(service().store)
+
+
+def _token_of(request: Request) -> str | None:
+    return request.cookies.get(COOKIE)
+
+
+def auth(request: Request) -> dict | None:
+    """Zalogowane konto; None w trybie otwartym (brak kont i APP_PASSWORD). Inaczej 401 (kod ``login`` albo ``setup``)."""
+    acc = accounts()
+    mode = acc.mode()
+    if mode == "open":
+        return None
+    user = acc.user_for_token(_token_of(request)) if mode == "login" else None
+    if user is None:
+        raise HTTPException(401, {"code": mode if mode == "setup" else "login", "message": "Wymagane logowanie"})
+    return user
+
+
+def admin(user: dict | None = Depends(auth)) -> dict | None:
+    if user is not None and user["role"] != "admin":
+        raise HTTPException(403, "Tylko administrator")
+    return user
+
+
+def _set_cookie(response: Response, token: str) -> None:
+    response.set_cookie(COOKIE, token, httponly=True, samesite="lax", max_age=60 * 60 * 24 * SESSION_DAYS, path="/")
+
+
+class LoginBody(BaseModel):
+    username: str
+    password: str
+
+
+class SetupBody(BaseModel):
+    setup_password: str = ""
+    username: str
+    display_name: str
+    password: str
+
+
+@app.get("/api/session")
+def session(request: Request):
+    acc = accounts()
+    mode = acc.mode()
+    user = acc.user_for_token(_token_of(request)) if mode == "login" else None
+    out = {"mode": mode, "authenticated": mode == "open" or user is not None, "user": user}
+    if mode == "login":
+        out["registration"] = acc.registration_mode()                    # approval | code | closed (ekran logowania pokazuje formularz)
+        if user is not None and user["role"] == "admin":
+            out["pending_count"] = acc.pending_count()
+    return out
+
+
+@app.post("/api/login")
+def login(body: LoginBody, request: Request, response: Response):
+    try:
+        user, token = accounts().login(body.username, body.password, request.client.host if request.client else "")
+    except AuthError as e:
+        raise HTTPException(401, {"code": "bad_login", "message": str(e)})
+    _set_cookie(response, token)
+    return {"ok": True, "user": user}
+
+
+@app.post("/api/setup")
+def setup(body: SetupBody, request: Request, response: Response):
+    acc = accounts()
+    try:
+        acc.setup_first_admin(body.setup_password, body.username, body.display_name, body.password)
+        user, token = acc.login(body.username, body.password, request.client.host if request.client else "")
+    except AuthError as e:
+        raise HTTPException(400, {"code": "setup", "message": str(e)})
+    _set_cookie(response, token)
+    return {"ok": True, "user": user}
+
+
+class RegisterBody(BaseModel):
+    username: str
+    display_name: str
+    password: str
+    code: str = ""
+
+
+@app.post("/api/register")
+def register(body: RegisterBody, request: Request, response: Response):
+    """Samodzielne założenie konta. Tryb ``code``: konto działa od razu (logujemy); ``approval``: czeka na administratora."""
+    acc = accounts()
+    client = request.client.host if request.client else ""
+    try:
+        user = acc.register(body.username, body.display_name, body.password, body.code, client)
+        if user["pending"]:
+            return {"ok": True, "pending": True, "user": None}
+        user, token = acc.login(body.username, body.password, client)
+    except AuthError as e:
+        raise HTTPException(400, {"code": "register", "message": str(e)})
+    _set_cookie(response, token)
+    return {"ok": True, "pending": False, "user": user}
+
+
+class RegistrationBody(BaseModel):
+    mode: str
+
+
+@app.get("/api/settings/registration")
+def get_registration(_: dict | None = Depends(admin)):
+    acc = accounts()
+    return {"mode": acc.registration_mode(), "code_set": bool(os.environ.get("APP_PASSWORD")), "pending_count": acc.pending_count()}
+
+
+@app.put("/api/settings/registration")
+def set_registration(body: RegistrationBody, _: dict | None = Depends(admin)):
+    try:
+        accounts().set_registration_mode(body.mode)
+    except AuthError as e:
+        raise HTTPException(400, {"code": "registration", "message": str(e)})
+    return {"mode": body.mode}
+
+
+@app.delete("/api/users/{user_id}/pending")
+def reject_pending(user_id: int, _: dict | None = Depends(admin)):
+    try:
+        accounts().delete_pending(user_id)
+    except AuthError as e:
+        raise HTTPException(400, {"code": "user", "message": str(e)})
+    return {"ok": True}
+
+
+def _safe_next(request: Request, nxt: str) -> str:
+    """Adres powrotu po wylogowaniu/logowaniu: tylko ta sama nazwa hosta (np. Kalkulator na innym porcie) albo ścieżka względna."""
+    if not nxt:
+        return "/"
+    u = urlparse(nxt)
+    if not u.scheme and not u.netloc and nxt.startswith("/") and not nxt.startswith("//"):
+        return nxt
+    host = (request.headers.get("host") or "").rsplit(":", 1)[0]
+    return nxt if u.scheme in ("http", "https") and u.hostname == host else "/"
+
+
+@app.get("/api/logout")
+def logout_redirect(request: Request, next: str = ""):
+    accounts().logout(_token_of(request))
+    r = RedirectResponse(_safe_next(request, next), status_code=303)
+    r.delete_cookie(COOKIE, path="/")
+    return r
+
+
+@app.post("/api/logout")
+def logout(request: Request, response: Response):
+    accounts().logout(_token_of(request))
+    response.delete_cookie(COOKIE, path="/")
+    return {"ok": True}
+
+
+class PasswordBody(BaseModel):
+    old_password: str
+    new_password: str
+
+
+@app.post("/api/me/password")
+def change_password(body: PasswordBody, request: Request, user: dict | None = Depends(auth)):
+    if user is None:
+        raise HTTPException(400, "Konta nie są włączone")
+    acc = accounts()
+    try:
+        acc.login(user["username"], body.old_password)                 # sprawdza stare hasło (z blokadą prób)
+        acc.set_password(user["id"], body.new_password, keep_session=_token_of(request))
+    except AuthError as e:
+        raise HTTPException(400, {"code": "password", "message": str(e)})
+    return {"ok": True}
+
+
+class UserBody(BaseModel):
+    username: str
+    display_name: str
+    password: str
+    role: str = "user"
+    format_name: str | None = None
+
+
+class UserPatch(BaseModel):
+    display_name: str | None = None
+    role: str | None = None
+    active: bool | None = None
+    format_name: str | None = None
+    password: str | None = None
+
+
+@app.get("/api/users")
+def list_users(_: dict | None = Depends(admin)):
+    return accounts().list_users()
+
+
+@app.post("/api/users")
+def create_user(body: UserBody, _: dict | None = Depends(admin)):
+    try:
+        return accounts().create_user(body.username, body.display_name, body.password, body.role, body.format_name)
+    except AuthError as e:
+        raise HTTPException(400, {"code": "user", "message": str(e)})
+
+
+@app.patch("/api/users/{user_id}")
+def update_user(user_id: int, body: UserPatch, _: dict | None = Depends(admin)):
+    acc = accounts()
+    try:
+        u = acc.update_user(user_id, body.display_name, body.role, body.active, body.format_name)
+        if body.password:
+            acc.set_password(user_id, body.password)
+        return u
+    except AuthError as e:
+        raise HTTPException(400, {"code": "user", "message": str(e)})
+
+
+# ------------------------------------------------------------------ błędy
+@app.exception_handler(PlanConflict)
+async def _conflict(_: Request, e: PlanConflict):
+    cur = e.current or {}
+    return JSONResponse(status_code=409, content=jsonable({
+        "code": "conflict" if e.current else "gone",
+        "message": ("Wariant został w międzyczasie zmieniony" + (f" ({cur.get('updated_by') if cur.get('updated_by') not in (None, '', '—') else 'inna osoba'})" if cur else "")
+                    if e.current else "Ten wariant został usunięty"),
+        "current": {"version": cur.get("version"), "updated_by": cur.get("updated_by"), "updated_at": cur.get("updated_at")} if cur else None}))
+
+
+@app.exception_handler(ValueError)
+async def _value_error(_: Request, e: ValueError):
+    return JSONResponse(status_code=400, content={"code": "invalid", "message": str(e)})
+
+
+@app.exception_handler(NameExists)
+async def _name_exists(_: Request, e: NameExists):
+    return JSONResponse(status_code=409, content={"code": "name_exists", "message": str(e)})
+
+
+@app.exception_handler(InvalidName)
+async def _invalid_name(_: Request, e: InvalidName):
+    return JSONResponse(status_code=422, content={"code": "invalid_name", "message": str(e)})
+
+
+# ------------------------------------------------------------------ tożsamość i zakres danych
+class Scope:
+    """Zakres danych i tożsamość: zalogowane konto (nazwa = dyspozytor/podpis, login = właściciel planów osobistych) albo - w trybie
+    otwartym - imię z nagłówka ``X-User`` (frontend koduje je, bo nagłówki HTTP to tylko ASCII)."""
+
+    def __init__(self, request: Request, scope: str = "group", x_user: str = Header(default="")):
+        if scope not in ("group", "personal"):
+            raise HTTPException(422, "scope: group albo personal")
+        self.account = auth(request)
+        self.user, key = owner_of(self.account, unquote(x_user))
+        if scope == "personal" and not self.user:
+            raise HTTPException(400, "Tryb osobisty wymaga imienia")
+        self.scope = scope
+        self.owner = key if scope == "personal" else ""
+        self.key = key
+
+
+def _my_key(request: Request, x_user: str = "") -> str:
+    """Klucz właściciela planów osobistych bieżącego użytkownika (do sprawdzania dostępu do cudzych tras)."""
+    return owner_of(auth(request), unquote(x_user))[1]
+
+
+def _allow(scope: str, owner: str, request: Request) -> None:
+    """Plan osobisty widzi i zmienia tylko jego właściciel; grupowy - każdy zalogowany."""
+    if scope == "personal" and owner != _my_key(request, request.headers.get("x-user", "")):
+        raise HTTPException(403, "To jest plan osobisty innego użytkownika")
+
+
+def _route_scope(route_id: int) -> tuple[str, str]:
+    with service().store._conn() as c:
+        row = c.execute("SELECT scope, owner FROM routes WHERE id=?", (int(route_id),)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Nie ma takiej trasy")
+    return row[0], row[1]
+
+
+def _guard_route(route_id: int, request: Request) -> None:
+    _allow(*_route_scope(route_id), request)
+
+
+def _guard_variant(variant_id: int, request: Request) -> None:
+    row = service().store.get_variant(variant_id)
+    if row is None:
+        raise HTTPException(404, "Nie ma takiego wariantu")
+    _guard_route(row["route_id"], request)
+
+
+def _vehicle(vid: int) -> dict:
+    v = service().vehicle(vid)
+    if v is None:
+        raise HTTPException(404, "Nie ma takiego pojazdu")
+    return v
+
+
+# ------------------------------------------------------------------ konfiguracja, pojazdy
+@app.get("/api/config", dependencies=[Depends(auth)])
+def config(fmt: str | None = None, user: dict | None = Depends(auth)):
+    svc = service()
+    c = svc.ctx(fmt or (user["format_name"] if user else None))
+    return {"formats": svc.formats(), "format": c.fmt, "pay_statuses": list(ws.PAY_STATUSES), "pay_terms": list(ws.PAY_TERMS),
+            "paid_kinds": ["Prom", "Pociąg", "Tunel", "Inny"],
+            "calculator_url": os.environ.get("CALCULATOR_URL", ""), "user": user,
+            "settings": {"fuel_price_eur": c.cost.fuel_price_eur, "fuel_l_per_100km": c.cost.fuel_l_per_100km,
+                         "day_cost_eur": c.cost.day_cost_eur, "toll_eur_per_km": c.cost.toll_eur_per_km,
+                         "avg_speed_kmh": c.cost.avg_speed_kmh, "provider": c.rcfg.provider}}
+
+
+@app.get("/api/vehicles", dependencies=[Depends(auth)])
+def vehicles(scope: Scope = Depends()):
+    svc = service()
+    overview = svc.store.routes_overview(scope.scope, scope.owner)
+    return [{**v, **overview.get(v["id"], {"n_routes": 0, "n_orders": 0})} for v in svc.vehicles()]
+
+
+class VehicleBody(BaseModel):
+    name: str
+    note: str = ""
+    body: str = ""
+    max_ldm: float = 13.6
+    max_weight_t: float = 24.0
+    start_country: str = ""
+    start_postal: str = ""
+    start_city: str = ""
+
+
+@app.post("/api/vehicles", dependencies=[Depends(auth)])
+def create_vehicle(b: VehicleBody):
+    return {"id": service().store.save_vehicle(None, **b.model_dump())}
+
+
+@app.put("/api/vehicles/{vid}", dependencies=[Depends(auth)])
+def update_vehicle(vid: int, b: VehicleBody):
+    _vehicle(vid)
+    service().store.save_vehicle(vid, **b.model_dump())
+    return {"id": vid}
+
+
+@app.delete("/api/vehicles/{vid}", dependencies=[Depends(auth)])
+def retire_vehicle(vid: int):
+    _vehicle(vid)
+    service().store.retire_vehicle(vid)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ trasy auta (lista: trasy z zleceniami)
+@app.get("/api/vehicles/{vid}/fleet", dependencies=[Depends(auth)])
+def fleet(vid: int, fmt: str | None = None, selected: str = "", scope: Scope = Depends()):
+    """Trasy auta po kolei. ``selected`` = ``trasa:wariant,trasa:wariant`` (domyślnie wariant aktywny)."""
+    svc = service()
+    sel = {}
+    for part in filter(None, selected.split(",")):
+        try:
+            r, v = part.split(":")
+            sel[int(r)] = int(v)
+        except ValueError:
+            raise HTTPException(422, "selected: trasa:wariant,...")
+    return {"routes": svc.fleet(svc.ctx(fmt), _vehicle(vid), scope.scope, scope.owner, sel)}
+
+
+@app.get("/api/vehicles/{vid}/export.xlsx", dependencies=[Depends(auth)])
+def export_fleet(vid: int, fmt: str | None = None, selected: str = "", scope: Scope = Depends()):
+    """Excel z trasami auta (wiersz trasy + jej zlecenia, jak w arkuszu), podsumowaniem i płatnymi odcinkami."""
+    from datetime import date as _date
+    from urllib.parse import quote
+    svc = service()
+    sel = {}
+    for part in filter(None, selected.split(",")):
+        try:
+            r, v = part.split(":")
+            sel[int(r)] = int(v)
+        except ValueError:
+            raise HTTPException(422, "selected: trasa:wariant,...")
+    vehicle = _vehicle(vid)
+    routes = svc.fleet(svc.ctx(fmt), vehicle, scope.scope, scope.owner, sel)
+    data = fleet_to_xlsx(vehicle, routes, "osobista" if scope.scope == "personal" else "grupowa", scope.user)
+    safe = "".join(ch if ch.isalnum() else "_" for ch in vehicle["name"]) or "auto"
+    return RawResponse(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       headers={"Content-Disposition": f"attachment; filename=\"trasy_{safe}_{_date.today():%Y-%m-%d}.xlsx\"; "
+                                                       f"filename*=UTF-8''{quote('trasy_' + vehicle['name'] + '.xlsx')}"})
+
+
+@app.post("/api/vehicles/{vid}/routes", dependencies=[Depends(auth)])
+def create_route(vid: int, scope: Scope = Depends()):
+    _vehicle(vid)
+    rid, var = service().store.create_route(scope.scope, scope.owner, vid, by=scope.user or "—")
+    return {"route_id": rid, "variant_id": var}
+
+
+@app.delete("/api/routes/{rid}", dependencies=[Depends(auth)])
+def delete_route(rid: int, request: Request):
+    _guard_route(rid, request)
+    service().store.delete_route(rid)
+    return {"ok": True}
+
+
+class Move(BaseModel):
+    delta: int = Field(ge=-1, le=1)
+
+
+@app.post("/api/routes/{rid}/move", dependencies=[Depends(auth)])
+def move_route(rid: int, b: Move, request: Request):
+    _guard_route(rid, request)
+    service().store.move_route(rid, b.delta)
+    return {"ok": True}
+
+
+class NewVariant(BaseModel):
+    copy_from: int | None = None
+    label: str = ""
+
+
+@app.post("/api/routes/{rid}/variants", dependencies=[Depends(auth)])
+def add_variant(rid: int, b: NewVariant, request: Request, scope: Scope = Depends()):
+    _guard_route(rid, request)
+    svc = service()
+    data = None
+    if b.copy_from:
+        src = svc.store.get_variant(b.copy_from)
+        if src is None or src["route_id"] != rid:
+            raise HTTPException(404, "Nie ma wariantu do skopiowania")
+        data = src["data"]
+    return {"variant_id": svc.store.add_variant(rid, data, label=b.label, by=scope.user or "—")}
+
+
+class Activate(BaseModel):
+    variant_id: int
+
+
+@app.post("/api/routes/{rid}/activate", dependencies=[Depends(auth)])
+def activate(rid: int, b: Activate, request: Request):
+    _guard_route(rid, request)
+    service().store.set_active_variant(rid, b.variant_id)
+    return {"ok": True}
+
+
+@app.delete("/api/variants/{variant_id}", dependencies=[Depends(auth)])
+def delete_variant(variant_id: int, request: Request):
+    _guard_variant(variant_id, request)
+    if not service().store.delete_variant(variant_id):
+        raise HTTPException(409, "Trasa musi mieć co najmniej jeden wariant")
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ wariant: tabela, mapa, edycje
+def _context(variant_id: int, request: Request):
+    """(wariant, trasa, trasy auta, auto) - zakres (grupowy/osobisty) wynika z samej trasy."""
+    svc = service()
+    vrow = svc.store.get_variant(variant_id)
+    if vrow is None:
+        raise HTTPException(404, "Nie ma takiego wariantu")
+    with svc.store._conn() as c:
+        rr = c.execute("SELECT scope, owner, vehicle_id FROM routes WHERE id=?", (vrow["route_id"],)).fetchone()
+    scope, owner, vid = rr
+    _allow(scope, owner, request)
+    routes = svc.store.list_routes(scope, owner, vid)
+    route = next(r for r in routes if r["id"] == vrow["route_id"])
+    return vrow, route, routes, _vehicle(vid)
+
+
+@app.get("/api/variants/{variant_id}", dependencies=[Depends(auth)])
+def variant(variant_id: int, request: Request, fmt: str | None = None):
+    svc = service()
+    vrow, route, routes, vehicle = _context(variant_id, request)
+    return svc.variant_sheet(svc.ctx(fmt), vehicle, routes, route, vrow)
+
+
+@app.get("/api/routes/{route_id}/compare", dependencies=[Depends(auth)])
+def compare_variants(route_id: int, request: Request, fmt: str | None = None):
+    """Arkusze wszystkich wariantów trasy (koszty, zysk, km, terminy) - do widoku „Porównanie wariantów"."""
+    _guard_route(route_id, request)
+    svc = service()
+    with svc.store._conn() as c:
+        row = c.execute("SELECT scope, owner, vehicle_id FROM routes WHERE id=?", (route_id,)).fetchone()
+    scope, owner, vid = row
+    routes = svc.store.list_routes(scope, owner, vid)
+    route = next(r for r in routes if r["id"] == route_id)
+    vehicle, ctx = _vehicle(vid), svc.ctx(fmt)
+    sheets = []
+    for v in svc.store.list_variants(route_id):
+        vrow = svc.store.get_variant(v["id"])
+        if vrow is not None:
+            sheets.append(svc.variant_sheet(ctx, vehicle, routes, route, vrow))
+    return {"route_id": route_id, "code": route["code"], "active_variant_id": route["active_variant_id"], "variants": sheets}
+
+
+@app.get("/api/variants/{variant_id}/map", dependencies=[Depends(auth)])
+def variant_map(variant_id: int, request: Request, fmt: str | None = None):
+    svc = service()
+    vrow, _route, _routes, vehicle = _context(variant_id, request)
+    return svc.map_data(svc.ctx(fmt), vehicle, vrow)
+
+
+class OrderEdits(BaseModel):
+    version: int
+    edits: list[dict]
+
+
+@app.patch("/api/variants/{variant_id}/orders", dependencies=[Depends(auth)])
+def edit_orders(variant_id: int, b: OrderEdits, request: Request, scope: Scope = Depends()):
+    _guard_variant(variant_id, request)
+    return {"version": service().edit_orders(variant_id, b.version, b.edits, scope.user or "—")}
+
+
+class PaidBody(BaseModel):
+    version: int
+    sections: list[dict]
+
+
+@app.put("/api/variants/{variant_id}/paid-sections", dependencies=[Depends(auth)])
+def paid_sections(variant_id: int, b: PaidBody, request: Request, scope: Scope = Depends()):
+    _guard_variant(variant_id, request)
+    return {"version": service().set_paid_sections(variant_id, b.version, b.sections, scope.user or "—")}
+
+
+class SettingsBody(BaseModel):
+    version: int
+    label: str | None = None
+    note: str | None = None
+    start_at: str | None = None
+
+
+@app.put("/api/variants/{variant_id}/settings", dependencies=[Depends(auth)])
+def variant_settings(variant_id: int, b: SettingsBody, request: Request, scope: Scope = Depends()):
+    _guard_variant(variant_id, request)
+    return {"version": service().set_settings(variant_id, b.version, b.label, b.note, b.start_at, scope.user or "—")}
+
+
+# ------------------------------------------------------------------ kolejność punktów, punkty dodatkowe i pośrednie, dane zleceń
+@app.get("/api/variants/{variant_id}/stops", dependencies=[Depends(auth)])
+def variant_stops(variant_id: int, request: Request, fmt: str | None = None):
+    svc = service()
+    vrow, route, routes, vehicle = _context(variant_id, request)
+    return svc.stops_data(svc.ctx(fmt), vehicle, vrow, routes, route)
+
+
+class StopsBody(BaseModel):
+    version: int
+    order: list[int]
+    remove: list[int] = []
+    notes: dict[str, str] = {}
+
+
+@app.put("/api/variants/{variant_id}/stops", dependencies=[Depends(auth)])
+def set_stops(variant_id: int, b: StopsBody, request: Request, scope: Scope = Depends()):
+    _guard_variant(variant_id, request)
+    return {"version": service().apply_stops(variant_id, b.version, b.order, b.remove, b.notes, scope.user or "—")}
+
+
+@app.post("/api/variants/{variant_id}/recalc", dependencies=[Depends(auth)])
+def recalc(variant_id: int, request: Request):
+    """„Przelicz trasę ponownie": pomija zapamiętane trasy (też te policzone linią prostą po awarii serwera tras)."""
+    _guard_variant(variant_id, request)
+    service().recalc()
+    return {"ok": True}
+
+
+class StartBody(BaseModel):
+    version: int
+    country: str | None = None            # brak kraju i kodu = start pojazdu z rejestru
+    postal: str | None = None
+    city: str = ""
+    start_at: str | None = None           # data i godzina wyjazdu z punktu startowego (puste = automatycznie)
+    format: str | None = None
+
+
+@app.put("/api/variants/{variant_id}/start", dependencies=[Depends(auth)])
+def set_start(variant_id: int, b: StartBody, request: Request, scope: Scope = Depends()):
+    _guard_variant(variant_id, request)
+    svc = service()
+    start = {"country": b.country, "postal": b.postal, "city": b.city} if (b.country or b.postal) else None
+    return {"version": svc.set_start(svc.ctx(b.format), variant_id, b.version, start, b.start_at, scope.user or "—")}
+
+
+class WaypointBody(BaseModel):
+    version: int
+    country: str
+    postal: str
+    city: str = ""
+    note: str = ""
+    position: int | None = None
+    format: str | None = None
+
+
+@app.post("/api/variants/{variant_id}/waypoints", dependencies=[Depends(auth)])
+def add_waypoint(variant_id: int, b: WaypointBody, request: Request, scope: Scope = Depends()):
+    _guard_variant(variant_id, request)
+    svc = service()
+    return {"version": svc.add_waypoint(svc.ctx(b.format), variant_id, b.version, b.country, b.postal, b.city, b.note, b.position,
+                                        scope.user or "—")}
+
+
+class ViaBody(BaseModel):
+    version: int
+    action: str
+    leg: int | None = None
+    id: int | None = None
+    lat: float | None = None
+    lon: float | None = None
+    format: str | None = None
+
+
+@app.post("/api/variants/{variant_id}/vias", dependencies=[Depends(auth)])
+def edit_vias(variant_id: int, b: ViaBody, request: Request, scope: Scope = Depends()):
+    """Punkty pośrednie (przeciąganie trasy na mapie): action = add_via | move_via | remove_via | reset."""
+    if b.action not in ("add_via", "move_via", "remove_via", "reset"):
+        raise HTTPException(422, "action: add_via, move_via, remove_via albo reset")
+    svc = service()
+    vrow, _route, _routes, vehicle = _context(variant_id, request)
+    event = {k: v for k, v in b.model_dump().items() if k not in ("version", "format") and v is not None}
+    return {"version": svc.edit_vias(svc.ctx(b.format), vehicle, variant_id, b.version, event, scope.user or "—")}
+
+
+class OrderData(BaseModel):
+    version: int
+    fields: dict
+    format: str | None = None
+
+
+@app.patch("/api/variants/{variant_id}/orders/{order_id}/data", dependencies=[Depends(auth)])
+def edit_order_data(variant_id: int, order_id: str, b: OrderData, request: Request, scope: Scope = Depends()):
+    """Poprawa danych zlecenia: kody pocztowe, daty, LDM, waga, cena, zleceniodawca, uwaga."""
+    _guard_variant(variant_id, request)
+    svc = service()
+    return svc.update_order_data(svc.ctx(b.format), variant_id, b.version, order_id, b.fields, scope.user or "—")
+
+
+class VersionBody(BaseModel):
+    version: int
+
+
+@app.post("/api/variants/{variant_id}/clear", dependencies=[Depends(auth)])
+def clear_variant(variant_id: int, b: VersionBody, request: Request, scope: Scope = Depends()):
+    _guard_variant(variant_id, request)
+    return {"version": service().clear_variant(variant_id, b.version, scope.user or "—")}
+
+
+class CopyBody(BaseModel):
+    to_scope: str
+
+
+@app.post("/api/variants/{variant_id}/copy", dependencies=[Depends(auth)])
+def copy_variant(variant_id: int, b: CopyBody, request: Request, scope: Scope = Depends()):
+    """Kopiuje wariant jako nową trasę tego samego auta w drugim trybie pracy (grupowy <-> osobisty)."""
+    if b.to_scope not in ("group", "personal"):
+        raise HTTPException(422, "to_scope: group albo personal")
+    _guard_variant(variant_id, request)
+    vrow, route, _routes, vehicle = _context(variant_id, request)
+    if b.to_scope == "personal" and not scope.key:
+        raise HTTPException(400, "Kopiowanie do pracy osobistej wymaga imienia")
+    rid, var = service().copy_variant(variant_id, vehicle["id"], b.to_scope, scope.key if b.to_scope == "personal" else "", scope.user or "—")
+    return {"route_id": rid, "variant_id": var}
+
+
+# ------------------------------------------------------------------ pula zleceń z Kalkulatora (dodawanie do tras)
+@app.get("/api/pool", dependencies=[Depends(auth)])
+def pool(fmt: str | None = None):
+    svc = service()
+    name = svc.ctx(fmt).fmt
+    rows, saved_at = svc.store.get_pool(name)
+    return {"format": name, "saved_at": saved_at, "orders": rows}
+
+
+class AddOrders(BaseModel):
+    version: int
+    order_ids: list[str] = []
+    manual: list[dict] = []
+    format: str | None = None
+
+
+@app.post("/api/variants/{variant_id}/orders", dependencies=[Depends(auth)])
+def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = Depends()):
+    _guard_variant(variant_id, request)
+    svc = service()
+    ctx = svc.ctx(b.format)
+    rows = [r for r in svc.store.get_pool(ctx.fmt)[0] if r.get("id") in set(b.order_ids)]
+    rows = [{**r, "price_eur": r.get("price_used_eur") or r.get("price_eur"), "dispatcher": scope.user} for r in rows]
+
+    def mutate(plan: dict) -> None:
+        taken = set(ws.order_ids(plan))
+        manual = []
+        for m in b.manual:                                    # zlecenie wpisane ręcznie: numer M1, M2… i współrzędne z kodów
+            m = dict(m)
+            n = 1
+            while f"M{n}" in taken:
+                n += 1
+            m["id"] = (m.get("id") or f"M{n}").strip()
+            taken.add(m["id"])
+            for side in ("start", "end"):
+                if m.get(f"{side}_country") and m.get(f"{side}_postal") and m.get(f"{side}_lat") is None:
+                    m[f"{side}_lat"], m[f"{side}_lon"] = ctx.geocode(m[f"{side}_country"].upper(), m[f"{side}_postal"])
+            m.setdefault("dispatcher", scope.user)
+            manual.append(m)
+        ws.add_orders(plan, rows + manual)
+    return {"version": svc.edit_variant(variant_id, b.version, mutate, scope.user or "—")}
+
+
+@app.delete("/api/variants/{variant_id}/orders/{order_id}", dependencies=[Depends(auth)])
+def remove_order(variant_id: int, order_id: str, version: int, request: Request, scope: Scope = Depends()):
+    _guard_variant(variant_id, request)
+    return {"version": service().edit_variant(variant_id, version, lambda p: ws.remove_order(p, order_id), scope.user or "—")}
+
+
+# ------------------------------------------------------------------ zapisane widoki tabeli
+class ViewBody(BaseModel):
+    data: dict
+    is_default: bool = False
+
+
+@app.get("/api/views", dependencies=[Depends(auth)])
+def list_views(scope: Scope = Depends()):
+    """Widoki tabeli (kolumny, filtry, sortowanie) bieżącego użytkownika; bez konta i imienia - wspólne."""
+    return service().store.list_views(scope.key)
+
+
+@app.put("/api/views/{name}", dependencies=[Depends(auth)])
+def save_view(name: str, b: ViewBody, scope: Scope = Depends()):
+    return {"name": service().store.save_view(scope.key, name, b.data, b.is_default)}
+
+
+@app.post("/api/views/default", dependencies=[Depends(auth)])
+def default_view(b: dict, scope: Scope = Depends()):
+    service().store.set_default_view(scope.key, b.get("name") or None)
+    return {"ok": True}
+
+
+@app.delete("/api/views/{name}", dependencies=[Depends(auth)])
+def delete_view(name: str, scope: Scope = Depends()):
+    service().store.delete_view(scope.key, name)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ frontend (zbudowany React), jeśli jest
+_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
+if _DIST.exists():
+    class _ImmutableAssets(StaticFiles):
+        """Pliki z hashem w nazwie (Vite) nigdy się nie zmieniają - przeglądarka trzyma je w pamięci podręcznej."""
+        async def get_response(self, path, scope):
+            r = await super().get_response(path, scope)
+            if r.status_code == 200:
+                r.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            return r
+
+    app.mount("/assets", _ImmutableAssets(directory=_DIST / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        f = (_DIST / path).resolve()
+        ok = bool(path) and f.is_file() and _DIST.resolve() in f.parents      # tylko pliki z katalogu aplikacji (bez ../)
+        return FileResponse(f if ok else _DIST / "index.html", headers={"Cache-Control": "no-cache"})

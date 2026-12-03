@@ -1,6 +1,7 @@
 """Interaktywna mapa wariantu (Leaflet jako komponent Streamlit).
 
 * zielone pinezki = załadunki, czerwone = rozładunki, linia = trasa po drogach (ciężarówka),
+* pozostałe warianty z rankingu (``ghosts``) są szare, cienkie, bez punktów, podpisane numerem wariantu z tabeli;
 * przeciągnięcie fragmentu linii tworzy punkt pośredni (via); punkty można przesuwać
   (dragend) i usuwać (dwuklik / PPM); zdarzenia wracają do Pythona, który przelicza trasę i koszty.
 """
@@ -44,8 +45,30 @@ def simplify_shape(shape, tol_m: float = 25.0) -> list:
     return [list(p) for p in pts[keep]]
 
 
+def _leg_shape(leg) -> list:
+    """Uproszczona linia odcinka (pamiętana na odcinku: ten sam odcinek trafia do wielu rysowań mapy)."""
+    s = getattr(leg, "_simple", None)
+    if s is None:
+        s = leg._simple = simplify_shape(leg.shape)
+    return s
+
+
+def ghost_routes(items: list[tuple[str, str, RouteResult]], limit: int = 40) -> list[dict]:
+    """Nieaktywne trasy rankingu: (podpis, opis do dymka, trasa) -> uproszczone linie do narysowania na szaro."""
+    out = []
+    for label, title, route in items[:limit]:
+        # uproszczona linia jest pamiętana na obiekcie trasy: ranking żyje w sesji, a mapa rysuje się przy każdym kliknięciu
+        shape = getattr(route, "_ghost_shape", None)
+        if shape is None:
+            flat = [p for leg in route.legs for p in leg.shape]
+            shape = route._ghost_shape = simplify_shape(flat, tol_m=300.0) if len(flat) > 1 else []
+        if len(shape) > 1:
+            out.append({"label": label, "title": title, "shape": shape})
+    return out
+
+
 def route_map(variant: Variant, route: RouteResult, vias: list[Via], *, map_id: str, fit_id: str,
-              height: int = 600, key: str | None = None):
+              height: int = 600, key: str | None = None, ghosts: list[dict] | None = None):
     """Rysuje mapę i zwraca ostatnie zdarzenie edycji (dict) lub None."""
     stops = [{"lat": s.lat, "lon": s.lon, "kind": s.kind,
               "tag": s.order_id,
@@ -65,8 +88,8 @@ def route_map(variant: Variant, route: RouteResult, vias: list[Via], *, map_id: 
                 for a, b, leg in zip(stops, stops[1:], route.legs)]
     return _component(
         stops=stops, leg_info=leg_info,
-        legs=[simplify_shape(leg.shape) for leg in route.legs],
+        legs=[_leg_shape(leg) for leg in route.legs],
         vias=[{"id": v.id, "lat": v.lat, "lon": v.lon} for v in vias],
-        banner=banner, straight=straight, map_id=map_id, fit_id=fit_id, height=height,
+        ghosts=ghosts or [], banner=banner, straight=straight, map_id=map_id, fit_id=fit_id, height=height,
         key=key, default=None,
     )
