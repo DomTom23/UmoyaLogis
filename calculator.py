@@ -270,15 +270,27 @@ with st.sidebar:
                                            help="Gdy jeden koniec trasy (odbiór lub zrzut) ma identyczny kod, drugi "
                                                 "może mieć podobny: ten sam kraj i tyle samo pierwszych znaków kodu "
                                                 "(np. 3 = 20095 i 20099). Więcej = ostrzej.")),
-            geo_radius_km=st.number_input("Ten sam punkt na mapie: promień (km)", 0.0, 25.0, step=0.5, key="s_dgeo",
+            geo_radius_km=st.number_input("Ten sam punkt na mapie: promień (km)", 0.0, 50.0, step=0.5, key="s_dgeo2",
                                           help="Oferty, których załadunek wypada w tym samym punkcie na mapie (w tym "
                                                "promieniu - nawet przy różnych kodach i nazwach miejscowości) i rozładunek "
                                                "też, są duplikatem (waga i LDM nie mają znaczenia). 0 = wyłącz. Dotyczy tylko "
-                                               "kodów, które udało się zlokalizować."))
-        st.caption("Duplikat: ten sam kod odbioru i zrzutu (nazwa miejscowości nie ma znaczenia) albo jeden koniec "
-                   "identyczny, a drugi z podobnym kodem, albo załadunek i rozładunek wypadają w tych samych punktach na "
-                   "mapie (promień wyżej). Waga i LDM nie mają znaczenia - te same punkty to ten sam ładunek. "
-                   "Daty załadunku nie mogą się wykluczać (równe albo brak daty).")
+                                               "kodów, które udało się zlokalizować."),
+            city_match=(_dagg := st.checkbox("Ostre wykrywanie: miejscowość, okna dat, grupy", key="s_dagg",
+                                             help="Włączone: ta sama nazwa miejscowości to to samo miejsce, daty to okna załadunku "
+                                                  "(zachodzące na siebie nie wykluczają się), a duplikaty łączą się w grupy (A~B, B~C). "
+                                                  "Wyłącz, jeśli tracisz osobne ładunki z tej samej trasy - zostaną wtedy tylko kody, "
+                                                  "promień na mapie i zapora w wariancie.")),
+            date_windows=_dagg, chain=_dagg,
+            var_radius_km=st.number_input("Zapora w wariancie: promień (km)", 0.0, 100.0, step=1.0, key="s_dvar",
+                                          help="Dwa zlecenia, których załadunki i rozładunki leżą w tym promieniu (przy zgodnych "
+                                               "datach), nigdy nie trafią do jednego wariantu - to prawie na pewno ten sam ładunek "
+                                               "wystawiony dwa razy, który podwajałby przychód. Uwaga: zlecenia z tej samej "
+                                               "okolicy do tej samej okolicy też się wtedy nie połączą. 0 = wyłącz."))
+        st.caption("Duplikat: ten sam kod odbioru i zrzutu (nazwa miejscowości nie ma znaczenia) albo ta sama miejscowość, "
+                   "albo jeden koniec identyczny, a drugi z podobnym kodem, albo załadunek i rozładunek wypadają w tych "
+                   "samych punktach na mapie (promień wyżej). Waga i LDM nie mają znaczenia. Daty załadunku to okna: "
+                   "wykluczają się tylko okna rozłączne. Duplikaty łączą się w grupy (A~B, B~C = jedna grupa) i z każdej "
+                   "zostaje najlepsza oferta.")
 
     with st.expander("💱 Ceny szacunkowe (oferty bez ceny)"):
         use_est = st.checkbox("Używaj cen szacunkowych", key="s_est",
@@ -330,7 +342,8 @@ cost = CostParams(day_cost_eur=day_cost, avg_speed_kmh=speed, fuel_l_per_100km=c
                   waypoint_stop_h=waypoint_h)
 route_opts = RouteOptions(avoid_switzerland=avoid_ch)
 opt = OptimizerParams(max_detour_km=max_detour, top_n=max(n_check, top_n),   # kandydaci do sprawdzenia na drogach
-                      hard_cap_orders=max_orders, max_load_date_gap_days=int(date_gap) or None)
+                      hard_cap_orders=max_orders, max_load_date_gap_days=int(date_gap) or None,
+                      dup_radius_km=dup_params.var_radius_km if dup_params.enabled else 0.0)
 
 # ------------------------------------------------------------------ nagłówek
 HERO_TITLE = "🚛 Symulator tras LTL"

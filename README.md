@@ -117,9 +117,12 @@ wczytuje i usuwa się w kroku 1 („Zapisane tabele zleceń”), rankingi ogląd
   wagi i LDM** - gdy mają niewykluczające się daty załadunku oraz: ten sam kod pocztowy odbioru i zrzutu (nazwa
   miejscowości nie ma znaczenia) ALBO jeden koniec identyczny, a drugi z podobnym kodem (ten sam kraj, wspólne 3 pierwsze
   znaki; w GB część przed spacją) ALBO załadunek i rozładunek wypadają w tych samych punktach na mapie (promień w
-  ustawieniach). Z grupy zostaje oferta pasująca do zestawu i najlepiej płatna, pozostałe mają w tabeli powód
-  „duplikat Tn” i nie wchodzą do wariantów.
-* Ten sam ładunek ofertowany kilka razy (np. z różnymi stawkami) nigdy nie trafia do jednego wariantu dwa razy.
+  ustawieniach, domyślnie 10 km) ALBO ta sama miejscowość. Daty załadunku to okna: wykluczają się tylko rozłączne. Duplikaty łączą się
+  w grupy (A~B, B~C = jedna grupa); „ostre wykrywanie” (miejscowość, okna, grupy) można wyłączyć. Z grupy zostaje oferta pasująca do
+  zestawu i najlepiej płatna, pozostałe mają w tabeli powód „duplikat Tn” i nie wchodzą do wariantów.
+* **Zapora w wariancie** (domyślnie 35 km): dwa zlecenia, których załadunki i rozładunki leżą w tym promieniu (przy zgodnych datach),
+  nigdy nie trafiają do jednego wariantu - to prawie na pewno ten sam ładunek, który podwoiłby przychód. Dotyczy też ofert, które
+  przeszły przez filtr duplikatów. Uwaga: osobne ładunki z tej samej okolicy do tej samej okolicy też się wtedy nie połączą.
 * Stratne warianty (zysk ≤ 0) są ukrywane.
 
 ## Interfejs: Kalkulator (Streamlit) i Workspace (React)

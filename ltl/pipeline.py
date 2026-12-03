@@ -34,9 +34,9 @@ def classify_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, flee
 
 
 GEO_DUP_COLUMNS = ["id", "start_lat", "start_lon", "end_lat", "end_lon", "start_geo", "end_geo",
-                   "weight_t", "ldm", "load_date"]
+                   "weight_t", "ldm", "load_date", "load_from", "load_to"]
 
 
 def geo_duplicates(located: pd.DataFrame, prio: pd.Series, dup_params: DupParams) -> dict:
     """Duplikaty wg położenia na mapie; tylko potrzebne kolumny (mały klucz dla pamięci podręcznej)."""
-    return find_geo_duplicates(located[GEO_DUP_COLUMNS], prio, dup_params)
+    return find_geo_duplicates(located[[c for c in GEO_DUP_COLUMNS if c in located.columns]], prio, dup_params)

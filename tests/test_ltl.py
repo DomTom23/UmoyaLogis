@@ -1574,12 +1574,13 @@ def test_sync_windows_and_duplicates_match_reference():
     prio = pd.Series(range(len(both)), index=both.index, dtype=float)
     # nowa reguła = stara przy nieskończonej tolerancji wagi i LDM (waga i LDM nie mają znaczenia)
     loose = dict(tolerance_pct=1e9, ldm_abs=1e9, weight_abs_t=1e9)
-    for prm, old_prm in ((DupParams(), dold.DupParams(**loose)), (DupParams(prefix_len=4), dold.DupParams(prefix_len=4, **loose))):
+    legacy = dict(chain=False, city_match=False, date_windows=False)       # dawne, parami porównujące zasady = wzorzec z ref_duplicates
+    for prm, old_prm in ((DupParams(**legacy), dold.DupParams(**loose)), (DupParams(prefix_len=4, **legacy), dold.DupParams(prefix_len=4, **loose))):
         assert dold.find_duplicates(both, prio, old_prm) == find_duplicates(both, prio, prm)
     g = both.assign(start_lat=48.0 + (both.index % 5) * 0.01, start_lon=2.0, end_lat=52.0, end_lon=13.0, start_geo="cache", end_geo="cache")
     for r in (3.0, 30.0):
         assert dold.find_geo_duplicates(g, prio, dold.DupParams(geo_radius_km=r, **loose)) == \
-            find_geo_duplicates(g, prio, DupParams(geo_radius_km=r))
+            find_geo_duplicates(g, prio, DupParams(geo_radius_km=r, **legacy))
 
 
 def test_route_cache_is_bounded_and_dedupes_parallel_requests():
@@ -1949,3 +1950,69 @@ def test_in_switzerland_bbox_prefilter_gives_same_result_as_full_ray_casting():
     assert (R.in_switzerland(lat, lon) == R._ray_cast(lat, lon)).all()
     assert R.in_switzerland([46.8, 52.5], [8.2, 13.4]).tolist() == [True, False]            # Szwajcaria / Berlin
     assert R.in_switzerland([], []).shape == (0,) and not R.shape_in_switzerland([])
+
+
+def _dup_row(i, sp, ep, sc="DE", ec="PL", scity="", ecity="", d="2026-12-07", lf=None, lt=None):
+    return dict(id=i, start_country=sc, start_postal=sp, start_city=scity, end_country=ec, end_postal=ep, end_city=ecity,
+                load_date=d, load_from=lf, load_to=lt, weight_t=5.0, ldm=3.0)
+
+
+def test_city_key_dates_as_windows_and_chain_closure_in_duplicates():
+    import pandas as pd
+    from ltl.duplicates import DupParams, city_key, dates_ok, find_duplicates
+    assert city_key("Évreux") == city_key("EVREUX") == "evreux" and city_key("Leeds (Garforth)") == "leeds"
+    assert city_key("Praga - Wola") == "praga" and city_key("Ab") == "" and city_key(None) == "" and city_key(float("nan")) == ""
+    # ta sama miejscowość = to samo miejsce, mimo różnych kodów w innych rejonach
+    df = pd.DataFrame([_dup_row("A", "20095", "00-001", scity="Hamburg", ecity="Warszawa"),
+                       _dup_row("B", "22113", "01-777", scity="HAMBURG", ecity="Warszawa"),        # inne kody (inne początki), te same miejscowości
+                       _dup_row("C", "23552", "01-777", scity="Lübeck", ecity="Warszawa")])         # inne miasto odbioru
+    prio = pd.Series([2.0, 1.0, 1.0], index=df.index)
+    assert find_duplicates(df, prio, DupParams(chain=False, city_match=False, date_windows=False)) == {}
+    assert find_duplicates(df, prio, DupParams()) == {1: "A"}
+    # daty jako okna: zachodzące na siebie okna zgodne, rozłączne się wykluczają, brak daty = zgodne
+    win = lambda a, b: dict(load_date=a, load_from=pd.Timestamp(a), load_to=pd.Timestamp(b) + pd.Timedelta(hours=23))
+    assert dates_ok(win("2026-12-07", "2026-12-09"), dict(load_date="2026-12-08"), DupParams())
+    assert not dates_ok(win("2026-12-07", "2026-12-09"), dict(load_date="2026-12-08"), DupParams(date_windows=False))      # dawniej: różne dni
+    assert not dates_ok(win("2026-12-07", "2026-12-08"), dict(load_date="2026-12-12"), DupParams())
+    assert dates_ok(dict(load_date=None), dict(load_date="2026-12-12"), DupParams())
+    # przechodniość: A~B, B~C, ale A!~C; priorytety A > C > B. Dawna wersja zostawia C, nowa łączy całą grupę w A
+    ch = pd.DataFrame([_dup_row("A", "20095", "00-001"), _dup_row("B", "20095", "00-002"), _dup_row("C", "20099", "00-002")])
+    p2 = pd.Series([3.0, 1.0, 2.0], index=ch.index)
+    assert find_duplicates(ch, p2, DupParams(chain=False, city_match=False)) == {1: "A"}
+    assert find_duplicates(ch, p2, DupParams()) == {1: "A", 2: "A"}
+
+
+def test_geo_chain_is_capped_and_variant_guard_blocks_near_identical_orders():
+    import pandas as pd
+    from ltl.duplicates import DupParams, find_geo_duplicates
+    from ltl.optimizer import OptimizerParams, find_best_combinations
+
+    def row(i, slat, elat, d="2026-12-01"):
+        return {"id": i, "start_country": "FR", "start_postal": "x", "end_country": "GB", "end_postal": "y", "start_lat": slat, "start_lon": 2.0,
+                "end_lat": elat, "end_lon": -1.0, "weight_t": 5.0, "ldm": 3.0, "load_date": d, "start_geo": "online", "end_geo": "online"}
+    # łańcuch sąsiadów co 8 km (A..F: 0, 8, ..., 40 km od A); promień 10 km, więc limit dryfu od wzorca = 30 km
+    km = 8 / 111.2
+    chain = pd.DataFrame([row(c, 48.0 + k * km, 52.0 + k * km) for k, c in enumerate("ABCDEF")])
+    prio = pd.Series([6, 5, 4, 3, 2, 1.0], index=chain.index)
+    ids = chain["id"].tolist()
+    named = lambda d: {ids[i]: v for i, v in d.items()}
+    # bez łączenia przechodniego: każdy jest duplikatem tylko zachowanego sąsiada (A zostaje, B jego duplikatem, C - B już nie zachowane...)
+    assert named(find_geo_duplicates(chain, prio, DupParams(geo_radius_km=10.0, chain=False))) == {"B": "A", "D": "C", "F": "E"}
+    # grupa przechodnia: A wchłania B, C, D (do 30 km); E (32 km) i F zostają osobną grupą z wzorcem E
+    assert named(find_geo_duplicates(chain, prio, DupParams(geo_radius_km=10.0))) == {"B": "A", "C": "A", "D": "A", "F": "E"}
+    # zapora w wariancie: dwa zlecenia o końcach w 35 km i zgodnych datach nie jadą razem; rozłączne daty albo większa odległość - jadą
+    base = dict(start_country="FR", end_country="GB", start_postal="1", end_postal="2", weight_t=3.0, price_eur=900.0,
+                unload_date=None, client="", load_from=None, load_to=None, start_city="", end_city="")
+
+    def orders(d2, off_km):
+        a = dict(base, id="A", start_lat=48.0, start_lon=2.0, end_lat=52.0, end_lon=-1.0, ldm=3.0, load_date=pd.Timestamp("2026-12-01").date())
+        b = dict(base, id="B", start_lat=48.0 + off_km / 111.2, start_lon=2.0, end_lat=52.0 + off_km / 111.2, end_lon=-1.0, ldm=4.0,
+                 load_date=pd.Timestamp(d2).date())
+        return pd.DataFrame([a, b])
+    cost = CostParams()
+    together = lambda df, prm: any(set(v.order_ids) == {"A", "B"} for v in find_best_combinations(df, cost, prm)[0])
+    free, guard = OptimizerParams(max_detour_km=500, max_load_date_gap_days=None), OptimizerParams(max_detour_km=500, max_load_date_gap_days=None, dup_radius_km=35.0)
+    assert together(orders("2026-12-01", 20), free)                    # bez zapory łączą się
+    assert not together(orders("2026-12-01", 20), guard)               # 20 km < 35 km, ta sama data: to samo zlecenie
+    assert together(orders("2026-12-01", 60), guard)                   # 60 km > 35 km: osobne ładunki
+    assert together(orders("2026-12-09", 20), guard)                   # rozłączne daty: osobne ładunki
