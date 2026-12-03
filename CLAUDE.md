@@ -40,6 +40,13 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   od razu aktywne), `approval` (domyślny bez APP_PASSWORD; konto z `users.pending=1`, `active=0` do czasu „Zatwierdź” -
   `update_user(active=True)` zdejmuje `pending`; limit `MAX_PENDING`) albo `closed`; administrator zmienia tryb w `AccountsDialog` (`/api/settings/registration`), odrzucenie =
   `DELETE /api/users/{id}/pending`. Rola konta z rejestracji zawsze `user`; niezatwierdzone konto nie loguje się (osobny komunikat).
+- **Ustawienia** (`ltl/settings.py`, panel boczny `calculator.py`): osobiste per format (`FORMAT_KEYS`, autozapis w `settings_formats`) i **wspólne dla
+  wszystkich kont i formatów** (`GLOBAL_KEYS`: koszty pojazdu, przeprawy, kursy PLN/GBP/CHF + reguły cen szacunkowych; baza `meta.global_settings`,
+  `Store.save_global_settings`, sesje wykrywają zmianę po `global_settings_rev`; pierwszy raz przejmują wartości formatu „Domyślny”). Workspace bierze je
+  przez `runtime.format_values(format, load_global(store))`. Duplikaty: poziom `s_dlevel` (Łagodny / Standard / Mocny / Własny, `DUP_PRESETS`) ustawia
+  `s_dpre/s_dgeo2/s_dvar/s_dagg` (w `sanitize`); dokładność `s_ncheck` = 10/20/40. Jeden model odpoczynku tygodniowego: `s_wrest` (h) liczy i harmonogram,
+  i koszty (`costs.weekly_rest_days`, pełne doby). Sekcja „Techniczne” (silnik tras, adres Valhalli, klucz ORS) tylko dla administratora lub trybu bez kont.
+  Kontrolki w ukrytych sekcjach tracą stan w sesji - dlatego pola szczegółowe duplikatów są zawsze rysowane (wyszarzone dla poziomów gotowych).
 - **Widoki tabeli** (`table_views`, `/api/views`): kolumny, filtry, sortowanie, rozmiar strony zapisane per konto (w trybie otwartym per imię),
   jeden widok startowy. **Eksport**: `GET /api/vehicles/{id}/export.xlsx` (`ltl/export.py`: arkusze „Trasy i zlecenia”, „Podsumowanie”,
   „Płatne odcinki”) i CSV bieżącego widoku po stronie przeglądarki.

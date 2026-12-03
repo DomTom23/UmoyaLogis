@@ -20,7 +20,7 @@ from .routing import LRUCache
 from .route_edit import apply_edit
 from .schedule import ScheduleParams, from_h
 from .variant_detail import stop_table
-from .settings import DEFAULT_FORMAT
+from .settings import DEFAULT_FORMAT, load_global
 from .storage import PlanConflict, Store
 from .ws_eval import Eval, calendar_days, evaluate_plan, make_route_fn
 
@@ -84,7 +84,7 @@ class WorkspaceService:
 
     def ctx(self, fmt: str | None) -> WsCtx:
         fmt = fmt if fmt in self.formats() else DEFAULT_FORMAT
-        vals = runtime.format_values(self.store.get_format(fmt))
+        vals = runtime.format_values(self.store.get_format(fmt), load_global(self.store))
         cost = runtime.cost_params(vals)
         rcfg = runtime.route_config(vals, self.valhalla_url)
         geo = geocoder(vals["opt_online"])

@@ -1,8 +1,11 @@
-"""Ustawienia użytkownika zapisywane jako nazwane „formaty” (np. „Andrzej”, „Ania”).
+"""Ustawienia zapisywane jako nazwane „formaty” (np. „Andrzej”, „Ania”) oraz jako ustawienia wspólne.
 
 Każde ustawienie z panelu bocznego ma stały klucz w `st.session_state` (prefiks ``s_``). Format to słownik
 klucz -> wartość zapisany w bazie; zmiana ustawienia zapisuje się w aktywnym formacie od razu, a wybór innego formatu
 wczytuje jego wartości. Hasła i klucze API nie są zapisywane.
+
+**Ustawienia wspólne** (`GLOBAL_KEYS`: koszty pojazdu, kursy walut i reguły cen szacunkowych) nie należą do żadnego formatu:
+są jedne dla wszystkich kont i formatów (`load_global` / `Store.save_global_settings`), bo dotyczą firmy, a nie osoby.
 """
 from __future__ import annotations
 
@@ -23,15 +26,31 @@ SPEC: dict[str, tuple] = {
     "s_ftl": (True, "bool"),
     "s_dup": (True, "bool"), "s_dpre": (3, "num", 2, 5), "s_dgeo2": (10.0, "num", 0.0, 50.0), "s_dvar": (35.0, "num", 0.0, 100.0), "s_dagg": (True, "bool"),      # s_dgeo2 zastąpiło s_dgeo (3 km)
     "s_est": (True, "bool"), "s_avoidch": (True, "bool"),
+    "s_gbp": (1.16, "num", 0.5, 2.0), "s_chf": (1.07, "num", 0.5, 2.0),            # EUR za 1 GBP / 1 CHF (PLN: s_pln = PLN za 1 EUR)
+    "s_dlevel": ("Standard", "text"),                                                # poziom wykrywania duplikatów (DUP_PRESETS) albo „Własny”
     "s_gvw": (40.0, "num", 3.5, 60.0), "s_axle": (11.5, "num", 3.0, 13.0), "s_h": (4.0, "num", 2.0, 4.5),
     "s_w": (2.55, "num", 2.0, 2.6), "s_len": (16.5, "num", 6.0, 18.75), "s_hz": (False, "bool"),
     # ustawienia z zakładki „Dane” i „Start”
     "opt_online": (True, "bool"), "opt_drop": (False, "bool"), "opt_history": (True, "bool"),
     "origin_country": ("PL", "text"), "origin_postal": ("", "text"),
 }
+# Ustawienia wspólne dla wszystkich kont i formatów (koszty pojazdu, kursy walut; do tego reguły cen szacunkowych: RULES_KEY)
+GLOBAL_KEYS = ("s_fuel", "s_cons", "s_toll", "s_day", "s_chan", "s_tun", "s_pln", "s_gbp", "s_chf")
+FORMAT_KEYS_EXCLUDED = GLOBAL_KEYS
+
+# poziomy wykrywania duplikatów -> (wspólne początkowe znaki kodu, promień punktu na mapie km, zapora w wariancie km, ostre wykrywanie)
+DUP_PRESETS = {
+    "Łagodny": {"s_dpre": 4, "s_dgeo2": 3.0, "s_dvar": 15.0, "s_dagg": False},
+    "Standard": {"s_dpre": 3, "s_dgeo2": 10.0, "s_dvar": 35.0, "s_dagg": True},
+    "Mocny": {"s_dpre": 3, "s_dgeo2": 15.0, "s_dvar": 50.0, "s_dagg": True},
+}
+DUP_LEVELS = list(DUP_PRESETS) + ["Własny"]
+DUP_KEYS = ("s_dpre", "s_dgeo2", "s_dvar", "s_dagg")
+NCHECK_OPTIONS = (10, 20, 40)           # „Szybko / Standard / Dokładnie” (ile kandydatów sprawdzić na drogach)
 PROVIDERS = ["Valhalla - ciężarówka (bez klucza)", "OpenRouteService - HGV (klucz API)", "Brak (linie proste)"]
 LISTS = {"s_provider": PROVIDERS}      # wartości z listy (selectbox) - zapisujemy tylko dozwolone
 SETTING_KEYS = tuple(SPEC) + ("s_provider", "s_bodies")
+FORMAT_KEYS = tuple(k for k in SETTING_KEYS if k not in GLOBAL_KEYS)
 
 
 def defaults(default_bodies: tuple = ()) -> dict:
@@ -61,16 +80,46 @@ def sanitize(data: dict | None, default_bodies: tuple = (), all_bodies: tuple = 
             out[k] = v
         elif k == "s_bodies" and isinstance(v, list):
             out[k] = [b for b in v if not all_bodies or b in all_bodies]
-    rules = (data or {}).get(RULES_KEY)
+    out["s_ncheck"] = min(NCHECK_OPTIONS, key=lambda x: abs(x - out["s_ncheck"]))
+    d = data or {}
+    if d.get("s_dlevel") not in DUP_LEVELS:         # starszy format: poziom wynika z zapisanych wartości
+        out["s_dlevel"] = next((n for n, p in DUP_PRESETS.items() if all(out[k] == v for k, v in p.items())), "Własny") \
+            if any(k in d for k in DUP_KEYS) else "Standard"
+    if out["s_dlevel"] in DUP_PRESETS:               # poziom gotowy: wartości szczegółowe zawsze zgodne z nim
+        out.update(DUP_PRESETS[out["s_dlevel"]])
+    rules = d.get(RULES_KEY)
     if isinstance(rules, list) and all(isinstance(r, dict) for r in rules):
         from .pricing import migrate_rule_records
         out[RULES_KEY] = migrate_rule_records(rules)
     return out
 
 
-def snapshot(state, rules_records: list | None, ) -> dict:
-    """Bieżące ustawienia z `st.session_state` (+ reguły cen) jako słownik do zapisu."""
-    snap = {k: state[k] for k in SETTING_KEYS if k in state}
+def snapshot(state, rules_records: list | None = None) -> dict:
+    """Ustawienia formatu (bez wspólnych) z `st.session_state` jako słownik do zapisu."""
+    return {k: state[k] for k in FORMAT_KEYS if k in state}
+
+
+def global_snapshot(state, rules_records: list | None) -> dict:
+    """Bieżące ustawienia wspólne z `st.session_state` (+ reguły cen) jako słownik do zapisu."""
+    snap = {k: state[k] for k in GLOBAL_KEYS if k in state}
     if rules_records is not None:
         snap[RULES_KEY] = rules_records
     return snap
+
+
+def global_part(values: dict) -> dict:
+    """Z pełnych (sanityzowanych) ustawień zostawia tylko wspólne."""
+    out = {k: values[k] for k in GLOBAL_KEYS if k in values}
+    if values.get(RULES_KEY) is not None:
+        out[RULES_KEY] = values[RULES_KEY]
+    return out
+
+
+def load_global(store) -> dict:
+    """Ustawienia wspólne z bazy (bezpieczne wartości). Pierwszy raz: przejmują wartości formatu „Domyślny”, więc nic
+    się nie zmienia po aktualizacji."""
+    raw = store.get_global_settings()
+    if raw is None:
+        raw = global_part(sanitize(store.get_format(DEFAULT_FORMAT)))
+        store.save_global_settings(raw)
+    return global_part(sanitize(raw))

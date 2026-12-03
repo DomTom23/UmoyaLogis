@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import time
 from datetime import date, datetime, time as dtime
@@ -10,7 +11,7 @@ from collections import Counter
 import pandas as pd
 import streamlit as st
 
-from ltl.costs import CostParams, profit
+from ltl.costs import CostParams, profit, weekly_rest_days
 from ltl.duplicates import DupParams
 from ltl.pipeline import classify_orders, geo_duplicates, mark_duplicates
 from ltl.eligibility import ALL_BODIES, DEFAULT_BODIES, FTL_MIN_LDM, FleetProfile, check_eligibility, is_ftl
@@ -26,7 +27,8 @@ from ltl.schedule import ScheduleParams, from_h, order_windows
 from ltl.route_edit import apply_edit, evaluate_route, route_for_variant
 from ltl.routing import VALHALLA_URL, LRUCache, RouteOptions, RouteResult, TruckProfile
 from ltl.sample import SAMPLE_TEXT
-from ltl.settings import DEFAULT_FORMAT, PROVIDERS, RULES_KEY, SETTING_KEYS, sanitize, snapshot
+from ltl.settings import (DEFAULT_FORMAT, DUP_LEVELS, DUP_PRESETS, FORMAT_KEYS, GLOBAL_KEYS, NCHECK_OPTIONS, PROVIDERS, RULES_KEY,
+                          global_snapshot, load_global, sanitize, snapshot)
 from ltl.ui import STAGES, STAGE_KEY, account_bar, cards, empty_state, go_to, hero, kpis, next_button, step, workspace_url
 from ltl.variant_detail import order_table, route_chain_html, stop_table
 from ltl.resources import geocoder as _geocoder, route_store as _route_store, store as _store
@@ -45,9 +47,10 @@ def eur(x: float) -> str:
 
 # ------------------------------------------------------------ zasoby / cache
 @st.cache_data(show_spinner="Rozpoznawanie zleceń…", max_entries=8)
-def _parse(named: tuple, drop_no_price: bool, pln_per_eur: float):
+def _parse(named: tuple, drop_no_price: bool, pln_per_eur: float, gbp_eur: float, chf_eur: float):
     # format każdego źródła wykrywany automatycznie; zwraca (tabela, raport źródeł)
-    return parse_sources_report(list(named), drop_without_price=drop_no_price, pln_per_eur=pln_per_eur)
+    return parse_sources_report(list(named), drop_without_price=drop_no_price, pln_per_eur=pln_per_eur,
+                                gbp_eur=gbp_eur, chf_eur=chf_eur)
 
 
 @st.cache_data(show_spinner="Szukanie najlepszych doładunków…", max_entries=10)
@@ -98,22 +101,35 @@ def get_route(v, vias) -> RouteResult:
     return res
 
 
-# ------------------------------------------------- formaty ustawień (np. „Andrzej”, „Ania”)
+# ------------------------------------------------- formaty ustawień (np. „Andrzej”, „Ania”) i ustawienia wspólne
 def _rules_initial_frame() -> pd.DataFrame:
     recs = st.session_state.get("s_rules_init")
     cols = list(rules_to_frame(DEFAULT_RULES).columns)
     return pd.DataFrame(recs, columns=cols) if recs else rules_to_frame(DEFAULT_RULES)
 
 
+def _sig(data: dict) -> str:
+    return json.dumps(data, sort_keys=True, default=str)
+
+
 def _apply_format(name: str) -> None:
     """Wczytuje ustawienia formatu do kontrolek (musi działać przed ich narysowaniem: na starcie sesji albo w callbacku)."""
     data = sanitize(_store().get_format(name), DEFAULT_BODIES, ALL_BODIES)
-    for k in SETTING_KEYS:
+    for k in FORMAT_KEYS:
+        st.session_state[k] = data[k]
+    st.session_state["fmt_snapshot"] = None                                         # punkt odniesienia dla autozapisu
+
+
+def _apply_global() -> None:
+    """Wczytuje ustawienia wspólne (koszty, kursy walut, reguły cen) - te same dla wszystkich kont i formatów."""
+    data = load_global(_store())
+    for k in GLOBAL_KEYS:
         st.session_state[k] = data[k]
     st.session_state["s_rules_init"] = data.get(RULES_KEY)
     st.session_state["s_rules_cur"] = data.get(RULES_KEY)
-    st.session_state["fmt_nonce"] = st.session_state.get("fmt_nonce", 0) + 1       # edytor reguł pokazuje wczytane dane
-    st.session_state["fmt_snapshot"] = None                                         # punkt odniesienia dla autozapisu
+    st.session_state["glob_nonce"] = st.session_state.get("glob_nonce", 0) + 1        # edytor reguł pokazuje wczytane dane
+    st.session_state["glob_snapshot"] = None
+    st.session_state["glob_rev"] = _store().global_settings_rev()
 
 
 def _on_format_change() -> None:
@@ -129,7 +145,7 @@ def _create_format() -> None:
     if name == DEFAULT_FORMAT or name in _store().list_formats():
         st.session_state["fmt_msg"] = ("warning", f"Format „{name}” już istnieje - wybierz go z listy.")
         return
-    _store().save_format(name, snapshot(st.session_state, st.session_state.get("s_rules_cur")))
+    _store().save_format(name, snapshot(st.session_state))
     st.session_state["fmt_active"] = name
     st.session_state["fmt_snapshot"] = None
     st.session_state["fmt_new_name"] = ""
@@ -149,14 +165,21 @@ def _delete_format() -> None:
 
 
 def _autosave_settings() -> None:
-    """Każda zmiana ustawienia zapisuje się w aktywnym formacie (przy kolejnym wejściu wracają same)."""
-    cur = snapshot(st.session_state, st.session_state.get("s_rules_cur"))
+    """Każda zmiana ustawienia zapisuje się: ustawienia osobiste w aktywnym formacie, koszty / kursy / reguły cen jako wspólne."""
+    cur = snapshot(st.session_state)
     base = st.session_state.get("fmt_snapshot")
     if base is None:
         st.session_state["fmt_snapshot"] = cur
-    elif cur != base:
+    elif _sig(cur) != _sig(base):
         _store().save_format(st.session_state["fmt_active"], cur)
         st.session_state["fmt_snapshot"] = cur
+    gcur = global_snapshot(st.session_state, st.session_state.get("s_rules_cur"))
+    gbase = st.session_state.get("glob_snapshot")
+    if gbase is None:
+        st.session_state["glob_snapshot"] = gcur
+    elif _sig(gcur) != _sig(gbase):
+        st.session_state["glob_rev"] = _store().save_global_settings(gcur)
+        st.session_state["glob_snapshot"] = gcur
 
 
 _format_names = [DEFAULT_FORMAT] + [n for n in _store().list_formats() if n != DEFAULT_FORMAT]
@@ -168,14 +191,19 @@ if "fmt_active" not in st.session_state:                  # nowa sesja: format z
 elif st.session_state["fmt_active"] not in _format_names:   # format usunięty w innej sesji
     st.session_state["fmt_active"] = DEFAULT_FORMAT
     _apply_format(DEFAULT_FORMAT)
+if st.session_state.get("glob_rev") != _store().global_settings_rev() or "glob_rev" not in st.session_state:
+    _apply_global()                                          # nowa sesja albo ktoś zmienił koszty / kursy / reguły cen w innej sesji
+
+_acct_now = st.session_state.get("account")
+SHOW_TECH = (not _acct_now) or _acct_now.get("role") == "admin"      # sekcja techniczna (silnik tras): tylko administrator / tryb otwarty
 
 # ---------------------------------------------------------------- ustawienia
 with st.sidebar:
     st.title("⚙️ Ustawienia")
     st.selectbox("Format ustawień", _format_names, key="fmt_active", on_change=_on_format_change,
-                 help="Każdy użytkownik może mieć własny format (np. „Andrzej”, „Ania”): wszystkie ustawienia poniżej "
-                      "zapisują się w nim same przy każdej zmianie i wracają po ponownym wejściu. Wybór formatu zapamiętuje "
-                      "adres strony (?f=...) - zapisz stronę w zakładkach przeglądarki.")
+                 help="Każdy użytkownik może mieć własny format (np. „Andrzej”, „Ania”): ustawienia poniżej (poza sekcją "
+                      "„Koszty i ceny”, wspólną dla wszystkich) zapisują się w nim same przy każdej zmianie i wracają po "
+                      "ponownym wejściu. Wybór formatu zapamiętuje adres strony (?f=...) - zapisz stronę w zakładkach przeglądarki.")
     with st.expander("➕ Nowy / usuń format"):
         st.text_input("Nazwa nowego formatu", key="fmt_new_name", placeholder="np. Ania")
         st.button("Utwórz z bieżących ustawień", on_click=_create_format, width="stretch", key="fmt_create")
@@ -186,121 +214,37 @@ with st.sidebar:
     if "fmt_msg" in st.session_state:
         level, msg = st.session_state.pop("fmt_msg")
         getattr(st, level)(msg)
-    st.caption("Zmiany działają od razu i zapisują się w wybranym formacie.")
+    st.caption("Zmiany działają od razu i zapisują się same.")
 
-    with st.expander("💶 Koszty", expanded=True):
+    # 1. koszty i ceny: WSPÓLNE dla wszystkich kont i formatów (dotyczą firmy, nie osoby)
+    with st.expander("💶 Koszty i ceny (wspólne dla wszystkich)", expanded=True):
+        st.caption("Te ustawienia są jedne dla całej firmy: zmiana działa u wszystkich kont, we wszystkich formatach i w Workspace.")
         fuel_price = st.number_input("Cena paliwa (EUR/l)", 0.5, 4.0, step=0.01, key="s_fuel")
         consumption = st.number_input("Spalanie (l/100 km)", 10.0, 60.0, step=0.5, key="s_cons")
         toll = st.number_input("Średnie myto (EUR/km)", 0.0, 1.0, step=0.01, key="s_toll")
         day_cost = st.number_input("Koszt dnia pracy (EUR)", 0.0, 1000.0, step=10.0, key="s_day",
                                    help="Auto + kierowca za jeden dzień pracy.")
-        speed = st.number_input("Średnia prędkość (km/h)", 40.0, 90.0, step=1.0, key="s_speed",
-                                help="Służy do szacowania czasu przejazdu i liczby dni pracy (limit 9 h jazdy dziennie).")
-        pln_per_eur = st.number_input("Kurs PLN za 1 EUR", 3.0, 6.0, step=0.05, key="s_pln",
-                                      help="Do przeliczania cen podanych w PLN. Zmiana wczytuje oferty od nowa "
-                                           "(poprawki ręczne w tabeli zostają tylko do czasu zmiany kursu).")
-        waypoint_h = st.number_input("Postój w punkcie dodatkowym (h)", 0.0, 24.0, step=0.5, key="s_wph",
-                                     help="Czas pracy doliczany za każdy obowiązkowy punkt dodatkowy na trasie.")
-        handling_h = st.number_input("Czas na załadunek / rozładunek (h)", 0.0, 8.0, step=0.5, key="s_hand",
-                                     help="Liczony dla każdego załadunku i każdego rozładunku; wlicza się do czasu "
-                                          "pracy i liczby dni (koszt dnia pracy).")
         channel_fee = st.number_input("Przeprawa przez La Manche (EUR)", 0.0, 2000.0, step=10.0, key="s_chan",
                                       help="Eurotunel lub prom, za jedną przeprawę. Wpisz własną stawkę - "
                                            "0 oznacza, że opłata nie jest doliczana (trasa i tak jest oznaczona).")
         tunnel_fee = st.number_input("Płatny tunel alpejski (EUR)", 0.0, 1000.0, step=10.0, key="s_tun",
                                      help="Za jeden tunel (Mont Blanc, Fréjus, Tauern…). 0 = nie doliczaj.")
-
-    with st.expander("🔎 Szukanie doładunków", expanded=True):
-        max_detour = st.slider("Maks. odchylenie trasy (km)", 0, 1000, step=10, key="s_detour",
-                               help="O ile km trasa połączonych zleceń może być dłuższa od najdłuższego z nich.")
-        date_gap = st.number_input("Maks. różnica dat załadunku (dni)", 0, 14, key="s_gap",
-                                   help="0 = bez limitu.")
-        max_orders = st.slider("Maks. zleceń w wariancie", 2, 12, key="s_maxord",
-                               help="Górny limit liczby zleceń na jednej naczepie (poza limitem 13,6 LDM / 24 t).")
-        top_n = st.slider("Ile wariantów pokazać", 3, 20, key="s_topn")
-        n_check = st.slider("Ile kandydatów sprawdzić na drogach", 10, 40, key="s_ncheck",
-                            help="Najlepsze warianty wg szacunku są liczone po rzeczywistych trasach, a ranking "
-                                 "układany od nowa. Więcej = dokładniej, ale dłużej (publiczny serwer tras).")
-
-    with st.expander("🕒 Terminy i czas pracy"):
-        use_windows = st.checkbox("Uwzględniaj okna czasowe ofert", key="s_win",
-                                  help="Wariant musi mieścić się w oknach załadunku i rozładunku z ofert (przy zadanej "
-                                       "prędkości, dniu pracy 9 h i odpoczynkach). Kolejność punktów jest dobierana tak, "
-                                       "żeby zdążyć. Po wyłączeniu harmonogram jest tylko pokazywany.")
-        w1, w2 = st.columns(2)
-        open_h = w1.number_input("Przeładunki od (godz.)", 0, 23, step=1, key="s_open",
-                                 help="Gdy oferta podaje tylko datę, przyjmujemy, że przeładunek jest możliwy w tych godzinach.")
-        close_h = w2.number_input("do (godz.)", 1, 24, step=1, key="s_close")
-        tol_h = st.number_input("Tolerancja spóźnienia (h)", 0.0, 24.0, step=0.5, key="s_tol",
-                                help="O tyle godzin wolno się spóźnić na koniec okna (kierowca dzwoni do klienta).")
-        r1, r2 = st.columns(2)
-        daily_rest = r1.number_input("Odpoczynek dobowy (h)", 0.0, 24.0, step=0.5, key="s_drest")
-        weekly_rest = r2.number_input("Odpoczynek tyg. (h)", 0.0, 96.0, step=1.0, key="s_wrest",
-                                      help="Po 56 h jazdy w tygodniu.")
-        charge_idle = st.checkbox("Doliczaj dni czekania do kosztów", key="s_idle",
-                                  help="Gdy pojazd czeka na otwarcie okna (np. noc i dzień), dni kalendarzowe ponad dni pracy "
-                                       "wchodzą do kosztów (koszt dnia pracy). Bez tego czekanie jest „za darmo”.")
-        st.caption("Dzień pracy (9 h jazdy i obsługi) i limit 56 h jazdy w tygodniu są stałe; prędkość i czas "
-                   "załadunku ustawisz w sekcji „Koszty”.")
-
-    with st.expander("🚚 Dopasowanie ofert do zestawu"):
-        st.caption("Oferty niespełniające warunków nie trafiają do wariantów (powód widać w tabeli).")
-        fleet = FleetProfile(
-            semi_trailer_only=st.checkbox("Tylko oferty dopuszczające naczepę", key="s_semi",
-                                          help="Oferty tylko dla busa lub „solo” (bez „z naczepą”) odpadają."),
-            accepted_bodies=tuple(st.multiselect("Nadwozia naszego zestawu", list(ALL_BODIES), key="s_bodies",
-                                                 help="Oferta musi dopuszczać któreś z nich (brak informacji = pasuje).")),
-            adr=st.checkbox("Mamy uprawnienia ADR", key="s_adr"),
-            tail_lift=st.checkbox("Mamy windę załadowczą", key="s_lift"),
-            exclude_cabotage=st.checkbox("Wyklucz kabotaż (odbiór i dowóz w tym samym kraju)", key="s_cab",
-                                         help="Oferty, w których załadunek i rozładunek są w jednym kraju "
-                                              "(np. DE → DE), nie trafiają do wariantów."),
-            allow_ftl=st.checkbox("Łącz też oferty FTL", key="s_ftl",
-                                  help="FTL zwykle oznacza cały pojazd dla jednego zleceniodawcy. "
-                                       "Odznacz, aby do doładunków brać tylko oferty LTL."),
-        )
-
-    with st.expander("🧬 Duplikaty ofert"):
-        dup_params = DupParams(
-            enabled=st.checkbox("Wykrywaj duplikaty", key="s_dup",
-                                help="To samo zlecenie wystawione kilka razy (np. przez różnych spedytorów, z inną "
-                                     "nazwą miejscowości) nie wchodzi do wariantów wielokrotnie. Zostaje oferta "
-                                     "pasująca do zestawu i z najwyższą ceną; reszta ma w tabeli powód „duplikat”."),
-            prefix_len=int(st.number_input("Podobny kod: wspólne początkowe znaki", 2, 5, step=1, key="s_dpre",
-                                           help="Gdy jeden koniec trasy (odbiór lub zrzut) ma identyczny kod, drugi "
-                                                "może mieć podobny: ten sam kraj i tyle samo pierwszych znaków kodu "
-                                                "(np. 3 = 20095 i 20099). Więcej = ostrzej.")),
-            geo_radius_km=st.number_input("Ten sam punkt na mapie: promień (km)", 0.0, 50.0, step=0.5, key="s_dgeo2",
-                                          help="Oferty, których załadunek wypada w tym samym punkcie na mapie (w tym "
-                                               "promieniu - nawet przy różnych kodach i nazwach miejscowości) i rozładunek "
-                                               "też, są duplikatem (waga i LDM nie mają znaczenia). 0 = wyłącz. Dotyczy tylko "
-                                               "kodów, które udało się zlokalizować."),
-            city_match=(_dagg := st.checkbox("Ostre wykrywanie: miejscowość, okna dat, grupy", key="s_dagg",
-                                             help="Włączone: ta sama nazwa miejscowości to to samo miejsce, daty to okna załadunku "
-                                                  "(zachodzące na siebie nie wykluczają się), a duplikaty łączą się w grupy (A~B, B~C). "
-                                                  "Wyłącz, jeśli tracisz osobne ładunki z tej samej trasy - zostaną wtedy tylko kody, "
-                                                  "promień na mapie i zapora w wariancie.")),
-            date_windows=_dagg, chain=_dagg,
-            var_radius_km=st.number_input("Zapora w wariancie: promień (km)", 0.0, 100.0, step=1.0, key="s_dvar",
-                                          help="Dwa zlecenia, których załadunki i rozładunki leżą w tym promieniu (przy zgodnych "
-                                               "datach), nigdy nie trafią do jednego wariantu - to prawie na pewno ten sam ładunek "
-                                               "wystawiony dwa razy, który podwajałby przychód. Uwaga: zlecenia z tej samej "
-                                               "okolicy do tej samej okolicy też się wtedy nie połączą. 0 = wyłącz."))
-        st.caption("Duplikat: ten sam kod odbioru i zrzutu (nazwa miejscowości nie ma znaczenia) albo ta sama miejscowość, "
-                   "albo jeden koniec identyczny, a drugi z podobnym kodem, albo załadunek i rozładunek wypadają w tych "
-                   "samych punktach na mapie (promień wyżej). Waga i LDM nie mają znaczenia. Daty załadunku to okna: "
-                   "wykluczają się tylko okna rozłączne. Duplikaty łączą się w grupy (A~B, B~C = jedna grupa) i z każdej "
-                   "zostaje najlepsza oferta.")
-
-    with st.expander("💱 Ceny szacunkowe (oferty bez ceny)"):
+        st.markdown("**Kursy walut** (ceny w ofertach przeliczane na EUR)")
+        k1, k2, k3 = st.columns(3)
+        pln_per_eur = k1.number_input("PLN za 1 EUR", 3.0, 6.0, step=0.05, key="s_pln")
+        gbp_eur = k2.number_input("EUR za 1 GBP", 0.5, 2.0, step=0.01, key="s_gbp")
+        chf_eur = k3.number_input("EUR za 1 CHF", 0.5, 2.0, step=0.01, key="s_chf")
+        st.caption("Zmiana kursu wczytuje oferty od nowa (poprawki ręczne w tabeli zostają tylko do czasu zmiany kursu).")
+        st.markdown("**Ceny szacunkowe** (oferty bez ceny)")
         use_est = st.checkbox("Używaj cen szacunkowych", key="s_est",
-                              help="Oferta bez ceny dostaje cenę = stawka × LDM wg reguły dla kraju załadunku "
-                                   "lub rozładunku. Trafia do wariantów tylko, gdy ta cena osiąga minimum.")
+                              help="Włącznik jest osobisty (w Twoim formacie); reguły poniżej są wspólne. Oferta bez ceny dostaje "
+                                   "cenę = stawka × LDM wg reguły dla kraju załadunku lub rozładunku i trafia do wariantów "
+                                   "tylko, gdy ta cena osiąga minimum.")
         st.caption("Stawka EUR/LDM i minimalny przychód dla kraju załadunku („z kraju”) lub rozładunku "
                    "(„do kraju”) albo któregokolwiek z nich („z lub do kraju”); w polu Kraj można podać kilka kodów po przecinku. "
                    "Gdy pasuje kilka reguł, obowiązuje najwyższa stawka. Oferty krajowe (kabotaż) są pomijane.")
         rules_df = st.data_editor(
-            _rules_initial_frame(), key=f"rules_editor_{st.session_state.get('fmt_nonce', 0)}", num_rows="dynamic",
+            _rules_initial_frame(), key=f"rules_editor_{st.session_state.get('glob_nonce', 0)}", num_rows="dynamic",
             hide_index=True, width="stretch",
             column_config={
                 "Aktywna": st.column_config.CheckboxColumn("Akt.", width="small"),
@@ -318,36 +262,147 @@ with st.sidebar:
             if len(_r.countries) > 3:
                 st.caption(f"**{_r.label}**: {', '.join(_r.countries)}" +
                            (f" (z wyjątkiem tras {', '.join(a + '→' + b for a, b in sorted(_r.excluded_pairs))})" if _r.exceptions else ""))
-        st.session_state["s_rules_cur"] = rules_df.to_dict("records")       # bieżące reguły (do zapisu w formacie)
+        st.session_state["s_rules_cur"] = rules_df.to_dict("records")       # bieżące reguły (do zapisu jako wspólne)
 
-    with st.expander("🛣️ Trasy po drogach"):
+    # 2. zestaw i oferty (co z giełdy w ogóle bierzemy)
+    with st.expander("🚚 Zestaw i oferty"):
+        st.caption("Oferty niespełniające warunków nie trafiają do wariantów (powód widać w tabeli).")
+        fleet = FleetProfile(
+            semi_trailer_only=st.checkbox("Tylko oferty dopuszczające naczepę", key="s_semi",
+                                          help="Oferty tylko dla busa lub „solo” (bez „z naczepą”) odpadają."),
+            accepted_bodies=tuple(st.multiselect("Nadwozia naszego zestawu", list(ALL_BODIES), key="s_bodies",
+                                                 help="Oferta musi dopuszczać któreś z nich (brak informacji = pasuje).")),
+            adr=st.checkbox("Mamy uprawnienia ADR", key="s_adr"),
+            tail_lift=st.checkbox("Mamy windę załadowczą", key="s_lift"),
+            exclude_cabotage=st.checkbox("Wyklucz kabotaż (odbiór i dowóz w tym samym kraju)", key="s_cab",
+                                         help="Oferty, w których załadunek i rozładunek są w jednym kraju "
+                                              "(np. DE → DE), nie trafiają do wariantów."),
+            allow_ftl=st.checkbox("Łącz też oferty FTL", key="s_ftl",
+                                  help=f"FTL to oferta typu FTL albo powyżej {FTL_MIN_LDM:g} LDM (cały pojazd dla jednego "
+                                       "zleceniodawcy). Wyłączone: takie oferty odpadają także z zakładki „Warianty FTL”."),
+        )
+
+    # 3. czas pracy i terminy (prędkość i obsługa wpływają na harmonogram i liczbę dni)
+    with st.expander("🕒 Czas i terminy"):
+        speed = st.number_input("Średnia prędkość (km/h)", 40.0, 90.0, step=1.0, key="s_speed",
+                                help="Służy do szacowania czasu przejazdu i liczby dni pracy (limit 9 h jazdy dziennie).")
+        handling_h = st.number_input("Czas na załadunek / rozładunek (h)", 0.0, 8.0, step=0.5, key="s_hand",
+                                     help="Liczony dla każdego załadunku i każdego rozładunku; wlicza się do czasu "
+                                          "pracy i liczby dni (koszt dnia pracy).")
+        waypoint_h = st.number_input("Postój w punkcie dodatkowym (h)", 0.0, 24.0, step=0.5, key="s_wph",
+                                     help="Czas pracy doliczany za każdy obowiązkowy punkt dodatkowy na trasie.")
+        weekly_rest = st.number_input("Odpoczynek tygodniowy (h)", 0.0, 96.0, step=1.0, key="s_wrest",
+                                      help="Po 56 h jazdy w tygodniu. Liczy się do kosztów (w pełnych dobach: 45 h = 2 doby) "
+                                           "i do harmonogramu - to jedno ustawienie dla obu.")
+        use_windows = st.checkbox("Uwzględniaj okna czasowe ofert", key="s_win",
+                                  help="Wariant musi mieścić się w oknach załadunku i rozładunku z ofert (przy zadanej "
+                                       "prędkości, dniu pracy 9 h i odpoczynkach). Kolejność punktów jest dobierana tak, "
+                                       "żeby zdążyć. Po wyłączeniu harmonogram jest tylko pokazywany, a dni liczone prosto "
+                                       "(9 h pracy na dzień + odpoczynek tygodniowy).")
+        w1, w2 = st.columns(2)
+        open_h = w1.number_input("Przeładunki od (godz.)", 0, 23, step=1, key="s_open", disabled=not use_windows,
+                                 help="Gdy oferta podaje tylko datę, przyjmujemy, że przeładunek jest możliwy w tych godzinach.")
+        close_h = w2.number_input("do (godz.)", 1, 24, step=1, key="s_close", disabled=not use_windows)
+        if use_windows and open_h >= close_h:
+            st.warning("Godziny przeładunków: „od” musi być wcześniej niż „do” - inaczej okna z samą datą mają zerową długość.")
+        tol_h = st.number_input("Tolerancja spóźnienia (h)", 0.0, 24.0, step=0.5, key="s_tol", disabled=not use_windows,
+                                help="O tyle godzin wolno się spóźnić na koniec okna (kierowca dzwoni do klienta).")
+        daily_rest = st.number_input("Odpoczynek dobowy (h)", 0.0, 24.0, step=0.5, key="s_drest", disabled=not use_windows)
+        charge_idle = st.checkbox("Doliczaj dni czekania do kosztów", key="s_idle", disabled=not use_windows,
+                                  help="Gdy pojazd czeka na otwarcie okna (np. noc i dzień), dni kalendarzowe ponad dni pracy "
+                                       "wchodzą do kosztów (koszt dnia pracy). Bez tego czekanie jest „za darmo”.")
+        st.caption("Dzień pracy (9 h jazdy i obsługi) i limit 56 h jazdy w tygodniu są stałe. Pola oznaczone jako wyszarzone "
+                   "działają tylko przy włączonych oknach czasowych.")
+
+    # 4. szukanie doładunków
+    with st.expander("🔎 Szukanie doładunków", expanded=True):
+        max_detour = st.slider("Maks. odchylenie trasy (km)", 0, 1000, step=10, key="s_detour",
+                               help="O ile km trasa połączonych zleceń może być dłuższa od najdłuższego z nich.")
+        date_gap = st.number_input("Maks. różnica dat załadunku (dni)", 0, 14, key="s_gap",
+                                   help="Wstępny filtr, który przyspiesza szukanie: zlecenia z datami załadunku dalszymi od siebie "
+                                        "nie są łączone. Okna czasowe (jeśli włączone) sprawdzają wykonalność dodatkowo. "
+                                        "0 = bez limitu.")
+        max_orders = st.slider("Maks. zleceń w wariancie", 2, 12, key="s_maxord",
+                               help="Górny limit liczby zleceń na jednej naczepie (poza limitem 13,6 LDM / 24 t).")
+        top_n = st.slider("Ile wariantów pokazać", 3, 20, key="s_topn")
+        n_check = st.radio("Dokładność szukania", NCHECK_OPTIONS, key="s_ncheck", horizontal=True,
+                           format_func={10: "Szybko", 20: "Standard", 40: "Dokładnie"}.get,
+                           help="Ile najlepszych wariantów (wg szacunku) sprawdzamy na rzeczywistych drogach przed ułożeniem "
+                                "rankingu: 10 / 20 / 40. Więcej = dokładniej, ale dłużej (publiczny serwer tras).")
+
+    # 5. duplikaty: jeden poziom zamiast pięciu pokręteł (własne wartości pod spodem)
+    with st.expander("🧬 Duplikaty ofert"):
+        dup_on = st.checkbox("Wykrywaj duplikaty", key="s_dup",
+                             help="To samo zlecenie wystawione kilka razy (np. przez różnych spedytorów, z inną "
+                                  "nazwą miejscowości) nie wchodzi do wariantów wielokrotnie. Zostaje oferta "
+                                  "pasująca do zestawu i z najwyższą ceną; reszta ma w tabeli powód „duplikat”.")
+        dup_level = st.radio("Poziom wykrywania", DUP_LEVELS, key="s_dlevel", horizontal=True, disabled=not dup_on,
+                             help="Łagodny: tylko kody pocztowe i bliskie punkty (najmniej usuwa). Standard: dodatkowo ta sama "
+                                  "miejscowość, okna dat i grupy duplikatów. Mocny: większe promienie (usuwa najwięcej, kosztem "
+                                  "rzadszych połączeń zleceń z tej samej okolicy). Własny: ustaw wartości poniżej.")
+        if dup_level in DUP_PRESETS:
+            for _k, _v in DUP_PRESETS[dup_level].items():
+                st.session_state[_k] = _v
+        _free = dup_level == "Własny" and dup_on
+        d_pre = st.number_input("Podobny kod: wspólne początkowe znaki", 2, 5, step=1, key="s_dpre", disabled=not _free,
+                                help="Gdy jeden koniec trasy (odbiór lub zrzut) ma identyczny kod, drugi może mieć podobny: ten sam "
+                                     "kraj i tyle samo pierwszych znaków kodu (np. 3 = 20095 i 20099). Więcej = ostrzej.")
+        d_geo = st.number_input("Ten sam punkt na mapie: promień (km)", 0.0, 50.0, step=0.5, key="s_dgeo2", disabled=not _free,
+                                help="Oferty, których załadunek i rozładunek wypadają w tych samych punktach na mapie (w tym "
+                                     "promieniu - nawet przy różnych kodach i nazwach miejscowości) są duplikatem (waga i LDM "
+                                     "nie mają znaczenia). 0 = wyłącz.")
+        d_var = st.number_input("Zapora w wariancie: promień (km)", 0.0, 100.0, step=1.0, key="s_dvar", disabled=not _free,
+                                help="Dwa zlecenia, których załadunki i rozładunki leżą w tym promieniu (przy zgodnych "
+                                     "datach), nigdy nie trafią do jednego wariantu. 0 = wyłącz.")
+        d_agg = st.checkbox("Ostre wykrywanie: miejscowość, okna dat, grupy", key="s_dagg", disabled=not _free,
+                            help="Ta sama nazwa miejscowości to to samo miejsce, daty to okna załadunku, a duplikaty łączą się w grupy.")
+        _var_eff = max(d_var, d_geo) if d_var > 0 else 0.0
+        if d_var > 0 and d_var < d_geo and dup_on:
+            st.warning(f"Zapora w wariancie ({d_var:g} km) jest mniejsza niż promień punktu na mapie ({d_geo:g} km) - "
+                       f"stosuję {_var_eff:g} km.")
+        dup_params = DupParams(enabled=dup_on, prefix_len=int(d_pre), geo_radius_km=d_geo, city_match=d_agg,
+                               date_windows=d_agg, chain=d_agg, var_radius_km=_var_eff)
+        st.caption("Duplikat: ten sam kod odbioru i zrzutu albo ta sama miejscowość, albo jeden koniec identyczny, a drugi z "
+                   "podobnym kodem, albo załadunek i rozładunek w tych samych punktach na mapie. Waga i LDM nie mają znaczenia. "
+                   "Z każdej grupy duplikatów zostaje najlepsza oferta.")
+
+    # 6. wymiary zestawu i trasy po drogach
+    with st.expander("🛣️ Wymiary zestawu i trasy"):
         avoid_ch = st.checkbox("Omijaj Szwajcarię", key="s_avoidch",
                                help="Trasa nie przejedzie przez Szwajcarię; jeśli serwer jej nie wyłącza, "
                                     "aplikacja szuka objazdu (przez Francję / Włochy / Austrię / Niemcy).")
-        provider_label = st.selectbox("Silnik tras", PROVIDERS, key="s_provider")
-        provider = {"V": "valhalla", "O": "ors"}.get(provider_label[0], "none")
-        valhalla_url = st.text_input("Adres serwera Valhalla", os.environ.get("VALHALLA_URL", VALHALLA_URL),
-                                     help="Publiczny serwer ma limit 1500 km na zapytanie; własny nie.") \
-            if provider == "valhalla" else VALHALLA_URL
-        st.session_state["route_url_cur"] = valhalla_url      # Workspace (osobna strona) liczy trasy tym samym serwerem
-        ors_key = st.text_input("Klucz API OpenRouteService", os.environ.get("ORS_API_KEY", ""), type="password") \
-            if provider == "ors" else ""
-        st.caption("Parametry zestawu (drogi z ograniczeniami):")
         truck = TruckProfile(
             gross_weight_t=st.number_input("DMC zestawu (t)", 3.5, 60.0, step=0.5, key="s_gvw"),
             axle_load_t=st.number_input("Nacisk osi (t)", 3.0, 13.0, step=0.5, key="s_axle"),
             height_m=st.number_input("Wysokość (m)", 2.0, 4.5, step=0.05, key="s_h"),
             width_m=st.number_input("Szerokość (m)", 2.0, 2.6, step=0.05, key="s_w"),
             length_m=st.number_input("Długość (m)", 6.0, 18.75, step=0.05, key="s_len"),
-            hazmat=st.checkbox("ADR / materiały niebezpieczne", key="s_hz"),
+            hazmat=st.checkbox("ADR / materiały niebezpieczne", key="s_hz",
+                               help="Trasuje wszystkie trasy jak dla ładunku ADR (omija drogi i tunele zakazane dla ADR)."),
         )
+
+    # 7. techniczne: silnik tras (administrator albo tryb bez kont)
+    provider_label = st.session_state.get("s_provider", PROVIDERS[0])
+    valhalla_url, ors_key = os.environ.get("VALHALLA_URL", VALHALLA_URL), ""
+    if SHOW_TECH:
+        with st.expander("🔧 Techniczne (administrator)"):
+            provider_label = st.selectbox("Silnik tras", PROVIDERS, key="s_provider")
+            if provider_label[0] == "V":
+                valhalla_url = st.text_input("Adres serwera Valhalla", valhalla_url,
+                                             help="Publiczny serwer ma limit 1500 km na zapytanie; własny nie.")
+            elif provider_label[0] == "O":
+                ors_key = st.text_input("Klucz API OpenRouteService", os.environ.get("ORS_API_KEY", ""), type="password")
+    provider = {"V": "valhalla", "O": "ors"}.get(str(provider_label)[:1], "none")
+    if provider != "valhalla":
+        valhalla_url = VALHALLA_URL
+    st.session_state["route_url_cur"] = valhalla_url      # Workspace (osobna strona) liczy trasy tym samym serwerem
 
 _autosave_settings()
 
 cost = CostParams(day_cost_eur=day_cost, avg_speed_kmh=speed, fuel_l_per_100km=consumption,
                   fuel_price_eur=fuel_price, toll_eur_per_km=toll,
                   channel_crossing_eur=channel_fee, alpine_tunnel_eur=tunnel_fee, handling_h_per_stop=handling_h,
-                  waypoint_stop_h=waypoint_h)
+                  waypoint_stop_h=waypoint_h, weekly_rest_days=weekly_rest_days(weekly_rest))
 route_opts = RouteOptions(avoid_switzerland=avoid_ch)
 opt = OptimizerParams(max_detour_km=max_detour, top_n=max(n_check, top_n),   # kandydaci do sprawdzenia na drogach
                       hard_cap_orders=max_orders, max_load_date_gap_days=int(date_gap) or None,
@@ -507,7 +562,7 @@ with tab_data:
             current = st.session_state.get("current_orders")
             if submitted_add and current is not None and not current.empty:
                 # dopisanie: nowe oferty łączymy z bieżącą tabelą (razem z poprawkami), wyszukiwanie liczy się od nowa
-                new_df, new_report = _parse(tuple(named), drop_no_price, pln_per_eur)
+                new_df, new_report = _parse(tuple(named), drop_no_price, pln_per_eur, gbp_eur, chf_eur)
                 combined, stat = append_orders(current, new_df)
                 note = (f"Dopisano {stat['added']} nowych zleceń do {len(current)} wcześniejszych"
                         + (f" (pominięto {stat['duplicates']} powtórzeń)" if stat["duplicates"] else "")
@@ -534,7 +589,7 @@ if analysis:
     if "df" in analysis:
         parsed, src_report = analysis["df"], []
     else:
-        parsed, src_report = _parse(analysis["texts"], analysis["drop"], pln_per_eur)
+        parsed, src_report = _parse(analysis["texts"], analysis["drop"], pln_per_eur, gbp_eur, chf_eur)
     if analysis.get("record") and not analysis.get("recorded") and not parsed.empty:
         analysis["recorded"] = True       # raz na import
         rec = _store().record_offers(parsed)

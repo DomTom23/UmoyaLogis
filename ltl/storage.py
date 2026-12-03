@@ -562,6 +562,31 @@ class Store:
                       (name, json.dumps(data, ensure_ascii=False, default=str), now))
         return name
 
+    # ------------------------------------------------------------ ustawienia wspólne (wszystkie konta i formaty)
+    def get_global_settings(self) -> dict | None:
+        with self._conn() as c:
+            row = c.execute("SELECT value FROM meta WHERE key='global_settings'").fetchone()
+        try:
+            return json.loads(row[0]) if row else None
+        except ValueError:
+            return None
+
+    def global_settings_rev(self) -> str:
+        """Znacznik ostatniej zmiany (do wykrywania zmian zrobionych w innej sesji)."""
+        with self._conn() as c:
+            row = c.execute("SELECT value FROM meta WHERE key='global_settings_rev'").fetchone()
+        return row[0] if row else ""
+
+    def save_global_settings(self, data: dict) -> str:
+        import uuid
+        rev = uuid.uuid4().hex
+        with self._conn() as c:
+            c.execute("INSERT INTO meta (key, value) VALUES ('global_settings', ?) "
+                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(data, ensure_ascii=False, default=str),))
+            c.execute("INSERT INTO meta (key, value) VALUES ('global_settings_rev', ?) "
+                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (rev,))
+        return rev
+
     def delete_format(self, name: str) -> None:
         with self._conn() as c:
             c.execute("DELETE FROM settings_formats WHERE name=?", (name,))

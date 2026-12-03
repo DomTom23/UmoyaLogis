@@ -8,21 +8,26 @@ import os
 from dataclasses import dataclass
 from typing import Mapping
 
-from .costs import CostParams
+from .costs import CostParams, weekly_rest_days
 from .routing import VALHALLA_URL, RouteOptions, TruckProfile
 from .schedule import ScheduleParams
-from .settings import PROVIDERS, sanitize
+from .settings import PROVIDERS, global_part, sanitize
 
 
-def format_values(data: dict | None) -> dict:
-    """Ustawienia z bazy uzupełnione domyślnymi (brakujące lub błędne wartości = domyślne)."""
-    return sanitize(data)
+def format_values(data: dict | None, glob: dict | None = None) -> dict:
+    """Ustawienia z bazy uzupełnione domyślnymi (brakujące lub błędne wartości = domyślne); koszty, kursy walut i reguły cen
+    są wspólne dla wszystkich formatów (``glob`` z ``settings.load_global``) i zastępują wartości zapisane w formacie."""
+    out = sanitize(data)
+    if glob is not None:
+        out.update(global_part(sanitize(glob)))
+    return out
 
 
 def cost_params(s: Mapping) -> CostParams:
     return CostParams(day_cost_eur=s["s_day"], avg_speed_kmh=s["s_speed"], fuel_l_per_100km=s["s_cons"],
                       fuel_price_eur=s["s_fuel"], toll_eur_per_km=s["s_toll"], channel_crossing_eur=s["s_chan"],
-                      alpine_tunnel_eur=s["s_tun"], handling_h_per_stop=s["s_hand"], waypoint_stop_h=s["s_wph"])
+                      alpine_tunnel_eur=s["s_tun"], handling_h_per_stop=s["s_hand"], waypoint_stop_h=s["s_wph"],
+                      weekly_rest_days=weekly_rest_days(s["s_wrest"]))
 
 
 def schedule_params(s: Mapping, cost: CostParams, start_at=None) -> ScheduleParams:

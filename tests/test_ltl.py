@@ -1650,14 +1650,15 @@ def test_settings_sanitize_snapshot_and_store(tmp_path):
     assert d["s_gap"] == 3 and isinstance(d["s_gap"], int)       # liczby całkowite zostają całkowite
     assert d["s_provider"] == cfg.PROVIDERS[0] and d["s_bodies"] == ["firanka"] and "bzdura" not in d
     assert d["origin_country"] == "DE" and d[cfg.RULES_KEY] == [{"Kraj": "CH"}]
-    snap = cfg.snapshot({"s_fuel": 1.8, "inne": 5}, [{"a": 1}])
-    assert snap == {"s_fuel": 1.8, cfg.RULES_KEY: [{"a": 1}]}   # tylko znane klucze
+    snap = cfg.snapshot({"s_speed": 70.0, "s_fuel": 1.8, "inne": 5}, [{"a": 1}])
+    assert snap == {"s_speed": 70.0}                            # tylko znane klucze formatu; koszty i reguły są wspólne
+    assert cfg.global_snapshot({"s_fuel": 1.8, "s_speed": 70.0, "inne": 5}, [{"a": 1}]) == {"s_fuel": 1.8, cfg.RULES_KEY: [{"a": 1}]}
     st_ = Store(tmp_path / "f.db")
     assert st_.list_formats() == [] and st_.get_format("Ania") is None
     st_.save_format("Ania", snap)
-    st_.save_format("andrzej", {"s_fuel": 2.0})
-    st_.save_format("Ania", {"s_fuel": 1.9})                    # nadpisanie tej samej nazwy
-    assert st_.list_formats() == ["andrzej", "Ania"] and st_.get_format("Ania") == {"s_fuel": 1.9}
+    st_.save_format("andrzej", {"s_speed": 60.0})
+    st_.save_format("Ania", {"s_speed": 55.0})                  # nadpisanie tej samej nazwy
+    assert st_.list_formats() == ["andrzej", "Ania"] and st_.get_format("Ania") == {"s_speed": 55.0}
     st_.delete_format("Ania")
     assert st_.list_formats() == ["andrzej"]
 
@@ -2191,3 +2192,86 @@ def test_timocom_uklad_pionowy_jedno_pole_na_linie():
     # żadna oferta nie dostaje danych sąsiedniej (klient „Nie”, rozładunek przed załadunkiem)
     assert "Nie" not in set(df.client)
     assert (df.unload_date >= df.load_date).all()
+
+
+def test_ustawienia_wspolne_dla_wszystkich_formatow(tmp_path):
+    """Koszty, kursy walut i reguły cen są jedne dla wszystkich kont i formatów (także w Workspace)."""
+    from ltl import runtime
+    from ltl import settings as cfg
+    from ltl.storage import Store
+    st_ = Store(tmp_path / "g.db")
+    st_.save_format(cfg.DEFAULT_FORMAT, {"s_fuel": 2.2, "s_speed": 60.0, cfg.RULES_KEY: [{"Kraj": "CH", "Aktywna": True}]})
+    st_.save_format("Ania", {"s_fuel": 1.1, "s_speed": 70.0})
+    g = cfg.load_global(st_)                                    # pierwszy raz: przejmuje wartości formatu „Domyślny”
+    assert g["s_fuel"] == 2.2 and g["s_gbp"] == 1.16 and g[cfg.RULES_KEY][0]["Kraj"] == "CH"
+    rev = st_.global_settings_rev()
+    assert rev and cfg.load_global(st_)["s_fuel"] == 2.2 and st_.global_settings_rev() == rev   # bez ponownego zapisu
+    vals_ania = runtime.format_values(st_.get_format("Ania"), g)
+    vals_def = runtime.format_values(st_.get_format(cfg.DEFAULT_FORMAT), g)
+    assert vals_ania["s_fuel"] == vals_def["s_fuel"] == 2.2     # koszt wspólny, mimo innego w formacie Ani
+    assert vals_ania["s_speed"] == 70.0 and vals_def["s_speed"] == 60.0     # prędkość nadal osobista
+    new = st_.save_global_settings({**cfg.global_part(g), "s_fuel": 1.9})
+    assert new != rev and runtime.format_values(st_.get_format("Ania"), cfg.load_global(st_))["s_fuel"] == 1.9
+
+
+def test_poziomy_duplikatow_i_dokladnosc():
+    from ltl import settings as cfg
+    assert cfg.sanitize({})["s_dlevel"] == "Standard"
+    assert cfg.sanitize({"s_dpre": 4, "s_dgeo2": 3.0, "s_dvar": 15.0, "s_dagg": False})["s_dlevel"] == "Łagodny"    # starszy format
+    assert cfg.sanitize({"s_dpre": 2, "s_dgeo2": 7.0})["s_dlevel"] == "Własny"
+    m = cfg.sanitize({"s_dlevel": "Mocny", "s_dvar": 10.0})
+    assert m["s_dvar"] == 50.0 and m["s_dgeo2"] == 15.0         # poziom gotowy nadpisuje wartości szczegółowe
+    c = cfg.sanitize({"s_dlevel": "Własny", "s_dvar": 10.0})
+    assert c["s_dvar"] == 10.0
+    assert cfg.sanitize({"s_ncheck": 27})["s_ncheck"] == 20 and cfg.sanitize({"s_ncheck": 33})["s_ncheck"] == 40
+
+
+def test_jeden_model_odpoczynku_i_kursy_walut():
+    from ltl.costs import CostParams, trip_time, weekly_rest_days
+    from ltl.parsers import RawOrder, to_dataframe
+    from ltl.schedule import ScheduleParams
+    assert [weekly_rest_days(h) for h in (24, 45, 48, 49)] == [1.0, 2.0, 2.0, 3.0]
+    assert ScheduleParams().weekly_rest_h == 45.0 and CostParams().weekly_rest_days == weekly_rest_days(45)
+    a = trip_time(6000, 2, CostParams(weekly_rest_days=weekly_rest_days(24)))
+    b = trip_time(6000, 2, CostParams(weekly_rest_days=weekly_rest_days(48)))
+    assert b["days"] > a["days"]                                 # dłuższy odpoczynek tygodniowy = więcej dni w kosztach
+
+    def raw(cur):
+        return RawOrder(start=("GB", "E1", "London"), end=("DE", "10115", "Berlin"), price_eur=1000.0, currency=cur,
+                        weight_t=5.0, ldm=6.0)
+    gbp = to_dataframe([raw("GBP")], "Timocom", gbp_eur=1.25).iloc[0].price_eur
+    chf = to_dataframe([raw("CHF")], "Timocom", chf_eur=1.10).iloc[0].price_eur
+    assert gbp == 1250.0 and chf == 1100.0
+
+
+def test_kalkulator_koszty_wspolne_i_poziom_duplikatow(tmp_path, monkeypatch):
+    """Koszt zmieniony w jednej sesji jest widoczny w nowej (inny format); poziom duplikatów ustawia szczegóły."""
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from ltl.resources import store as Store          # ta sama baza, której używa aplikacja (zasób jest współdzielony w procesie)
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "w.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    app = str(Path(__file__).resolve().parent.parent / "app.py")
+    at = AppTest.from_file(app, default_timeout=180)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("Techniczne" in (e.label or "") for e in at.sidebar.expander)          # tryb otwarty: sekcja techniczna widoczna
+    assert at.number_input(key="s_dvar").disabled and at.number_input(key="s_dvar").value == 35.0     # „Standard”
+    at.radio(key="s_dlevel").set_value("Mocny")
+    at.number_input(key="s_fuel").set_value(2.5)
+    at.number_input(key="s_gbp").set_value(1.3)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.number_input(key="s_dvar").value == 50.0
+    g = Store().get_global_settings()
+    assert g["s_fuel"] == 2.5 and g["s_gbp"] == 1.3
+    Store().save_format("Ania", {"s_fuel": 1.0, "s_speed": 72.0})
+    at2 = AppTest.from_file(app, default_timeout=180)
+    at2.query_params["f"] = "Ania"
+    at2.run()
+    assert not at2.exception, [e.value for e in at2.exception]
+    assert at2.number_input(key="s_fuel").value == 2.5 and at2.number_input(key="s_speed").value == 72.0
+    assert at2.radio(key="s_dlevel").value == "Standard"                                 # poziom duplikatów jest osobisty
+    Store().save_global_settings({**g, "s_fuel": 3.0})                                   # zmiana z innej sesji
+    at.run()
+    assert at.number_input(key="s_fuel").value == 3.0                                    # sesja ją podchwytuje

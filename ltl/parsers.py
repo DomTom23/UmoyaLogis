@@ -799,6 +799,8 @@ def to_dataframe(
     max_weight_t: float = FULL_TRUCK_TONS,
     drop_without_price: bool = False,
     pln_per_eur: float = DEFAULT_PLN_PER_EUR,
+    gbp_eur: float = FX_TO_EUR["GBP"],
+    chf_eur: float = FX_TO_EUR["CHF"],
 ) -> pd.DataFrame:
     """Normalizuje zlecenia do DataFrame, uzupełnia braki i oznacza podejrzane dane.
 
@@ -808,7 +810,7 @@ def to_dataframe(
     * cena w PLN/GBP/CHF jest przeliczana na EUR; ceny nierealne (< 30 EUR) i ceny za tonę są odrzucane
     * waga > 24 t lub LDM > 13,6 -> status "Za duże dla naczepy" (wyłączone z wariantów)
     """
-    fx = {**FX_TO_EUR, "PLN": 1.0 / pln_per_eur}
+    fx = {**FX_TO_EUR, "PLN": 1.0 / pln_per_eur, "GBP": gbp_eur, "CHF": chf_eur}
     rows = []
     for i, o in enumerate(raw, start=1):
         used = []

@@ -36,7 +36,7 @@ class ScheduleParams:
     max_work_h_day: float = 9.0
     max_drive_h_week: float = 56.0
     daily_rest_h: float = 11.0
-    weekly_rest_h: float = 48.0
+    weekly_rest_h: float = 45.0
     handling_h: float = 2.0
     waypoint_h: float = 0.0
     open_h: float = 6.0               # godziny przeładunków, gdy oferta podaje tylko datę

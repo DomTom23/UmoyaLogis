@@ -21,6 +21,11 @@ class CostParams:
     waypoint_stop_h: float = 0.0       # postój w każdym obowiązkowym punkcie dodatkowym
 
 
+def weekly_rest_days(weekly_rest_h: float) -> float:
+    """Tygodniowy odpoczynek w pełnych dobach (45 h = 2 doby): jeden model czasu dla kosztów i harmonogramu."""
+    return float(max(0, math.ceil(weekly_rest_h / 24.0 - 1e-9)))
+
+
 def trip_time(distance_km: float, n_stops: int, p: CostParams, extra_h: float = 0.0) -> dict:
     """Czas jazdy i liczba dni pracy z uwzględnieniem pauz.
 
