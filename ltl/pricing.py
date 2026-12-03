@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from .eligibility import is_ftl
+
 FROM, TO, BOTH = "from", "to", "both"
 
 
@@ -69,12 +71,15 @@ def _matching(row, rules) -> list[PriceRule]:
 
 def apply_price_rules(orders: pd.DataFrame, rules, enabled: bool = True) -> pd.DataFrame:
     """Dodaje kolumny: price_used_eur (cena do optymalizacji), price_kind ('oferta' | 'szacunek' | 'brak'),
-    price_note (opis reguły / powodu wykluczenia)."""
+    price_note (opis reguły / powodu wykluczenia). Zlecenia FTL bez ceny nie dostają szacunku."""
     df = orders.copy()
     used, kind, note = [], [], []
-    for _, row in df.iterrows():
+    for (_, row), ftl in zip(df.iterrows(), is_ftl(df)):
         if pd.notna(row["price_eur"]):
             used.append(float(row["price_eur"])), kind.append("oferta"), note.append("")
+            continue
+        if ftl:                           # FTL (cały pojazd): ceny szacunkowe za LDM nie mają sensu - wyłączone
+            used.append(float("nan")), kind.append("brak"), note.append("FTL: bez ceny szacunkowej")
             continue
         matches = _matching(row, rules) if enabled else []
         if not matches:

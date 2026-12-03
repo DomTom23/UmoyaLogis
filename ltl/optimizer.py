@@ -44,6 +44,7 @@ class OptimizerParams:
     candidate_limit: int = 300
     max_evaluations: int = 300_000   # bezpiecznik czasu obliczeń (dzielony sprawiedliwie między zlecenia główne)
     compat_limit: int = 40           # ile najlepszych zgodnych zleceń rozważać przy jednym zleceniu głównym
+    allow_single: bool = False       # także warianty z jednym zleceniem (ranking FTL: cały pojazd jedzie z jednym zleceniem)
 
 
 @dataclass(frozen=True)
@@ -403,7 +404,7 @@ def find_best_combinations(
     evals = 0
     # zlecenia główne od najbardziej obiecujących (przychód za km); budżet obliczeń maleje z pozycją na liście,
     # więc przy dużych zbiorach najlepsze kandydatury dostają najgłębsze przeszukanie
-    mains = sorted((m for m in market if compat[m] or forced), key=lambda m: -price[m] / max(single[m], 50.0))
+    mains = sorted((m for m in market if compat[m] or forced or opt.allow_single), key=lambda m: -price[m] / max(single[m], 50.0))
     weights = [1.0 / (1.0 + k / 15.0) for k in range(len(mains))]
     scale = max_evals / max(sum(weights), 1e-9)
     for m, w in zip(mains, weights):
@@ -414,7 +415,7 @@ def find_best_combinations(
         cut = False
         key0 = frozenset([m, *forced])
         frontier = {key0: (list(seed[m][0]), float(seed[m][1]))}
-        if forced:                                  # sam własny ładunek + zlecenie główne też jest wariantem
+        if forced or opt.allow_single:              # samo zlecenie główne (z własnymi ładunkami, jeśli są) też jest wariantem
             f0 = plan.length(seed[m][0])
             pr0 = score(key0, f0)
             if key0 not in best or best[key0][0] < pr0:
