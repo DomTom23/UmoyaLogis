@@ -2150,3 +2150,19 @@ def test_dup_report_script_runs_on_history_export(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "Duplikaty STARE: 1" in out and "NOWE: 2" in out                      # nowe wykrywanie łapie też tę samą miejscowość
     assert (tmp_path / "dup_report_groups.csv").exists() and (tmp_path / "dup_report_survivors.csv").exists()
+
+
+def test_start_script_survives_crlf_checkout_and_dockerfile_strips_cr(tmp_path):
+    """Windows (autocrlf) zamienia LF na CRLF w scripts/start.sh, przez co `sh` w kontenerze kończył się błędem składni przy `then`."""
+    import subprocess
+    from pathlib import Path as _P
+    root = _P(__file__).resolve().parent.parent
+    docker = (root / "Dockerfile").read_text()
+    assert "sed -i 's/\\r$//' scripts/start.sh" in docker                              # Dockerfile usuwa CR po skopiowaniu plików
+    assert "*.sh text eol=lf" in (root / ".gitattributes").read_text()                   # a git nie powinien ich dodawać
+    crlf = tmp_path / "start.sh"
+    crlf.write_bytes((root / "scripts" / "start.sh").read_text().replace("\n", "\r\n").encode())
+    bad = subprocess.run(["sh", "-n", str(crlf)], capture_output=True, text=True)
+    assert bad.returncode != 0                                                         # CRLF rzeczywiście psuje skrypt...
+    crlf.write_bytes(crlf.read_bytes().replace(b"\r\n", b"\n"))                         # ...a to samo, co robi sed w Dockerfile, go naprawia
+    assert subprocess.run(["sh", "-n", str(crlf)], capture_output=True, text=True).returncode == 0

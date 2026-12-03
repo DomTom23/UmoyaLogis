@@ -25,6 +25,8 @@ RUN pip install -r requirements.txt
 
 COPY --chown=app . .
 COPY --from=web --chown=app /web/dist /app/web/dist
+# skrypt startowy musi mieć końce linii LF: po checkoucie w Windows (autocrlf) bywa CRLF i wtedy „sh" zgłasza błąd składni
+RUN sed -i 's/\r$//' scripts/start.sh
 USER app
 VOLUME /data
 EXPOSE 8501 8502
