@@ -2166,3 +2166,28 @@ def test_start_script_survives_crlf_checkout_and_dockerfile_strips_cr(tmp_path):
     assert bad.returncode != 0                                                         # CRLF rzeczywiście psuje skrypt...
     crlf.write_bytes(crlf.read_bytes().replace(b"\r\n", b"\n"))                         # ...a to samo, co robi sed w Dockerfile, go naprawia
     assert subprocess.run(["sh", "-n", str(crlf)], capture_output=True, text=True).returncode == 0
+
+
+def test_timocom_uklad_pionowy_jedno_pole_na_linie():
+    """Kopia z Timocom (każde pole w osobnej linii, oferta kończy się „n/m”, opisem pojazdu i „Nie”)."""
+    from pathlib import Path
+    from ltl.parsers import parse_orders
+    txt = (Path(__file__).parent / "data" / "timocom_pionowy.txt").read_text(encoding="utf-8")
+    df = parse_orders(txt)
+    assert len(df) == 13
+    assert (df["source"] == "Timocom").all()
+    a = df.iloc[0]
+    assert a.client == '"Omega Logistic" Daniel Kowalski'
+    assert (a.start_country, a.start_postal, a.start_city) == ("GB", "LL48 6", "Blaenau Ffestiniog")
+    assert (a.end_country, a.end_postal, a.end_city) == ("PL", "33-380", "Krynica-Zdrój")
+    assert (a.load_date.month, a.load_date.day) == (12, 3) and (a.unload_date.month, a.unload_date.day) == (12, 4)
+    assert (a.weight_t, a.ldm, a.distance_km, a.price_eur) == (29.0, 13.6, 2181.0, 5000.0)
+    assert (a.load_to - a.load_from).days == 5          # „03.12 +5” = okno 5 dni
+    # puste kody (IE), cena „-”, cena w GBP, opis pojazdu (ADR)
+    assert df.iloc[3].end_postal == "1" and df.iloc[3].end_city == "Dublin"
+    assert df.iloc[9].end_postal == "" and df.iloc[9].status == "Do negocjacji"
+    assert round(df.iloc[6].price_eur) == 580 and "GBP" in df.iloc[6].defaults_used
+    assert df.iloc[10].extras == "ADR" and df.iloc[10].client == "DEDICATED LOGISTICS SPECIALISTS LIMITED"
+    # żadna oferta nie dostaje danych sąsiedniej (klient „Nie”, rozładunek przed załadunkiem)
+    assert "Nie" not in set(df.client)
+    assert (df.unload_date >= df.load_date).all()
