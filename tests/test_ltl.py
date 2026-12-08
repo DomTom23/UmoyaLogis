@@ -2310,3 +2310,62 @@ def test_untrusted_offer_text_cannot_inject_formulas_or_html():
                 revenue=0, cost={}, profit=0, total_km=0, loaded_km=0, empty_km=0, detour_km=0, days=1, drive_h=0)
     html_out = route_chain_html(v)
     assert "<img" not in html_out and "&lt;img" in html_out and "<b>1" not in html_out
+
+
+class _StubGeo:
+    """Geokoder bez sieci: położenie wyliczane deterministycznie z kraju i kodu (część kodów „nieznana” -> środek kraju)."""
+    def __init__(self):
+        self.calls = 0
+
+    def prefetch(self, pairs, progress=None):
+        self.calls += 1
+        if progress:
+            progress(1, 1)
+        return {"missing": 0}
+
+    def locate(self, country, postal, city=""):
+        h = sum(ord(ch) for ch in f"{country}{postal}")
+        if h % 7 == 0:
+            return 50.0, 10.0, "kraj"
+        return 44.0 + (h % 40) / 5.0, 2.0 + (h % 53) / 4.0, "baza"
+
+    def save(self):
+        pass
+
+
+@pytest.mark.parametrize("use_est,dup_on,agg,est_ratio,windows_off", [
+    (True, True, True, 2.0, False), (False, True, True, 2.0, False), (True, False, False, 2.0, False),
+    (True, True, False, 0.0, False), (True, True, True, 0.5, False)])
+def test_shared_analysis_matches_the_original_streamlit_logic(use_est, dup_on, agg, est_ratio, windows_off):
+    """``analyze_orders`` (używana przez Streamlit i API) daje dokładnie to, co dawny kod kroku 2 w calculator.py."""
+    from ltl.costs import CostParams
+    from ltl.duplicates import DupParams
+    from ltl.eligibility import FleetProfile
+    from ltl.pipeline import analyze_orders, classify_orders, geo_duplicates
+    from ltl.sample import SAMPLE_TEXT
+    from tests.ref_analysis import reference_analysis
+    base = parse_orders(SAMPLE_TEXT)
+    twins = base.iloc[:4].copy()                                      # bliźniacze oferty (duplikaty) z inną ceną i numerem
+    twins["id"] = [f"X{i}" for i in range(len(twins))]
+    twins["price_eur"] = [None, 700.0, None, 950.0]
+    df = pd.concat([base, twins], ignore_index=True)
+    args = (DEFAULT_RULES, use_est, FleetProfile(), DupParams(enabled=dup_on, city_match=agg, date_windows=agg, chain=agg),
+            CostParams(), est_ratio)
+    want, want_use, want_stats = reference_analysis(df.copy(), *args, _StubGeo())
+    got, got_use, got_stats = analyze_orders(df.copy(), *args, _StubGeo())
+    pd.testing.assert_frame_equal(got.reset_index(drop=True), want.reset_index(drop=True), check_dtype=False)
+    assert got_use.tolist() == want_use.tolist() and got_stats == want_stats
+    # wersje z pamięcią podręczną (jak w Streamlicie) podstawione przez parametry dają ten sam wynik
+    hits = {"classify": 0, "geo": 0}
+
+    def cached_classify(*a, **k):
+        hits["classify"] += 1
+        return classify_orders(*a, **k)
+
+    def cached_geo(*a, **k):
+        hits["geo"] += 1
+        return geo_duplicates(*a, **k)
+    hooked, hooked_use, _ = analyze_orders(df.copy(), *args, _StubGeo(), classify=cached_classify, geo_dups=cached_geo)
+    pd.testing.assert_frame_equal(hooked.reset_index(drop=True), got.reset_index(drop=True), check_dtype=False)
+    assert hits == {"classify": 1, "geo": 1}
+    assert got_use.sum() < len(df)                                      # coś zostało wykluczone (kabotaż / duplikaty / brak ceny)

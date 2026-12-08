@@ -14,16 +14,15 @@ import streamlit as st
 
 from ltl.costs import CostParams, profit, weekly_rest_days
 from ltl.duplicates import DupParams
-from ltl.pipeline import classify_orders, geo_duplicates, mark_duplicates
+from ltl.pipeline import analyze_orders, classify_orders, geo_duplicates
 from ltl.eligibility import ALL_BODIES, DEFAULT_BODIES, FTL_MIN_LDM, FleetProfile, check_eligibility, is_ftl
-from ltl.geo import ROAD_FACTOR, Geocoder, add_coordinates, haversine_km
+from ltl.geo import ROAD_FACTOR, Geocoder
 from ltl.ingest import UnreadableFile, append_orders, clean_edited, parse_sources_report, read_source
 from ltl.mapview import ghost_routes, route_map
 from ltl.optimizer import OptimizerParams, Stop, TimeCtx, find_best_combinations
 from ltl.ownpoints import build_extra_points
 from ltl.ordertable import code_match, filter_orders, merge_edits, parse_codes
-from ltl.pricing import (DEFAULT_RULES, RULE_COLUMNS, DIRECTION_LABELS, apply_price_rules, frame_to_rules, limit_estimates_by_cost,
-                         rules_to_frame)
+from ltl.pricing import DEFAULT_RULES, RULE_COLUMNS, DIRECTION_LABELS, apply_price_rules, frame_to_rules, rules_to_frame
 from ltl.ranking import Ranked, rank_by_real_routes, ranked_to_frame, variant_key
 from ltl.schedule import ScheduleParams, from_h, order_windows
 from ltl.route_edit import apply_edit, evaluate_route, route_for_variant
@@ -952,43 +951,21 @@ with tab_orders:
             st.button("♻️ Przywróć usunięte zlecenia", key="restore_all_empty", on_click=_restore_cb, args=(analysis["id"],))
             _no_data_tabs("Wszystkie zlecenia usunięto z wyszukiwania - przywróć je w zakładce „Zlecenia”.", (tab_start, tab_variants))
             _stop_early()
-    # 1) ceny (z oferty / szacunkowe), kwalifikacja ofert dla naszego zestawu i duplikaty - jeszcze bez geokodowania
-    #    (wynik pamiętany, dopóki dane i ustawienia się nie zmienią)
-    orders = _classify(orders, price_rules, use_est, fleet, dup_params)
-    prio = (orders["exclusion"] == "").astype(float) * 1e9 + orders["price_used_eur"].fillna(0.0)
-    use = orders["exclusion"] == ""
-
-    # 2) położenie tylko dla ofert, które wejdą do wyszukiwania (duże wklejki mają setki kodów)
+    # ceny (z oferty / szacunkowe), kwalifikacja ofert dla zestawu, duplikaty, położenie (tylko dla ofert, które wejdą do wyszukiwania), limit
+    # szacunku i zysk pojedynczych zleceń - jedna funkcja wspólna z nowym Symulatorem (React); kosztowne kroki (kwalifikacja i duplikaty
+    # po położeniu) są pamiętane, dopóki dane i ustawienia się nie zmienią
     geocoder = _geocoder(analysis["online"])
-    subset = orders[use]
-    pairs = [(c, p, t) for c, p, t in zip(subset["start_country"], subset["start_postal"], subset["start_city"])] + \
-            [(c, p, t) for c, p, t in zip(subset["end_country"], subset["end_postal"], subset["end_city"])]
-    if pairs:
-        bar = st.progress(0.0, text="Ustalanie położenia kodów pocztowych…")
-        geo_stats = geocoder.prefetch(
-            pairs, progress=lambda d, t: bar.progress(min(d / max(t, 1), 1.0), text=f"Kody pocztowe: {d}/{t}"))
+    geo_bar: list = []
+
+    def _geo_progress(done: int, total: int) -> None:
+        if not geo_bar:
+            geo_bar.append(st.progress(0.0, text="Ustalanie położenia kodów pocztowych…"))
+        geo_bar[0].progress(min(done / max(total, 1), 1.0), text=f"Kody pocztowe: {done}/{total}")
+
+    orders, use, geo_stats = analyze_orders(orders, price_rules, use_est, fleet, dup_params, cost, est_ratio, geocoder,
+                                            progress=_geo_progress, classify=_classify, geo_dups=_geo_dups)
+    for bar in geo_bar:
         bar.empty()
-        located = add_coordinates(subset, geocoder)
-    else:
-        geo_stats, located = {"missing": 0}, subset.assign(start_lat=0.0, start_lon=0.0, end_lat=0.0, end_lon=0.0,
-                                                         start_geo="", end_geo="", geo_precise=True)
-    for col in ("start_lat", "start_lon", "end_lat", "end_lon", "start_geo", "end_geo", "geo_precise"):
-        orders[col] = located[col].reindex(orders.index)
-    orders["geo_precise"] = orders["geo_precise"].fillna(True).astype(bool)
-    est = haversine_km(orders.start_lat, orders.start_lon, orders.end_lat, orders.end_lon) * ROAD_FACTOR
-    orders["distance_est_km"] = est.round(0)
-    dist_used = orders["distance_km"].fillna(orders["distance_est_km"])
-    # cena szacunkowa tylko, gdy przychód nie jest większy niż (ustawione) 2 x koszt zlecenia - wymaga dystansu, więc po położeniu
-    orders = limit_estimates_by_cost(orders, dist_used, cost, est_ratio)
-    prio = (orders["exclusion"] == "").astype(float) * 1e9 + orders["price_used_eur"].fillna(0.0)
-    use = orders["exclusion"] == ""
-    # duplikaty wg położenia na mapie (ten sam punkt załadunku i rozładunku, także przy różnych kodach i nazwach)
-    geo_dup = _geo_dups(orders[use], prio[use], dup_params)
-    if geo_dup:
-        orders = mark_duplicates(orders, geo_dup)
-        use = orders["exclusion"] == ""
-    orders["profit_single_eur"] = [round(profit(p, d, 2, cost)["profit"], 0) if (pd.notna(p) and pd.notna(d)) else None
-                                   for p, d in zip(orders["price_used_eur"], dist_used)]
 
     n_use = int(use.sum())
     cards([("Wczytane oferty", f"{len(orders)}", None, "", "Ile ofert jest w tabeli."),

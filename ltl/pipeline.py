@@ -46,12 +46,14 @@ def geo_duplicates(located: pd.DataFrame, prio: pd.Series, dup_params: DupParams
 
 
 def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet: FleetProfile, dup_params: DupParams, cost,
-                   est_ratio: float, geocoder, progress=None):
+                   est_ratio: float, geocoder, progress=None, classify=None, geo_dups=None):
     """Cała kwalifikacja zleceń bez interfejsu (to samo, co robi krok 2 Symulatora w Streamlicie): ceny z oferty lub szacunkowe,
     dopasowanie do zestawu, duplikaty po kodach, położenie, limit szacunku (przychód <= ``est_ratio`` x koszt zlecenia), duplikaty
     po położeniu i zysk pojedynczych zleceń. ``progress(done, total)`` raportuje ustalanie położenia kodów.
+    ``classify`` i ``geo_dups`` (domyślnie ``classify_orders`` i ``geo_duplicates``) pozwalają podstawić wersje z pamięcią podręczną:
+    Symulator w Streamlicie buforuje te dwa kosztowne kroki, a wynik pozostaje ten sam.
     Zwraca ``(tabela, maska zleceń wchodzących do wyszukiwania, statystyki położenia)``."""
-    orders = classify_orders(orders, price_rules, use_estimates, fleet, dup_params)
+    orders = (classify or classify_orders)(orders, price_rules, use_estimates, fleet, dup_params)
     use = orders["exclusion"] == ""
     subset = orders[use]
     pairs = [(c, p, t) for c, p, t in zip(subset["start_country"], subset["start_postal"], subset["start_city"])] + \
@@ -71,7 +73,7 @@ def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet
     orders = limit_estimates_by_cost(orders, dist_used, cost, est_ratio)
     prio = (orders["exclusion"] == "").astype(float) * 1e9 + orders["price_used_eur"].fillna(0.0)
     use = orders["exclusion"] == ""
-    geo_dup = geo_duplicates(orders[use], prio[use], dup_params)
+    geo_dup = (geo_dups or geo_duplicates)(orders[use], prio[use], dup_params)
     if geo_dup:
         orders = mark_duplicates(orders, geo_dup)
         use = orders["exclusion"] == ""
