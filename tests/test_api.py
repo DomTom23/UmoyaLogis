@@ -598,3 +598,18 @@ def test_sim_incomplete_rule_rows_are_kept_in_editor_but_ignored_in_calculations
     from ltl.sim_service import SimService
     p = SimService(store).params(None)
     assert len(p.rules) == len([r for r in rules if r[cols[3]] and r[cols[4]]])        # a obliczenia go pomijają
+
+
+def test_sim_transeu_url_template_is_admin_only_and_http_only(sim_client):
+    from ltl.sim_service import SimService
+    c, store, _ = sim_client
+    tpl = "https://platform.example/freights?lc={from_country}&lp={from_postal}&uc={to_country}&up={to_postal}"
+    assert c.put("/api/sim/settings", json={"values": {"s_transeu_url": tpl}}).json()["values"]["s_transeu_url"] == tpl
+    assert any(f["key"] == "s_transeu_url" and f["kind"] == "text" for g in c.get("/api/sim/settings").json()["groups"] for f in g["fields"])
+    bad = c.put("/api/sim/settings", json={"values": {"s_transeu_url": "javascript:alert(1)"}}).json()["values"]["s_transeu_url"]
+    assert bad == ""                                                          # niedozwolony adres (nie http/https) jest odrzucony
+    c.put("/api/sim/settings", json={"values": {"s_transeu_url": tpl}})
+    svc = SimService(store)
+    assert svc.save_settings(None, {"s_transeu_url": "https://zly.example/"}, admin=False)["values"]["s_transeu_url"] == tpl      # zwykłe konto nie zmienia
+    assert svc.save_settings(None, {"s_transeu_url": ""}, admin=True)["values"]["s_transeu_url"] == ""
+    assert not any(g["id"] == "tech" for g in svc.settings_state(None, admin=False)["groups"])                                   # i nie widzi pola

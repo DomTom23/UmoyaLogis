@@ -357,3 +357,13 @@ table.sim-grid { table-layout: auto; width: 100%; min-width: 1080px; }
 .sim-grid td { padding-top: 7px; padding-bottom: 7px; } .sim-grid .dates input { font-size: 12px; }
 @media (max-width: 640px) { .sim-tabbar .tabs { flex: 1 1 100%; } .ws-status { margin-bottom: 6px; } }
 .rules .mini tr.incomplete td { background: #fff7ed; }
+
+/* Znajdź na Trans.eu */
+.modal.transeu { width: min(820px, 100%); } .transeu-list { display: grid; gap: 10px; margin: 10px 0 0; }
+.tr-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 6px; }
+.tr-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; } .tr-head .btn-sm { margin-left: auto; }
+.tr-row { display: grid; grid-template-columns: 120px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.tr-label { font-size: 12px; color: var(--muted); } .tr-val { background: #f1f4f8; border-radius: 5px; padding: 4px 8px; font-size: 13px; overflow-wrap: anywhere; }
+.tr-val.plain { background: none; padding: 0; font-family: inherit; } .sim-grid td.actions { white-space: nowrap; width: 1%; }
+.sim-field .text-in { border: 1px solid var(--line); border-radius: 6px; height: 32px; padding: 0 9px; background: #fff; width: 100%; min-width: 0; }
+@media (max-width: 640px) { .tr-row { grid-template-columns: minmax(0, 1fr) auto; } .tr-label { grid-column: 1 / -1; } }

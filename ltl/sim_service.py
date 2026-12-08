@@ -161,8 +161,8 @@ class SimService:
         """Zapisuje zmienione ustawienia: osobiste w formacie, wspólne (koszty, kursy, reguły cen) globalnie. Wartości poza zakresem
         są przycinane, a nieznane klucze ignorowane."""
         name = self.format_name(fmt)
-        if "s_provider" in changes and not admin:
-            changes = {k: v for k, v in changes.items() if k != "s_provider"}
+        if not admin:                         # ustawienia techniczne (silnik tras, szablon adresu Trans.eu) zmienia tylko administrator
+            changes = {k: v for k, v in changes.items() if k not in ("s_provider", "s_transeu_url")}
         current = sanitize(self.store.get_format(name), DEFAULT_BODIES, ALL_BODIES)
         merged = sanitize({**{k: current[k] for k in FORMAT_KEYS}, **{k: v for k, v in changes.items() if k in FORMAT_KEYS}},
                           DEFAULT_BODIES, ALL_BODIES)

@@ -8,6 +8,7 @@ import { OrdersStage } from "./OrdersStage";
 import { SendDialog } from "./SendDialog";
 import { SettingsPanel } from "./SettingsPanel";
 import { TablesPanel } from "./TablesPanel";
+import { TranseuDialog } from "./TranseuDialog";
 import { VariantsStage } from "./VariantsStage";
 import { useSimSettings } from "./useSimSettings";
 import { useWorkspace } from "./useWorkspace";
@@ -35,6 +36,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
   const [report, setReport] = useState<ParseResult | null>(null);
   const [parsing, setParsing] = useState(false);
   const [sendFor, setSendFor] = useState<SimVariant | null>(null);
+  const [transeuFor, setTranseuFor] = useState<SimOrder[] | null>(null);          // zlecenia do ponownego znalezienia na Trans.eu
   const [settingsOpen, setSettingsOpen] = useState(false);          // wąski ekran: ustawienia w rozwijanym panelu
   const online = settings?.import.opt_online ?? true;
   const base = ws?.base ?? [];
@@ -69,10 +71,10 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
     if (search.error instanceof ApiError && search.error.status === 410) qc.invalidateQueries({ queryKey: ["sim-analyze"] });
   }, [search.error, qc]);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && settingsOpen && !sendFor) setSettingsOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && settingsOpen && !sendFor && !transeuFor) setSettingsOpen(false); };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [settingsOpen, sendFor]);
+  }, [settingsOpen, sendFor, transeuFor]);
 
   const fxNow = useMemo<Fx | null>(() => settings ? ({ pln: Number(settings.values.s_pln), gbp: Number(settings.values.s_gbp), chf: Number(settings.values.s_chf) }) : null, [settings]);
   const fxChanged = ws?.fx && fxNow ? (Object.keys(FX_LABEL) as (keyof Fx)[]).filter((k) => Math.abs((ws.fx as Fx)[k] - fxNow[k]) > 1e-9) : [];
@@ -184,18 +186,19 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
           {stage === "zlecenia" && <OrdersStage result={analysis.data} loading={analysis.isFetching} removed={removed} source={source} fxNotice={fxNotice}
                                                  onReparse={ws.reparsable && ws.sources.length ? reparse : null} onEdit={edit} onAdd={addOrder} onSaveTable={saveTable}
                                                  onRemove={(id) => work.update((w) => ({ removed: [...new Set([...w.removed, id])] }))}
-                                                 onRestore={() => work.update({ removed: [] })} onRetryGeo={retryGeo} notify={toast} />}
+                                                 onRestore={() => work.update({ removed: [] })} onRetryGeo={retryGeo} onTranseu={(o) => setTranseuFor(o)} notify={toast} />}
           {(stage === "ltl" || stage === "ftl") && (
             <VariantsStage kind={stage} ranking={search.data?.[stage]} meta={search.data} loading={search.isFetching || analysis.isFetching} error={searchError}
                            analysis={analysis.data} aid={aid} banned={banned} origin={origin}
                            onOrigin={(o) => sim.change({ origin_country: o.country, origin_postal: o.postal })}
                            startManual={ws.startManual} startAt={ws.startAt} onStart={(manual, at) => work.update({ startManual: manual, startAt: at }, false)}
                            points={points} onPoints={(p: PointRow[]) => work.update({ points: p }, false)}
-                           onBan={(k) => work.update((w) => ({ banned: [...new Set([...w.banned, k])] }), false)} onRestore={() => work.update({ banned: [] }, false)} onSend={setSendFor} />
+                           onBan={(k) => work.update((w) => ({ banned: [...new Set([...w.banned, k])] }), false)} onRestore={() => work.update({ banned: [] }, false)} onSend={setSendFor} onTranseu={(o) => setTranseuFor(o)} />
           )}
           </div>
         </div>
       </div>
+      {transeuFor && <TranseuDialog orders={transeuFor} template={String(settings.values.s_transeu_url ?? "")} onClose={() => setTranseuFor(null)} notify={toast} />}
       {sendFor && <SendDialog variant={sendFor} fmt={effFmt} onClose={() => setSendFor(null)}
                               onDone={(m) => { setSendFor(null); toast("ok", m); qc.invalidateQueries({ queryKey: ["vehicles"] }); }} />}
     </main>

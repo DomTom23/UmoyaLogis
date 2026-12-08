@@ -66,6 +66,12 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   (diagnostyka). Streamlit zostaje do czasu przeniesienia reszty.
   Kwalifikację zleceń (ceny, zestaw, duplikaty, położenie, limit szacunku) robi **jedna funkcja `pipeline.analyze_orders`** - używają jej Streamlit (z buforowanymi
   `classify=`/`geo_dups=`) i API; `tests/ref_analysis.py` to wzorzec dawnego kodu, a `test_shared_analysis_matches_the_original_streamlit_logic` pilnuje równoważności.
+- **„Znajdź na Trans.eu”** (`web/src/sim/transeu.ts`, `TranseuDialog.tsx`; przycisk lupy w wierszu zlecenia i „Znajdź na Trans.eu” w szczegółach wariantu): skopiowana karta oferty
+  z Trans.eu nie ma numeru ani linku, więc zlecenie wyszukuje się po kryteriach formularza giełdy - kraj + kod (i miejscowość) załadunku i rozładunku, data/okno załadunku - plus
+  cechy do rozpoznania (waga, LDM, km, cena). Każde kryterium ma „Kopiuj”, jest też „Szerzej” (sam początek kodu, np. `FR 77`, `GB G1`) i „Kopiuj wszystkie” (jedna linia na zlecenie).
+  Kopiowanie działa także po zwykłym http (serwer biurowy, adres IP): bez `navigator.clipboard` używa ukrytego pola i `execCommand`. Opcjonalny **szablon adresu** wyszukiwania
+  (`s_transeu_url`, ustawienie wspólne, tylko http/https, zmienia go wyłącznie administrator w „Techniczne”; podstawienia `{from_country} {from_postal} {from_city} {to_country}
+  {to_postal} {to_city} {date_from} {date_to}`) włącza przycisk „Otwórz na Trans.eu” - bez szablonu go nie ma (adresów wyszukiwania Trans.eu nie ma w publicznej dokumentacji).
 - **Widoki tabeli** (`table_views`, `/api/views`): kolumny, filtry, sortowanie, rozmiar strony zapisane per konto (w trybie otwartym per imię),
   jeden widok startowy. **Eksport**: `GET /api/vehicles/{id}/export.xlsx` (`ltl/export.py`: arkusze „Trasy i zlecenia”, „Podsumowanie”,
   „Płatne odcinki”) i CSV bieżącego widoku po stronie przeglądarki.

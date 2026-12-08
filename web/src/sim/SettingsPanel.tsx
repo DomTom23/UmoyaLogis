@@ -63,6 +63,15 @@ function Field({ f, values, onChange }: { f: SimField; values: Values; onChange:
       </div>
     );
   }
+  if (f.kind === "text") {
+    return (
+      <label className={`sim-field ${disabled ? "off" : ""}`}>
+        <span className="lbl">{f.label}<Help text={f.help} /></span>
+        <input className="text-in" type="url" value={String(v ?? "")} placeholder={f.placeholder} disabled={disabled} spellCheck={false}
+               onChange={(e) => onChange(f.key, e.target.value)} />
+      </label>
+    );
+  }
   if (f.kind === "multi") {
     const cur = (v as string[]) ?? [];
     return (

@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Download, RotateCcw, Send, Trash2 } from "lucide-react";
+import { ArrowRight, Download, RotateCcw, Search, Send, Trash2 } from "lucide-react";
 import { simApi } from "../api";
 import { fmtDec1, fmtInt, plural } from "../format";
 import { downloadCsv } from "./csv";
@@ -25,8 +25,8 @@ function Chain({ stops }: { stops: SimStop[] }) {
   );
 }
 
-function Detail({ v, aid, kind, orders, onBan, onSend }: {
-  v: SimVariant; aid: string; kind: "ltl" | "ftl"; orders: SimOrder[]; onBan: () => void; onSend: () => void;
+function Detail({ v, aid, kind, orders, onBan, onSend, onTranseu }: {
+  v: SimVariant; aid: string; kind: "ltl" | "ftl"; orders: SimOrder[]; onBan: () => void; onSend: () => void; onTranseu: (orders: SimOrder[]) => void;
 }) {
   const [showGhosts, setShowGhosts] = useState(true);
   const map = useQuery({ queryKey: ["sim-map", aid, kind, v.key], queryFn: () => simApi.variantMap(aid, kind, v.key), staleTime: Infinity });
@@ -37,6 +37,7 @@ function Detail({ v, aid, kind, orders, onBan, onSend }: {
       <div className="card-head">
         <div><h3 className="h3">Wariant #{v.rank}: {v.order_ids.join(" + ")}</h3><p className="small muted">{v.clients.join(", ") || "—"}</p></div>
         <div className="toolbar">
+          <button className="btn" onClick={() => onTranseu(rows)} title="Kryteria zleceń tego wariantu do skopiowania i wklejenia w wyszukiwarkę Trans.eu"><Search size={15} /> Znajdź na Trans.eu</button>
           <button className="btn primary" onClick={onSend}><Send size={15} /> Wyślij do Kalkulatora</button>
           <button className="btn" onClick={onBan} title="Usuwa wariant z rankingu (na jego miejsce wejdzie kolejny)."><Trash2 size={15} /> Usuń wariant</button>
         </div>
@@ -76,11 +77,11 @@ function Detail({ v, aid, kind, orders, onBan, onSend }: {
   );
 }
 
-export function VariantsStage({ kind, ranking, meta, loading, error, analysis, aid, banned, origin, onOrigin, startManual, startAt, onStart, points, onPoints, onBan, onRestore, onSend }: {
+export function VariantsStage({ kind, ranking, meta, loading, error, analysis, aid, banned, origin, onOrigin, startManual, startAt, onStart, points, onPoints, onBan, onRestore, onSend, onTranseu }: {
   kind: "ltl" | "ftl"; ranking: Ranking | undefined; meta: SearchResult | undefined; loading: boolean; error: string;
   analysis: AnalyzeResult | undefined; aid: string | null; banned: string[]; origin: Origin; onOrigin: (o: Origin) => void;
   startManual: boolean; startAt: string; onStart: (manual: boolean, at: string) => void; points: PointRow[]; onPoints: (p: PointRow[]) => void;
-  onBan: (key: string) => void; onRestore: () => void; onSend: (v: SimVariant) => void;
+  onBan: (key: string) => void; onRestore: () => void; onSend: (v: SimVariant) => void; onTranseu: (orders: SimOrder[]) => void;
 }) {
   const [selKey, setSelKey] = useState<string | null>(null);
   const variants = useMemo(() => ranking?.variants ?? [], [ranking]);
@@ -135,7 +136,7 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
             </table>
           </div>
         </div>
-        {sel && aid && analysis && <Detail v={sel} aid={aid} kind={kind} orders={orders} onBan={() => onBan(sel.key)} onSend={() => onSend(sel)} />}
+        {sel && aid && analysis && <Detail v={sel} aid={aid} kind={kind} orders={orders} onBan={() => onBan(sel.key)} onSend={() => onSend(sel)} onTranseu={onTranseu} />}
       </>
     );
   }

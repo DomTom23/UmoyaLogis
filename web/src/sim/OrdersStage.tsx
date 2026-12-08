@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Download, Info, MapPin, Plus, RefreshCw, RotateCcw, Save, X } from "lucide-react";
+import { AlertTriangle, Download, Info, MapPin, Plus, RefreshCw, RotateCcw, Save, Search, X } from "lucide-react";
 import { simApi } from "../api";
 import { fmtInt, plural } from "../format";
 import { AddOrderDialog } from "./AddOrderDialog";
@@ -78,11 +78,11 @@ function UnlocatedPanel({ codes, onRetry, onSaved, notify }: { codes: Unlocated[
   );
 }
 
-export function OrdersStage({ result, loading, removed, source, fxNotice, onReparse, onEdit, onRemove, onRestore, onAdd, onSaveTable, onRetryGeo, notify }: {
+export function OrdersStage({ result, loading, removed, source, fxNotice, onReparse, onEdit, onRemove, onRestore, onAdd, onSaveTable, onRetryGeo, onTranseu, notify }: {
   result: AnalyzeResult | undefined; loading: boolean; removed: string[]; source: string;
   fxNotice: string; onReparse: (() => void) | null;
   onEdit: (id: string, field: string, value: number | string | null) => void; onRemove: (id: string) => void; onRestore: () => void;
-  onAdd: (o: Partial<SimOrder>) => void; onSaveTable: (name: string, overwrite: boolean) => Promise<void>; onRetryGeo: () => void; notify: Notify;
+  onAdd: (o: Partial<SimOrder>) => void; onSaveTable: (name: string, overwrite: boolean) => Promise<void>; onRetryGeo: () => void; onTranseu: (orders: SimOrder[]) => void; notify: Notify;
 }) {
   const [q, setQ] = useState("");
   const [show, setShow] = useState<"all" | "used" | "excluded">("all");
@@ -211,7 +211,8 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
                     <td className="small nowrap">{windowText(o.load_from, o.load_to)}</td><td className="small nowrap">{windowText(o.unload_from, o.unload_to)}</td>
                     <td className="small">{String(o.vehicles ?? "") || "—"}</td><td className="small">{String(o.body ?? "") || "—"}</td><td className="small">{String(o.extras ?? "") || "—"}</td>
                     <td className="small desc" title={String(o.description ?? "")}>{String(o.description ?? "") || "—"}</td><td className="small desc" title={o.defaults_used}>{o.defaults_used || "—"}</td></>}
-                  <td><button className="icon-btn sm" title="Usuń z wyszukiwania" aria-label={`Usuń ${o.id} z wyszukiwania`} onClick={() => onRemove(o.id)}><X size={14} /></button></td>
+                  <td className="actions"><button className="icon-btn sm" title="Znajdź na Trans.eu: kryteria do skopiowania" aria-label={`Znajdź ${o.id} na Trans.eu`} onClick={() => onTranseu([o])}><Search size={14} /></button>
+                    <button className="icon-btn sm" title="Usuń z wyszukiwania" aria-label={`Usuń ${o.id} z wyszukiwania`} onClick={() => onRemove(o.id)}><X size={14} /></button></td>
                 </tr>
               ))}
               {!rows.length && <tr><td colSpan={details ? 20 : 13} className="empty">Brak zleceń spełniających filtr.</td></tr>}

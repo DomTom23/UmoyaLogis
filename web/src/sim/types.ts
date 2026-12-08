@@ -1,8 +1,8 @@
 /** Typy Symulatora (odpowiedzi `/api/sim/*`). */
 export type FieldWhen = { key: string; truthy?: boolean; equals?: string | number } | null;
 export interface SimField {
-  key: string; label: string; kind: "number" | "bool" | "choice" | "multi" | "rules";
-  min?: number; max?: number; step?: number; int?: boolean; unit?: string; help?: string; when: FieldWhen;
+  key: string; label: string; kind: "number" | "bool" | "choice" | "multi" | "rules" | "text";
+  min?: number; max?: number; step?: number; int?: boolean; unit?: string; help?: string; placeholder?: string; when: FieldWhen;
   options?: { value: string | number; label: string }[];
 }
 export interface SimGroup { id: string; title: string; shared: boolean; open: boolean; note?: string; fields: SimField[] }

@@ -84,6 +84,12 @@ def test_simulator_esc_closes_send_dialog_and_layout(make_stack, browser):
         p.wait_for_selector(".sim-detail .leaflet-container")
         p.wait_for_timeout(400)
         problems.extend(f"{w}px warianty: {x}" for x in p.evaluate(OVERFLOW_JS))
+        p.get_by_role("button", name="Znajdź na Trans.eu").click()                       # okno kryteriów też mieści się na wąskim ekranie
+        p.wait_for_selector("[role=dialog]")
+        p.wait_for_timeout(300)
+        problems.extend(f"{w}px okno Trans.eu: {x}" for x in p.evaluate(OVERFLOW_JS))
+        p.keyboard.press("Escape")
+        p.wait_for_selector("[role=dialog]", state="detached")
         p.get_by_role("button", name="Wyślij do Kalkulatora").click()
         p.wait_for_selector("[role=dialog]")
         p.keyboard.press("Escape")                                                          # Esc zamyka okno wysyłki
@@ -163,3 +169,63 @@ def test_simulator_tables_history_points_fx_and_ghosts(make_stack, page):
     assert page.locator(".sim-detail .chain .stop").count() >= 3                              # start/załadunki/rozładunki + punkt
     if page.locator(".ranking tbody tr").count() > 1:
         page.wait_for_selector(".ghost-label")                                                # pozostałe warianty: szare, z numerem #
+
+
+def test_simulator_find_on_transeu_copy_criteria_and_open_link(make_stack, browser):
+    """„Znajdź na Trans.eu”: kryteria do skopiowania (schowek) i - po ustawieniu szablonu przez administratora - otwarcie wyszukiwania."""
+    s = make_stack()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900}, permissions=["clipboard-read", "clipboard-write"])
+    seen = []
+    ctx.route("https://transeu.example.test/**", lambda route: (seen.append(route.request.url), route.fulfill(status=200, body="ok", content_type="text/html")))
+    p = ctx.new_page()
+    p.goto(s.api_url + "/symulator")
+    load_example(p)
+    p.get_by_role("tab", name=re.compile("2 · Zlecenia")).wait_for()
+    # wiersz zlecenia: okno z kryteriami; bez szablonu adresu nie ma przycisku otwierającego
+    p.get_by_label("Znajdź T1 na Trans.eu").click()
+    dlg = p.get_by_role("dialog", name="Znajdź na Trans.eu")
+    dlg.wait_for()
+    assert dlg.get_by_text("Otwórz na Trans.eu").count() == 0
+    dlg.get_by_label("Kopiuj kody T1").click()
+    p.wait_for_selector("text=Skopiowano kody")
+    assert p.evaluate("navigator.clipboard.readText()") == "FR 77140 → GB G1 1"
+    dlg.get_by_label("Kopiuj załadunek T1").click()
+    assert p.evaluate("navigator.clipboard.readText()") == "FR 77140 Nemours"
+    dlg.get_by_text("Szerzej: tylko początek kodu").click()                                 # okolica zamiast jednego punktu
+    dlg.get_by_label("Kopiuj kody T1").click()
+    assert p.evaluate("navigator.clipboard.readText()") == "FR 77 → GB G1"
+    p.keyboard.press("Escape")                                                              # Esc zamyka okno
+    p.wait_for_selector("[role=dialog]", state="detached")
+    # administrator ustawia szablon adresu (pole w „Techniczne”): przycisk otwiera wyszukiwanie z podstawionymi wartościami
+    p.get_by_role("button", name="Techniczne (administrator)").click()
+    p.get_by_label("Adres wyszukiwania na Trans.eu").fill("https://transeu.example.test/s?lc={from_country}&lp={from_postal}&uc={to_country}&up={to_postal}")
+    assert poll(lambda: "transeu.example.test" in str(s.api("/api/sim/settings")["values"]["s_transeu_url"]))
+    p.get_by_role("tab", name="3 · Warianty").click()
+    p.wait_for_selector(".ranking tbody tr", timeout=60000)
+    p.locator(".ranking tbody tr").first.click()
+    p.get_by_role("button", name="Znajdź na Trans.eu").click()                               # kryteria wszystkich zleceń wariantu
+    dlg = p.get_by_role("dialog", name="Znajdź na Trans.eu")
+    assert dlg.locator(".tr-card").count() >= 2
+    with ctx.expect_page() as popup:
+        dlg.get_by_role("button", name="Otwórz na Trans.eu").first.click()
+    popup.value.wait_for_load_state()
+    assert popup.value.url.startswith("https://transeu.example.test/s?lc=") and "&up=" in popup.value.url
+    dlg.get_by_role("button", name=re.compile("Kopiuj wszystkie")).click()
+    lines = p.evaluate("navigator.clipboard.readText()").split("\n")
+    assert len(lines) >= 2 and all("→" in x and "·" in x for x in lines)
+    ctx.close()
+
+
+def test_simulator_transeu_copy_works_on_plain_http(make_stack, browser):
+    """Serwer biurowy jest po zwykłym http (adres IP): tam nie ma ``navigator.clipboard`` - kopiowanie musi działać przez wersję zapasową."""
+    s = make_stack()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900}, permissions=["clipboard-read", "clipboard-write"])
+    ctx.add_init_script("Object.defineProperty(window, 'isSecureContext', { value: false })")
+    p = ctx.new_page()
+    p.goto(s.api_url + "/symulator")
+    load_example(p)
+    p.get_by_label("Znajdź T1 na Trans.eu").click()
+    p.get_by_label("Kopiuj kody T1").click()
+    p.wait_for_selector("text=Skopiowano kody")
+    assert p.evaluate("navigator.clipboard.readText()") == "FR 77140 → GB G1 1"
+    ctx.close()
