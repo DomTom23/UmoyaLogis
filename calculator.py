@@ -21,7 +21,8 @@ from ltl.mapview import ghost_routes, route_map
 from ltl.optimizer import OptimizerParams, Stop, TimeCtx, find_best_combinations
 from ltl.ownpoints import build_extra_points
 from ltl.ordertable import code_match, filter_orders, merge_edits, parse_codes
-from ltl.pricing import DEFAULT_RULES, RULE_COLUMNS, DIRECTION_LABELS, apply_price_rules, frame_to_rules, rules_to_frame
+from ltl.pricing import (DEFAULT_RULES, RULE_COLUMNS, DIRECTION_LABELS, apply_price_rules, frame_to_rules, limit_estimates_by_cost,
+                         rules_to_frame)
 from ltl.ranking import Ranked, rank_by_real_routes, ranked_to_frame, variant_key
 from ltl.schedule import ScheduleParams, from_h, order_windows
 from ltl.route_edit import apply_edit, evaluate_route, route_for_variant
@@ -240,6 +241,10 @@ with st.sidebar:
                               help="Włącznik jest osobisty (w Twoim formacie); reguły poniżej są wspólne. Oferta bez ceny dostaje "
                                    "cenę = stawka × LDM wg reguły dla kraju załadunku lub rozładunku i trafia do wariantów "
                                    "tylko, gdy ta cena osiąga minimum.")
+        est_ratio = st.number_input("Maks. przychód z szacunku / koszt zlecenia", 0.0, 10.0, step=0.1, key="s_estratio",
+                                    help="Cena szacunkowa jest używana tylko, gdy nie przekracza tylu razy kosztów samego zlecenia "
+                                         "(dystans, paliwo, myto, dni pracy). 2,0 = koszt musi stanowić ponad 50% przychodu; "
+                                         "droższy szacunek jest odrzucany jak brak ceny. Nie dotyczy cen z ofert. 0 = bez limitu.")
         st.caption("Stawka EUR/LDM i minimalny przychód dla kraju załadunku („z kraju”) lub rozładunku "
                    "(„do kraju”) albo któregokolwiek z nich („z lub do kraju”); w polu Kraj można podać kilka kodów po przecinku. "
                    "Gdy pasuje kilka reguł, obowiązuje najwyższa stawka. Oferty krajowe (kabotaż) są pomijane.")
@@ -960,15 +965,18 @@ with tab_orders:
     for col in ("start_lat", "start_lon", "end_lat", "end_lon", "start_geo", "end_geo", "geo_precise"):
         orders[col] = located[col].reindex(orders.index)
     orders["geo_precise"] = orders["geo_precise"].fillna(True).astype(bool)
+    est = haversine_km(orders.start_lat, orders.start_lon, orders.end_lat, orders.end_lon) * ROAD_FACTOR
+    orders["distance_est_km"] = est.round(0)
+    dist_used = orders["distance_km"].fillna(orders["distance_est_km"])
+    # cena szacunkowa tylko, gdy przychód nie jest większy niż (ustawione) 2 x koszt zlecenia - wymaga dystansu, więc po położeniu
+    orders = limit_estimates_by_cost(orders, dist_used, cost, est_ratio)
+    prio = (orders["exclusion"] == "").astype(float) * 1e9 + orders["price_used_eur"].fillna(0.0)
+    use = orders["exclusion"] == ""
     # duplikaty wg położenia na mapie (ten sam punkt załadunku i rozładunku, także przy różnych kodach i nazwach)
     geo_dup = _geo_dups(orders[use], prio[use], dup_params)
     if geo_dup:
         orders = mark_duplicates(orders, geo_dup)
         use = orders["exclusion"] == ""
-
-    est = haversine_km(orders.start_lat, orders.start_lon, orders.end_lat, orders.end_lon) * ROAD_FACTOR
-    orders["distance_est_km"] = est.round(0)
-    dist_used = orders["distance_km"].fillna(orders["distance_est_km"])
     orders["profit_single_eur"] = [round(profit(p, d, 2, cost)["profit"], 0) if (pd.notna(p) and pd.notna(d)) else None
                                    for p, d in zip(orders["price_used_eur"], dist_used)]
 

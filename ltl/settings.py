@@ -26,7 +26,7 @@ SPEC: dict[str, tuple] = {
     "s_ftl": (True, "bool"),
     "s_dup": (True, "bool"), "s_dpre": (3, "num", 2, 5), "s_dgeo2": (10.0, "num", 0.0, 50.0), "s_dvar": (35.0, "num", 0.0, 100.0), "s_dagg": (True, "bool"),      # s_dgeo2 zastąpiło s_dgeo (3 km)
     "s_est": (True, "bool"), "s_avoidch": (True, "bool"),
-    "s_gbp": (1.16, "num", 0.5, 2.0), "s_chf": (1.07, "num", 0.5, 2.0),            # EUR za 1 GBP / 1 CHF (PLN: s_pln = PLN za 1 EUR)
+    "s_estratio": (2.0, "num", 0.0, 10.0), "s_gbp": (1.16, "num", 0.5, 2.0), "s_chf": (1.07, "num", 0.5, 2.0),            # EUR za 1 GBP / 1 CHF (PLN: s_pln = PLN za 1 EUR)
     "s_dlevel": ("Standard", "text"),                                                # poziom wykrywania duplikatów (DUP_PRESETS) albo „Własny”
     "s_gvw": (40.0, "num", 3.5, 60.0), "s_axle": (11.5, "num", 3.0, 13.0), "s_h": (4.0, "num", 2.0, 4.5),
     "s_w": (2.55, "num", 2.0, 2.6), "s_len": (16.5, "num", 6.0, 18.75), "s_hz": (False, "bool"),
@@ -35,7 +35,7 @@ SPEC: dict[str, tuple] = {
     "origin_country": ("PL", "text"), "origin_postal": ("", "text"),
 }
 # Ustawienia wspólne dla wszystkich kont i formatów (koszty pojazdu, kursy walut; do tego reguły cen szacunkowych: RULES_KEY)
-GLOBAL_KEYS = ("s_fuel", "s_cons", "s_toll", "s_day", "s_chan", "s_tun", "s_pln", "s_gbp", "s_chf")
+GLOBAL_KEYS = ("s_fuel", "s_cons", "s_toll", "s_day", "s_chan", "s_tun", "s_pln", "s_gbp", "s_chf", "s_estratio")
 FORMAT_KEYS_EXCLUDED = GLOBAL_KEYS
 
 # poziomy wykrywania duplikatów -> (wspólne początkowe znaki kodu, promień punktu na mapie km, zapora w wariancie km, ostre wykrywanie)

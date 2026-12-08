@@ -88,6 +88,8 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   więcej kandydatów, ile usunięto); sekcja „Usunięte z wyszukiwania" cofa zmiany. Callbacki `_remove_cb/_restore_cb` dostają `aid` przez `args`.
 - **FTL** (`eligibility.is_ftl`): typ „FTL" z oferty albo LDM > `FTL_MIN_LDM` (11,9) - niezależnie od typu z oferty. „Łącz też oferty FTL" (`s_ftl`)
   wyłączone = takie oferty są wykluczone (`exclusion` „FTL"). FTL bez ceny **nie dostaje ceny szacunkowej** (`pricing.apply_price_rules`).
+  **Limit szacunku**: cena szacunkowa wchodzi do wariantów tylko, gdy przychód <= `s_estratio` (2,0, ustawienie wspólne) x koszt samego zlecenia (`costs.operating_cost`
+  dla dystansu z oferty lub szacowanego, 2 przystanki), tzn. koszt >= 50% przychodu; `pricing.limit_estimates_by_cost` działa po geokodowaniu (potrzebny dystans), nie dotyczy cen z ofert.
   Ranking: LTL (zakładka 4, bez FTL) i **osobna zakładka 5 „Warianty FTL"** (warianty z co najmniej jednym FTL, `OptimizerParams.allow_single`
   dopuszcza wariant z jednym zleceniem); oba rysuje `render_ranking(tab, kind, ...)` w `calculator.py` (klucze widgetów z sufiksem `kind`, stan
   `ranked` / `ranked_ftl`). Własne ładunki z punktów dodatkowych nie są dzielone na FTL/LTL.

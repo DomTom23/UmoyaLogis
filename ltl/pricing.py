@@ -144,3 +144,25 @@ def apply_price_rules(orders: pd.DataFrame, rules, enabled: bool = True) -> pd.D
             note.append(f"{rule.label}: szacunek {est:.0f} EUR poniżej minimum {rule.min_revenue_eur:.0f} EUR")
     df["price_used_eur"], df["price_kind"], df["price_note"] = used, kind, note
     return df
+
+
+def limit_estimates_by_cost(orders: pd.DataFrame, distance_km, cost, max_ratio: float = 2.0) -> pd.DataFrame:
+    """Cena szacunkowa jest używana tylko wtedy, gdy przychód nie przekracza ``max_ratio`` kosztów zlecenia (czyli koszt
+    stanowi co najmniej 1/max_ratio przychodu: dla 2,0 - minimum 50%). Koszt zlecenia = koszt przejazdu jego dystansu
+    z dwoma przystankami (``costs.operating_cost``). Zbyt „zyskowny” szacunek jest odrzucany jak brak ceny; ceny z ofert
+    zlecenia już wykluczone z innego powodu i zlecenia bez dystansu nie podlegają temu filtrowi. ``max_ratio`` <= 0 wyłącza filtr."""
+    if max_ratio <= 0 or orders.empty:
+        return orders
+    from .costs import operating_cost
+    df = orders.copy()
+    price, kind, note, excl = (df[c].tolist() for c in ("price_used_eur", "price_kind", "price_note", "exclusion"))
+    for i, (p, k, d) in enumerate(zip(price, kind, pd.Series(distance_km).reindex(df.index).tolist())):
+        if k != "szacunek" or excl[i] or pd.isna(p) or pd.isna(d) or d <= 0:
+            continue
+        c = operating_cost(float(d), 2, cost)["total"]
+        if p > max_ratio * c + 1e-9:
+            why = f"szacunek {p:.0f} EUR to ponad {max_ratio:g} x koszt zlecenia ({c:.0f} EUR, {d:.0f} km)"
+            price[i], kind[i], note[i] = float("nan"), "brak", why
+            excl[i] = (f"{excl[i]}, " if excl[i] else "") + "bez ceny: " + why
+    df["price_used_eur"], df["price_kind"], df["price_note"], df["exclusion"] = price, kind, note, excl
+    return df

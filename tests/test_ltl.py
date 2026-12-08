@@ -2275,3 +2275,23 @@ def test_kalkulator_koszty_wspolne_i_poziom_duplikatow(tmp_path, monkeypatch):
     Store().save_global_settings({**g, "s_fuel": 3.0})                                   # zmiana z innej sesji
     at.run()
     assert at.number_input(key="s_fuel").value == 3.0                                    # sesja ją podchwytuje
+
+
+def test_cena_szacunkowa_tylko_gdy_przychod_nie_wiekszy_niz_2x_koszt():
+    """Koszt zlecenia musi stanowić ponad 50% przychodu: droższy szacunek jest odrzucany jak brak ceny; ceny z ofert nie."""
+    from ltl.costs import CostParams, operating_cost
+    from ltl.pricing import limit_estimates_by_cost
+    cost = CostParams()
+    c500 = operating_cost(500, 2, cost)["total"]
+    df = pd.DataFrame({
+        "id": ["A", "B", "C", "D", "E"],
+        "price_used_eur": [1.9 * c500, 2.1 * c500, 5000.0, 2.1 * c500, 2.1 * c500],
+        "price_kind": ["szacunek", "szacunek", "oferta", "szacunek", "szacunek"],
+        "price_note": [""] * 5, "exclusion": ["", "", "", "FTL", ""]})
+    dist = pd.Series([500, 500, 500, 500, float("nan")])
+    out = limit_estimates_by_cost(df, dist, cost, 2.0)
+    assert out.price_kind.tolist() == ["szacunek", "brak", "oferta", "szacunek", "szacunek"]     # A ok, B za drogi, C z oferty,
+    assert out.exclusion.tolist()[1].startswith("bez ceny: szacunek") and pd.isna(out.price_used_eur[1])   # D już wykluczony, E bez dystansu
+    assert out.exclusion.tolist()[3] == "FTL" and out.exclusion.tolist()[0] == ""
+    assert limit_estimates_by_cost(df, dist, cost, 0).equals(df)                                # 0 = filtr wyłączony
+    assert limit_estimates_by_cost(df, dist, cost, 3.0).price_kind.tolist() == df.price_kind.tolist()   # luźniejszy limit przepuszcza
