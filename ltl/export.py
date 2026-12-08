@@ -39,6 +39,8 @@ def _put(ws, r: int, row: dict, route: bool) -> None:
         elif col == "Anulowane":
             v = "TAK" if v else None
         cell = ws.cell(row=r, column=c, value=v if v not in ("", None) else None)
+        if isinstance(v, str) and v.startswith(("=", "+", "-", "@")):
+            cell.data_type = "s"                  # tekst z oferty (np. nazwa firmy) nigdy nie jest formułą
         cell.border = Border(bottom=THIN)
         if col in FORMATS:
             cell.number_format = FORMATS[col]

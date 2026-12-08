@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import {
-  ColumnDef, ColumnFiltersState, ExpandedState, PaginationState, SortingState, VisibilityState, flexRender,
+  ColumnDef, ColumnFiltersState, ExpandedState, PaginationState, SortingState, VisibilityState,
   getCoreRowModel, getExpandedRowModel, getFilteredRowModel, getPaginationRowModel, getSortedRowModel, useReactTable,
 } from "@tanstack/react-table";
 import { useQuery, useQueryClient } from "@tanstack/react-query";

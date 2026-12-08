@@ -535,3 +535,45 @@ def test_sim_history_geo_reparse_points_and_ghosts(sim_client, monkeypatch):
     keys = [v["key"] for v in plain["ltl"]["variants"]]
     g = c.get(f"/api/sim/analysis/{an['analysis_id']}/ghosts", params={"kind": "ltl", "key": keys[0]}).json()["ghosts"]
     assert all(x["rank"] != 1 and len(x["shape"]) >= 2 and len(x["at"]) == 2 for x in g) and len(g) == len(keys) - 1
+
+
+def test_sim_accounts_isolation_limits_and_hostile_input(sim_client, monkeypatch):
+    """Stan roboczy Symulatora jest osobisty; dane z przeglądarki są niezaufane (limity, dziwne wartości, powtórzone numery)."""
+    from ltl.accounts import Accounts
+    Accounts.reset_locks()
+    c, store, _ = sim_client
+    monkeypatch.setenv("APP_PASSWORD", "serwer-1")
+    c.post("/api/setup", json={"setup_password": "serwer-1", "username": "adm", "display_name": "Admin", "password": "haslo1234"})
+    c.post("/api/users", json={"username": "ania", "display_name": "Ania", "password": "haslo5678"})
+    c.post("/api/users", json={"username": "jan", "display_name": "Jan", "password": "haslo5678"})
+    # Ania zapisuje swoje oferty; Jan nie widzi ich ani nie nadpisze, nawet podając jej format
+    c.post("/api/logout")
+    c.post("/api/login", json={"username": "ania", "password": "haslo5678"})
+    c.put("/api/sim/workspace", json={"data": {"base": _sim_rows()}})
+    assert len(c.get("/api/sim/workspace").json()["base"]) == 3
+    c.post("/api/logout")
+    c.post("/api/login", json={"username": "jan", "password": "haslo5678"})
+    assert c.get("/api/sim/workspace?fmt=Ania").json() == {}                  # własny format Jana, nie Ani
+    c.put("/api/sim/workspace", json={"format": "Ania", "data": {"base": []}})
+    assert store.get_sim_workspace("Jan")["base"] == [] and len(store.get_sim_workspace("Ania")["base"]) == 3
+    # cudzego formatu nie usunie zwykły użytkownik
+    assert c.delete("/api/sim/formats/Ania").status_code == 403 and "Ania" in store.list_formats()
+    assert c.delete("/api/sim/formats/Jan").status_code == 400                # ani własnego (konto go używa)
+    # limity rozmiaru
+    assert c.post("/api/sim/parse", json={"text": "x", "files": [{"name": f"{i}.txt", "data": ""} for i in range(11)]}).status_code == 422
+    assert c.post("/api/sim/analyze", json={"orders": [{}] * 20001}).status_code == 422
+    assert c.post("/api/sim/history", json={"limit": 10 ** 9}).status_code == 422
+    big = c.post("/api/sim/parse", content=b'{"text": "' + b"a" * (26 * 1024 * 1024) + b'"}', headers={"Content-Type": "application/json"})
+    assert big.status_code == 413 and big.json()["detail"]["code"] == "too_large"
+    # wrogie wartości: nie psują analizy ani wyszukiwania
+    bad = [{**_sim_rows()[0], "ldm": -5, "weight_t": 1e9, "price_eur": 1e308, "distance_km": -1},
+           {**_sim_rows()[0]}, {**_sim_rows()[1], "id": "A1"}, {"id": None, "start_country": 5}]
+    an = c.post("/api/sim/analyze", json={"orders": bad, "online": False}).json()
+    ids = [o["id"] for o in an["orders"]]
+    assert len(ids) == len(set(ids)) == 3 and all(0 <= o["ldm"] <= 100 and o["weight_t"] <= 200 for o in an["orders"])    # unikalne numery, liczby w granicach
+    assert c.post("/api/sim/search", json={"analysis_id": an["analysis_id"]}).status_code == 200
+
+
+def test_security_headers_on_api_responses(client):
+    r = client[0].get("/api/session")
+    assert r.headers["x-content-type-options"] == "nosniff" and r.headers["x-frame-options"] == "SAMEORIGIN" and r.headers["referrer-policy"] == "same-origin"

@@ -19,7 +19,7 @@ export function AddOrderDialog({ onClose, onAdd }: { onClose: () => void; onAdd:
     ldm: num(f.ldm) ?? 13.6, weight_t: num(f.wt) ?? 24, distance_km: num(f.km), price_eur: num(f.price), source: "Ręcznie",
   });
   const input = (k: keyof typeof f, label: string, extra: Record<string, unknown> = {}) =>
-    <label className="field">{label}<input value={f[k]} onChange={(e) => set(k, e.target.value)} {...extra} /></label>;
+    <label className="field">{label}<input value={f[k]} onChange={(e) => set(k, e.target.value)} autoFocus={k === "client"} {...extra} /></label>;
   return (
     <div className="modal-shade" onClick={onClose}>
       <div className="modal wide" role="dialog" aria-modal="true" aria-label="Dodaj zlecenie" onClick={(e) => e.stopPropagation()}>

@@ -24,6 +24,16 @@ from ltl.ws_service import WorkspaceService, jsonable
 from api.sim import make_router as make_sim_router
 
 app = FastAPI(title="Symulator tras LTL - Kalkulator API")
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Podstawowe nagłówki bezpieczeństwa: bez zgadywania typu pliku, bez osadzania aplikacji w cudzych ramkach (clickjacking)."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
+
+
 app.add_middleware(GZipMiddleware, minimum_size=1024)      # JSON tras i pliki JS/CSS idą skompresowane (kilka razy mniej danych)
 _service: WorkspaceService | None = None
 

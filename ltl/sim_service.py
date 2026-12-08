@@ -94,7 +94,25 @@ def rows_to_frame(rows: list[dict]) -> pd.DataFrame:
     """Wiersze z JSON (daty jako teksty) -> tabela zleceń w układzie ``parsers.COLUMNS``."""
     df = pd.DataFrame(rows).reindex(columns=COLUMNS)
     for c in ("load_date", "unload_date"):
-        df[c] = [None if pd.isna(x) else x.date() for x in pd.to_datetime(df[c], errors="coerce")]
+        df[c] = [None if pd.isna(x) else x.date() for x in pd.to_datetime(df[c], errors="coerce", format="ISO8601")]
+    return df
+
+
+def sanitize_orders(df: pd.DataFrame) -> pd.DataFrame:
+    """Dane z przeglądarki są niezaufane: numery zleceń muszą być unikalne, a liczby w rozsądnych granicach (optymalizator
+    i tabele zakładają dodatnie LDM i wagę oraz dystans w km - absurdalne wartości psułyby ranking albo przeciążały obliczenia)."""
+    df = df.copy()
+    seen: dict[str, int] = {}
+    ids = []
+    for i in df["id"]:
+        n = seen.get(i, 0) + 1
+        seen[i] = n
+        ids.append(i if n == 1 else f"{i}#{n}")
+    df["id"] = ids
+    df["ldm"] = df["ldm"].clip(lower=0.0, upper=100.0)
+    df["weight_t"] = df["weight_t"].clip(lower=0.0, upper=200.0)
+    df.loc[(df["distance_km"] <= 0) | (df["distance_km"] > 30000), "distance_km"] = float("nan")
+    df.loc[df["price_eur"] > 1e7, "price_eur"] = float("nan")
     return df
 
 
@@ -201,10 +219,9 @@ class SimService:
         priced = h[h.price_eur.notna()]
         per_ldm = (priced.price_eur / priced.ldm.where(priced.ldm > 0)).dropna()
         per_km = (priced.price_eur / priced.distance_km.where(priced.distance_km > 0)).dropna()
-        allh = self.store.query_history(limit=50000)
+        countries = self.store.history_countries()
         return jsonable({"token": str(token), "total": self.store.history_count(), "rows": frame_to_rows(h), "outcomes": OUTCOMES[1:],
-                         "clients": self.store.history_clients(), "from_countries": sorted(allh.start_country.dropna().unique().tolist()),
-                         "to_countries": sorted(allh.end_country.dropna().unique().tolist()),
+                         "clients": self.store.history_clients(), "from_countries": countries["start"], "to_countries": countries["end"],
                          "stats": {"count": len(h), "median": float(priced.price_eur.median()) if len(priced) else None,
                                    "per_ldm": float(per_ldm.mean()) if len(per_ldm) else None,
                                    "per_km": float(per_km.mean()) if len(per_km) else None}})
@@ -265,7 +282,7 @@ class SimService:
         """Ceny (z oferty / szacunkowe), kwalifikacja do zestawu, duplikaty, położenie i dystans. Wynik pamięta serwer."""
         name = self.format_name(fmt)
         p = self.params(name)
-        df = clean_edited(rows_to_frame(rows)) if rows else pd.DataFrame(columns=COLUMNS)
+        df = sanitize_orders(clean_edited(rows_to_frame(rows))) if rows else pd.DataFrame(columns=COLUMNS)
         if removed:
             df = df[~df["id"].isin(set(removed))].reset_index(drop=True)
         if df.empty:
@@ -365,9 +382,9 @@ class SimService:
         get_route = make_route_fn(p.rcfg, ROUTE_CACHE)
         out = {}
         for kind, cands, st in (("ltl", ltl_c, stats), ("ftl", ftl_c, ftl_stats)):
-            ranked, estimated = self._rank(cands, p, time_ctx, get_route, progress)
+            ranked, estimated, all_loss = self._rank(cands, p, time_ctx, get_route, progress)
             out[kind] = {"variants": [self._variant_row(i, r, opt_orders) for i, r in enumerate(ranked, start=1)], "estimated": estimated,
-                         "truncated": bool(st.get("truncated")), "hidden_loss": 0}
+                         "truncated": bool(st.get("truncated")), "all_loss": all_loss}
             a["searches"][kind] = ranked
         a["search_params"] = (p, time_ctx)
         out["origin_note"] = origin_note
@@ -380,16 +397,17 @@ class SimService:
         return out
 
     @staticmethod
-    def _rank(cands: list, p: SimParams, time_ctx, get_route, progress) -> tuple[list[Ranked], bool]:
+    def _rank(cands: list, p: SimParams, time_ctx, get_route, progress) -> tuple[list[Ranked], bool, bool]:
+        """(ranking, czy szacunkowy, czy wszystkie warianty są stratne). Stratnych wariantów nie pokazujemy, chyba że innych nie ma."""
         if not cands:
-            return [], False
+            return [], False, False
         ranked = rank_by_real_routes(cands, p.cost, lambda v: get_route(v, []), p.top_n, workers=4, progress=progress, sched=time_ctx)
         estimated = ranked is None
         if estimated:                          # silnik tras niedostępny: ranking szacunkowy (linie proste)
             ranked = [Ranked(v, (r := route_for_variant(v, [], p.rcfg.truck, "none", "", p.rcfg.valhalla_url, p.rcfg.speed_kmh,
                                                         p.rcfg.opts)), evaluate_route(v, r, p.cost, time_ctx)) for v in cands[:p.top_n]]
         profitable = [r for r in ranked if r.ev["profit"] > 0]
-        return (profitable or ranked), estimated
+        return (profitable or ranked), estimated, not profitable
 
     @staticmethod
     def _variant_row(rank: int, r: Ranked, orders: pd.DataFrame) -> dict:

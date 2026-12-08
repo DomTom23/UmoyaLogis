@@ -58,6 +58,11 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
     queryFn: () => simApi.search(effFmt, aid!, originSent, startAt, banned, points),
     enabled: !!aid && (stage === "ltl" || stage === "ftl") && !analysis.isPlaceholderData, staleTime: Infinity, retry: 0,
   });
+  // sesja wygasła (401): wróć do ekranu logowania zamiast pokazywać błąd w widoku
+  useEffect(() => {
+    const e = [analysis.error, search.error].find((x) => x instanceof ApiError && x.status === 401);
+    if (e) qc.invalidateQueries({ queryKey: ["session"] });
+  }, [analysis.error, search.error, qc]);
   // analiza wygasła na serwerze (restart): przeliczamy od nowa
   useEffect(() => {
     if (search.error instanceof ApiError && search.error.status === 410) qc.invalidateQueries({ queryKey: ["sim-analyze"] });
@@ -163,6 +168,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
               {work.saveError ? <span className="neg">Nie zapisano: {work.saveError}</span> : work.saving ? <><Loader2 size={13} className="spin" /> Zapisywanie…</> : base.length ? <><Check size={13} /> Zapisane na serwerze</> : null}
             </span>
           </div>
+          <div role="tabpanel" aria-label={tabs.find(([k]) => k === stage)?.[1]} className="sim-panel">
           {analysis.isError && <div className="alert warn">Nie udało się przeliczyć zleceń: {msg(analysis.error)}</div>}
           {stage === "dane" && (
             <>
@@ -184,6 +190,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
                            points={points} onPoints={(p: PointRow[]) => work.update({ points: p }, false)}
                            onBan={(k) => work.update((w) => ({ banned: [...new Set([...w.banned, k])] }), false)} onRestore={() => work.update({ banned: [] }, false)} onSend={setSendFor} />
           )}
+          </div>
         </div>
       </div>
       {sendFor && <SendDialog variant={sendFor} fmt={effFmt} onClose={() => setSendFor(null)}

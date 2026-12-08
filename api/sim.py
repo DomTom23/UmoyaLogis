@@ -2,18 +2,33 @@
 from __future__ import annotations
 
 import os
+import threading
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
 
+from ltl.accounts import Accounts
 from ltl.sim_service import AnalysisGone, SimService
 from ltl.storage import InvalidName, NameExists
+
+
+# limity rozmiaru: dane z giełd i plików są niezaufane, a analiza trzyma wyniki w pamięci serwera
+MAX_BODY = 25 * 1024 * 1024
+MAX_ORDERS = 20000
+MAX_TEXT = 8_000_000
+MAX_FILE_B64 = 14_000_000           # ok. 10 MB pliku
+
+
+async def limit_body(request: Request) -> None:
+    n = request.headers.get("content-length", "")
+    if n.isdigit() and int(n) > MAX_BODY:
+        raise HTTPException(413, {"code": "too_large", "message": "Żądanie jest za duże (limit 25 MB)."})
 
 
 class SettingsBody(BaseModel):
     format: str | None = None
     values: dict = {}
-    rules: list[dict] | None = None
+    rules: list[dict] | None = Field(None, max_length=200)
 
 
 class FormatBody(BaseModel):
@@ -22,30 +37,30 @@ class FormatBody(BaseModel):
 
 
 class FileIn(BaseModel):
-    name: str
-    data: str                        # base64
+    name: str = Field(max_length=300)
+    data: str = Field(max_length=MAX_FILE_B64)                      # base64
 
 
 class SourceIn(BaseModel):
-    name: str
-    text: str
+    name: str = Field(max_length=300)
+    text: str = Field(max_length=MAX_TEXT)
 
 
 class ParseBody(BaseModel):
     format: str | None = None
-    text: str = ""
-    files: list[FileIn] = []
+    text: str = Field("", max_length=MAX_TEXT)
+    files: list[FileIn] = Field([], max_length=10)
     drop_no_price: bool = False
     keep_history: bool = True
-    current: list[dict] | None = None
-    sources: list[SourceIn] = []
+    current: list[dict] | None = Field(None, max_length=MAX_ORDERS)
+    sources: list[SourceIn] = Field([], max_length=20)
 
 
 class AnalyzeBody(BaseModel):
     format: str | None = None
-    orders: list[dict]
+    orders: list[dict] = Field(max_length=MAX_ORDERS)
     online: bool = True
-    removed: list[str] = []
+    removed: list[str] = Field([], max_length=MAX_ORDERS)
 
 
 class SearchBody(BaseModel):
@@ -53,8 +68,8 @@ class SearchBody(BaseModel):
     format: str | None = None
     origin: dict | None = None
     start_at: str | None = None
-    banned: list[str] = []
-    points: list[dict] = []
+    banned: list[str] = Field([], max_length=1000)
+    points: list[dict] = Field([], max_length=100)
 
 
 class WorkspaceBody(BaseModel):
@@ -63,8 +78,8 @@ class WorkspaceBody(BaseModel):
 
 
 class TableBody(BaseModel):
-    name: str
-    orders: list[dict]
+    name: str = Field(max_length=200)
+    orders: list[dict] = Field(max_length=MAX_ORDERS)
     overwrite: bool = False
 
 
@@ -78,33 +93,39 @@ class HistoryBody(BaseModel):
     outcome: str = ""
     from_codes: str = ""
     to_codes: str = ""
-    limit: int = 3000
+    limit: int = Field(3000, ge=1, le=20000)
 
 
 class HistoryChanges(BaseModel):
-    changes: list[dict]
+    changes: list[dict] = Field(max_length=2000)
 
 
 class GeoBody(BaseModel):
-    codes: list[dict]
+    codes: list[dict] = Field(max_length=200)
 
 
 def make_router(auth, get_store) -> APIRouter:
     """``auth``: zależność zwracająca konto (albo None w trybie otwartym); ``get_store``: funkcja zwracająca bazę."""
-    router = APIRouter(prefix="/api/sim", dependencies=[Depends(auth)])
+    router = APIRouter(prefix="/api/sim", dependencies=[Depends(auth), Depends(limit_body)])
     cache: dict = {}
+    lock = threading.Lock()
 
     def sim() -> SimService:
         store = get_store()
-        if cache.get("store") is not store:                      # nowa baza (testy) = nowa usługa i nowe analizy
-            cache["store"], cache["svc"] = store, SimService(store, os.environ.get("VALHALLA_URL"))
-        return cache["svc"]
+        with lock:
+            if cache.get("store") is not store:                      # nowa baza (testy) = nowa usługa i nowe analizy
+                cache["store"], cache["svc"] = store, SimService(store, os.environ.get("VALHALLA_URL"))
+            return cache["svc"]
 
     def fmt_of(fmt: str | None, user: dict | None) -> str | None:
         return fmt or (user["format_name"] if user else None)
 
     def is_admin(user: dict | None) -> bool:
         return user is None or user.get("role") == "admin"
+
+    def own_fmt(fmt: str | None, user: dict | None) -> str | None:
+        """Stan roboczy (wczytane oferty) jest osobisty: zwykłe konto pracuje zawsze na własnym formacie, bez względu na ``fmt``."""
+        return user["format_name"] if user is not None and user.get("role") != "admin" else fmt_of(fmt, user)
 
     def gone(e: AnalysisGone):
         raise HTTPException(410, {"code": "gone", "message": "Analiza wygasła - wczytaj dane od nowa."})
@@ -131,6 +152,8 @@ def make_router(auth, get_store) -> APIRouter:
     def delete_format(name: str, user: dict | None = Depends(auth)):
         if user is not None and user["format_name"] == name:
             raise HTTPException(400, {"code": "format", "message": "To format Twojego konta - nie można go usunąć."})
+        if user is not None and user.get("role") != "admin" and any(u["format_name"] == name for u in Accounts(get_store()).list_users()):
+            raise HTTPException(403, {"code": "format", "message": "Ten format należy do konta innego użytkownika - usunąć go może administrator."})
         sim().delete_format(name)
         return {"ok": True}
 
@@ -173,15 +196,15 @@ def make_router(auth, get_store) -> APIRouter:
 
     @router.get("/workspace")
     def get_workspace(fmt: str | None = None, user: dict | None = Depends(auth)):
-        return sim().get_workspace(fmt_of(fmt, user))
+        return sim().get_workspace(own_fmt(fmt, user))
 
     @router.put("/workspace")
     def put_workspace(b: WorkspaceBody, user: dict | None = Depends(auth)):
-        return {"rev": sim().save_workspace(fmt_of(b.format, user), b.data)}
+        return {"rev": sim().save_workspace(own_fmt(b.format, user), b.data)}
 
     @router.delete("/workspace")
     def delete_workspace(fmt: str | None = None, user: dict | None = Depends(auth)):
-        sim().clear_workspace(fmt_of(fmt, user))
+        sim().clear_workspace(own_fmt(fmt, user))
         return {"ok": True}
 
     @router.get("/tables")

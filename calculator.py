@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import html
 import json
 import os
 import time
@@ -36,6 +37,15 @@ from ltl.resources import geocoder as _geocoder, route_store as _route_store, st
 from ltl.storage import OUTCOMES, InvalidName, NameExists
 from ltl.send_ui import send_variant_ui
 
+
+
+def _safe_csv(df: pd.DataFrame) -> bytes:
+    """CSV do Excela: tekst zaczynający się od = + - @ dostaje apostrof (inaczej Excel wykonałby go jak formułę - dane z ofert są niezaufane)."""
+    safe = df.copy()
+    for c in safe.columns:
+        if safe[c].dtype == object:
+            safe[c] = [("'" + v) if isinstance(v, str) and v.startswith(("=", "+", "-", "@", "\t", "\r")) else v for v in safe[c]]
+    return safe.to_csv(index=False, sep=";").encode("utf-8-sig")
 
 
 def plural(n: int) -> str:
@@ -690,7 +700,7 @@ def render_history() -> None:
             diff = (old.fillna("") != new.fillna("")).any(axis=1)
             n_changed = _store().update_history(edited_h.loc[diff.reindex(edited_h["id"]).values, keys])
             st.toast(f"Zapisano zmiany w historii ({n_changed}).", icon="💾")
-        s2.download_button("⬇️ Pobierz CSV", lambda: h.to_csv(index=False, sep=";").encode("utf-8-sig"),     # tworzone dopiero po kliknięciu
+        s2.download_button("⬇️ Pobierz CSV", lambda: _safe_csv(h),     # tworzone dopiero po kliknięciu
                            file_name="historia_ofert.csv", mime="text/csv", width="stretch")
 
 
@@ -1205,7 +1215,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                        "kolumnie „Harmonogram”. Zmień datę wyjazdu, zwiększ tolerancję spóźnienia albo wyłącz „Uwzględniaj "
                        "okna czasowe ofert” w ustawieniach („Terminy i czas pracy”).")
         st.markdown(f"<div class='best'><div class='big'>🏆 Najlepszy wariant: {len(bv.order_ids)} {plural(len(bv.order_ids))} "
-                    f"({' + '.join(bv.order_ids)}) · zysk {eur(bev['profit'])} · {bev['days']:.1f} dnia · "
+                    f"({html.escape(' + '.join(map(str, bv.order_ids)))}) · zysk {eur(bev['profit'])} · {bev['days']:.1f} dnia · "
                     f"{eur(bev['profit'] / max(bev['days'], 1))}/dzień</div><div class='sub'>naczepa {bv.peak_ldm:.1f}/13,6 LDM, "
                     f"{bv.peak_weight_t:.1f}/24 t{'' if estimated else ' · trasa po drogach dla ciężarówek'}. "
                     "Kliknij wiersz w tabeli, aby wybrać inny wariant.</div></div>",

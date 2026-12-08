@@ -1,6 +1,8 @@
 """Opis wariantu po wyborze: kolejność przystanków z zapełnieniem naczepy oraz lista zleceń do odnalezienia na giełdzie."""
 from __future__ import annotations
 
+import html
+
 import pandas as pd
 
 from .optimizer import Variant
@@ -25,7 +27,8 @@ def arrow_html(kind: str) -> str:
 
 def route_chain_html(variant: Variant) -> str:
     """Przebieg wariantu w jednym wierszu: kolorowe strzałki, numer zlecenia, kraj i kod."""
-    parts = [f"{arrow_html(s.kind)}&nbsp;<b>{'Start' if s.kind == 'S' else s.order_id}</b>&nbsp;{s.country}&nbsp;{s.postal}"
+    esc = html.escape                  # numery zleceń i kody mogą pochodzić z importowanego pliku (nie ufamy im)
+    parts = [f"{arrow_html(s.kind)}&nbsp;<b>{'Start' if s.kind == 'S' else esc(str(s.order_id))}</b>&nbsp;{esc(str(s.country))}&nbsp;{esc(str(s.postal))}"
              for s in variant.stops]
     return " → ".join(parts)
 

@@ -8,7 +8,7 @@ const active = (when: FieldWhen, values: Values) =>
   !when || (when.truthy !== undefined ? Boolean(values[when.key]) === when.truthy : values[when.key] === when.equals);
 
 function Help({ text }: { text?: string }) {
-  return text ? <span className="help" title={text} aria-label={text}><HelpCircle size={13} /></span> : null;
+  return text ? <span className="help" title={text} aria-label={text} role="img" tabIndex={0}><HelpCircle size={13} /></span> : null;
 }
 
 /** Pole liczbowe: wpisywana wartość zostaje tekstem do zatwierdzenia (bez skakania kursora po zapisie na serwerze). */

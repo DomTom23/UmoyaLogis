@@ -387,6 +387,12 @@ class Store:
             return [r[0] for r in c.execute(
                 "SELECT client FROM offer_history WHERE client <> '' GROUP BY client ORDER BY COUNT(*) DESC, client")]
 
+    def history_countries(self) -> dict[str, list[str]]:
+        """Kraje załadunku i rozładunku występujące w historii (do list filtrów; zapytanie po indeksie zamiast wczytywania całej historii)."""
+        with self._conn() as c:
+            return {side: [r[0] for r in c.execute(f"SELECT DISTINCT {side}_country FROM offer_history WHERE {side}_country <> '' ORDER BY 1")]
+                    for side in ("start", "end")}
+
     def query_history(self, clients: list[str] | None = None, text: str = "", from_countries: list[str] | None = None,
                       to_countries: list[str] | None = None, date_from=None, date_to=None, outcome: str = "",
                       limit: int = 5000) -> pd.DataFrame:

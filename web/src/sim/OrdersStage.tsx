@@ -9,6 +9,7 @@ import type { AnalyzeResult, SimOrder, Unlocated } from "./types";
 
 type Notify = (level: "ok" | "warn" | "err", text: string) => void;
 type SortKey = "id" | "client" | "from" | "to" | "load_date" | "ldm" | "weight_t" | "dist" | "price_eur" | "used" | "profit";
+const PAGE = 200;                 // tyle wierszy rysujemy naraz (setki wierszy z polami edycji spowalniałyby stronę)
 const dist = (o: SimOrder) => o.distance_km ?? o.distance_est_km ?? null;
 const sortVal = (o: SimOrder, k: SortKey): string | number | null => {
   switch (k) {
@@ -41,7 +42,7 @@ function NumCell({ value, onCommit, label }: { value: number | null | undefined;
 function TextCell({ value, onCommit, label }: { value: string; onCommit: (v: string) => void; label: string }) {
   const [text, setText] = useState<string | null>(null);
   const commit = () => { if (text !== null && text !== value) onCommit(text.trim()); setText(null); };
-  return <input className="cell-text" value={text ?? value} aria-label={label} placeholder="—" onChange={(e) => setText(e.target.value)} onBlur={commit}
+  return <input className="cell-text" value={text ?? value} aria-label={label} title={value || undefined} placeholder="—" onChange={(e) => setText(e.target.value)} onBlur={commit}
                 onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />;
 }
 
@@ -83,7 +84,7 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
   onEdit: (id: string, field: string, value: number | string | null) => void; onRemove: (id: string) => void; onRestore: () => void;
   onAdd: (o: Partial<SimOrder>) => void; onSaveTable: (name: string, overwrite: boolean) => Promise<void>; onRetryGeo: () => void; notify: Notify;
 }) {
-  const [q, setQ] = useState("");
+  const [q, setQ0] = useState("");
   const [show, setShow] = useState<"all" | "used" | "excluded">("all");
   const [noPrice, setNoPrice] = useState(false);
   const [clients, setClients] = useState<string[]>([]);
@@ -94,6 +95,8 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
   const [tableName, setTableName] = useState("");
   const [overwrite, setOverwrite] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "id", desc: false });
+  const [limit, setLimit] = useState(PAGE);
+  const setQ = (v: string) => { setQ0(v); setLimit(PAGE); };
   const orders = useMemo(() => result?.orders ?? [], [result]);
   const allClients = useMemo(() => [...new Set(orders.map((o) => o.client).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pl")), [orders]);
   const rows = useMemo(() => {
@@ -186,7 +189,7 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
               {details && <><th>Okno załadunku</th><th>Okno rozładunku</th><th>Pojazdy</th><th>Nadwozie</th><th>Dodatki</th><th>Opis oferty</th><th>Uwagi</th></>}<th />
             </tr></thead>
             <tbody>
-              {rows.map((o) => (
+              {rows.slice(0, limit).map((o) => (
                 <tr key={o.id} className={o.exclusion ? "excluded" : ""}>
                   <td className="strong">{o.id}{o.load_type === "FTL" && <span className="badge ftl">FTL</span>}</td>
                   <td><TextCell value={o.client ?? ""} label={`Zleceniodawca ${o.id}`} onCommit={(v) => onEdit(o.id, "client", v)} /></td>
@@ -215,6 +218,10 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
             </tbody>
           </table>
         </div>
+        {rows.length > limit && (
+          <div className="card-foot"><span className="small muted">Pokazano {limit} z {rows.length} zleceń (filtry i eksport CSV obejmują wszystkie).</span>
+            <button className="btn-sm" onClick={() => setLimit((l) => l + PAGE)}>Pokaż więcej</button></div>
+        )}
         <div className="sim-actions save-table">
           <label className="field grow-field">Nazwa tabeli (zapisuje tabelę z Twoimi poprawkami; wczytasz ją w zakładce „Dane”)
             <input value={tableName} onChange={(e) => setTableName(e.target.value)} placeholder="np. Tydzień 42 - Francja → UK" aria-label="Nazwa tabeli" /></label>

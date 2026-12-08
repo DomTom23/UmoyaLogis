@@ -2295,3 +2295,18 @@ def test_cena_szacunkowa_tylko_gdy_przychod_nie_wiekszy_niz_2x_koszt():
     assert out.exclusion.tolist()[3] == "FTL" and out.exclusion.tolist()[0] == ""
     assert limit_estimates_by_cost(df, dist, cost, 0).equals(df)                                # 0 = filtr wyłączony
     assert limit_estimates_by_cost(df, dist, cost, 3.0).price_kind.tolist() == df.price_kind.tolist()   # luźniejszy limit przepuszcza
+
+
+def test_untrusted_offer_text_cannot_inject_formulas_or_html():
+    """Nazwy firm i numery zleceń z ofert są niezaufane: w Excelu nie mogą być formułami, a w HTML-u znacznikami."""
+    from openpyxl import Workbook
+    from ltl import export
+    from ltl.optimizer import Stop, Variant
+    from ltl.variant_detail import route_chain_html
+    ws = Workbook().active
+    export._put(ws, 1, {c: "=HYPERLINK(\"http://zly.example\",\"x\")" for c in export.COLUMNS}, False)
+    assert all(cell.data_type != "f" for cell in ws[1] if cell.value is not None)
+    v = Variant(order_ids=["<img src=x onerror=alert(1)>"], stops=[Stop("<img src=x onerror=alert(1)>", "L", "DE", "<b>1</b>", "", 52.0, 13.0)],
+                revenue=0, cost={}, profit=0, total_km=0, loaded_km=0, empty_km=0, detour_km=0, days=1, drive_h=0)
+    html_out = route_chain_html(v)
+    assert "<img" not in html_out and "&lt;img" in html_out and "<b>1" not in html_out

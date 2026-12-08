@@ -41,7 +41,7 @@ export function SendDialog({ variant, fmt, onClose, onDone }: {
           <button role="radio" aria-checked={scope === "group"} className={scope === "group" ? "on" : ""} onClick={() => setScope("group")}>Grupowa</button>
         </div>
         <label className="field">Auto
-          <select value={vid ?? ""} onChange={(e) => setVid(Number(e.target.value))} disabled={!vehicles.data?.length}>
+          <select autoFocus value={vid ?? ""} onChange={(e) => setVid(Number(e.target.value))} disabled={!vehicles.data?.length}>
             {(vehicles.data ?? []).map((v) => <option key={v.id} value={v.id}>{v.name} · tras: {v.n_routes}</option>)}
           </select></label>
         {vehicles.data && !vehicles.data.length && <div className="alert warn">Brak aut w tym zakresie - dodaj je w Kalkulatorze (przycisk „Pojazdy”).</div>}

@@ -42,7 +42,7 @@ export interface SimVariant {
   ldm: number; weight_t: number; eur_per_km: number; schedule: string; feasible: boolean; end: string; crossings: string;
   stops: SimStop[]; fuel?: number | null; tolls?: number | null; labor?: number | null;
 }
-export interface Ranking { variants: SimVariant[]; estimated: boolean; truncated: boolean }
+export interface Ranking { variants: SimVariant[]; estimated: boolean; truncated: boolean; all_loss: boolean }
 export interface SearchResult {
   ltl: Ranking; ftl: Ranking; origin_note: string; windows: boolean; n_ftl: number; ftl_allowed: boolean; point_notes: string[]; own_orders: SimOrder[]; forced: string[];
 }

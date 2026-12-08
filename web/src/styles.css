@@ -348,3 +348,11 @@ table.sim-grid { table-layout: auto; width: 100%; min-width: 1080px; }
 .sim-grid .dates { display: grid; gap: 3px; } .sim-grid .dates input, .sim-grid .cell-text { border: 1px solid transparent; border-radius: 4px; padding: 3px 4px; background: transparent; width: 100%; min-width: 112px; font-size: 12.5px; }
 .sim-grid .dates input:hover, .sim-grid .cell-text:hover { border-color: var(--line); background: #fff; } .sim-grid .dates input:focus, .sim-grid .cell-text:focus { border-color: var(--blue); outline: 0; background: #fff; }
 .sim-grid .cell-text { min-width: 150px; }
+
+.sim-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.help:focus-visible, .chip:focus-visible, .sim-group-head:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 4px; }
+
+/* Symulator: poprawki z przeglądu */
+.field .sim-check input[type=checkbox], .sim-check input[type=checkbox] { width: auto; flex: none; margin: 0; }
+.sim-grid td { padding-top: 7px; padding-bottom: 7px; } .sim-grid .dates input { font-size: 12px; }
+@media (max-width: 640px) { .sim-tabbar .tabs { flex: 1 1 100%; } .ws-status { margin-bottom: 6px; } }

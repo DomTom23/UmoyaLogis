@@ -109,10 +109,11 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
   } else {
     body = (
       <>
+        {ranking?.all_loss && <div className="alert warn">Wszystkie znalezione warianty są stratne (zysk ≤ 0) - pokazuję je, ale warto zmienić limity wyszukiwania albo uzupełnić ceny.</div>}
         {ranking?.estimated && <div className="alert warn">Silnik tras jest niedostępny - ranking jest szacunkowy (linia prosta × 1,3). Sprawdź ustawienia silnika tras.</div>}
         {ranking?.truncated && <div className="alert info">Przy tylu ofertach sprawdzono najlepsze kombinacje, a nie wszystkie możliwe (limit czasu obliczeń). Zawęź dane albo zwiększ „Maks. odchylenie”.</div>}
         <div className="card">
-          <div className="sim-toolbar"><span className="small muted">{variants.length} {plural(variants.length, "wariant", "warianty", "wariantów")}, od najbardziej zyskownego (po rzeczywistych trasach). Kliknij wiersz, aby zobaczyć trasę na mapie.</span>
+          <div className="sim-toolbar"><span className="small muted">{variants.length} {plural(variants.length, "wariant", "warianty", "wariantów")}, od najbardziej zyskownego ({ranking?.estimated ? "szacunek: linie proste" : "po rzeczywistych trasach"}). Kliknij wiersz, aby zobaczyć trasę na mapie.</span>
             <button className="btn-sm" onClick={() => downloadCsv(`warianty_${kind}.csv`, ["#", "Zlecenia", "Zleceniodawcy", "Zysk", "Zysk/dzień", "Przychód", "Koszty", "Km", "Km puste", "Dni", "LDM", "Waga t", "Harmonogram", "Przeprawy"],
               variants.map((v) => [v.rank, v.order_ids.join(" + "), v.clients.join(", "), Math.round(v.profit), Math.round(v.profit_per_day), Math.round(v.revenue), Math.round(v.cost), Math.round(v.km), Math.round(v.empty_km), v.days, v.ldm, v.weight_t, v.schedule, v.crossings]))}>
               <Download size={14} /> CSV</button></div>
