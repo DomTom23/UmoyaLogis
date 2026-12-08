@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Plus, RotateCcw } from "lucide-react";
+import { ArrowDown, ArrowUp, GripVertical, Plus, RotateCcw } from "lucide-react";
 import { api } from "./api";
+import { dragHandle, setDrag, useDrag } from "./dnd";
 import { fmtDec1, fmtInt } from "./format";
 import type { PoolOrder, RouteSheet } from "./types";
 
@@ -41,6 +42,8 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [limit, setLimit] = useState(200);
   const [adding, setAdding] = useState(false);
+  const drag = useDrag();
+  const [overCard, setOverCard] = useState<number | "new" | null>(null);
 
   const orders = pool.data?.orders ?? [];
   const where = useMemo(() => {            // zlecenie -> kod trasy, na której już jest
@@ -94,12 +97,25 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
       setPicked(new Set());
     } finally { setAdding(false); }
   };
+  /** Upuszczenie zleceń z listy na kartę trasy (albo „Nowa trasa”): dodajemy je tam, a karta zostaje wybranym celem. */
+  const dropAdd = async (t: number | "new", ids: string[]) => {
+    setOverCard(null); setDrag(null);
+    if (!ids.length || adding) return;
+    setAdding(true);
+    try {
+      const created = await onAdd(t, ids);
+      setTarget(typeof created === "number" ? created : t);
+      setPicked(new Set());
+    } finally { setAdding(false); }
+  };
+  const dragIds = (id: string) => (picked.has(id) && picked.size > 1 ? [...picked].filter((x) => !where.has(x)) : [id]);
   const addable = list.filter((o) => !where.has(o.id));
   const sel = [...picked].filter((id) => !where.has(id));
   const targetCode = eff === "new" ? "nowej trasy" : routes.find((r) => r.route_id === eff)?.code ?? "";
   const filtered = JSON.stringify(f) !== JSON.stringify(NO_FILTERS);
 
   return (
+    <div className="offers-split">
     <div className="card offers">
       <div className="offers-bar">
         <label className="small">Dodawaj do:
@@ -136,6 +152,7 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
         <div className="table-scroll">
           <table className="grid offers-grid">
             <thead><tr>
+              <th style={{ width: 22 }} />
               <th style={{ width: 30 }}><input type="checkbox" className="check" title="Zaznacz widoczne (jeszcze niedodane)"
                 checked={addable.length > 0 && addable.slice(0, limit).every((o) => picked.has(o.id))}
                 onChange={(e) => setPicked(e.target.checked ? new Set(addable.slice(0, limit).map((o) => o.id)) : new Set())} /></th>
@@ -147,7 +164,9 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
                 const used = where.get(o.id);
                 const e = ekmOf(o);
                 return (
-                  <tr key={o.id} className={used ? "used" : ""}>
+                  <tr key={o.id} className={`${used ? "used" : ""} ${drag?.t === "pool" && drag.ids.includes(o.id) ? "dragging" : ""}`}>
+                    <td className="grip-cell">{!used && !busy && <span className="grip" {...dragHandle({ t: "pool", ids: dragIds(o.id) }, dragIds(o.id).length > 1 ? `${dragIds(o.id).length} zleceń` : `Zlecenie ${o.id}`)}
+                      title="Przeciągnij na trasę po prawej, aby dodać zlecenie (zaznaczone: wszystkie zaznaczone)" aria-label={`Przeciągnij zlecenie ${o.id}`}><GripVertical size={14} /></span>}</td>
                     <td><input type="checkbox" className="check" disabled={!!used} checked={picked.has(o.id)}
                                onChange={() => { const n = new Set(picked); n.has(o.id) ? n.delete(o.id) : n.add(o.id); setPicked(n); }} /></td>
                     <td className="strong">{o.id}</td>
@@ -167,7 +186,7 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
                   </tr>
                 );
               })}
-              {list.length === 0 && <tr><td colSpan={12} className="empty">Żadne zlecenie nie pasuje do filtrów.</td></tr>}
+              {list.length === 0 && <tr><td colSpan={13} className="empty">Żadne zlecenie nie pasuje do filtrów.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -175,6 +194,21 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
       {list.length > limit && (
         <div className="card-foot"><button className="btn-sm" onClick={() => setLimit(limit + 200)}>Pokaż więcej ({list.length - limit} pozostałych)</button></div>
       )}
+    </div>
+    <aside className="card offers-routes" aria-label="Trasy - cele przeciągania">
+      <h3 className="h4">Trasy</h3>
+      <p className="small muted">Przeciągnij zlecenie (uchwyt ⠿) na trasę, żeby je dodać. Klik wybiera trasę dla przycisków „Dodaj”.</p>
+      {[{ key: "new" as const, title: "➕ Nowa trasa", sub: "upuść, aby utworzyć" }, ...routes.map((r) => ({ key: r.route_id, title: r.code, sub: `wariant „${r.label}” · ${r.children.length} zleceń` }))].map((c) => (
+        <div key={String(c.key)} role="button" tabIndex={0} aria-pressed={eff === c.key} data-route={String(c.key)}
+             className={`route-card ${eff === c.key ? "sel" : ""} ${overCard === c.key && drag?.t === "pool" ? "over" : ""} ${drag?.t === "pool" ? "ready" : ""}`}
+             onClick={() => setTarget(c.key)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setTarget(c.key); } }}
+             onDragOver={(e) => { if (drag?.t === "pool") { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setOverCard(c.key); } }}
+             onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOverCard((o) => (o === c.key ? null : o)); }}
+             onDrop={(e) => { if (drag?.t === "pool") { e.preventDefault(); void dropAdd(c.key, drag.ids); } }}>
+          <b>{c.title}</b><span className="small muted">{c.sub}</span>
+        </div>
+      ))}
+    </aside>
     </div>
   );
 }

@@ -613,3 +613,56 @@ def test_sim_transeu_url_template_is_admin_only_and_http_only(sim_client):
     assert svc.save_settings(None, {"s_transeu_url": "https://zly.example/"}, admin=False)["values"]["s_transeu_url"] == tpl      # zwykłe konto nie zmienia
     assert svc.save_settings(None, {"s_transeu_url": ""}, admin=True)["values"]["s_transeu_url"] == ""
     assert not any(g["id"] == "tech" for g in svc.settings_state(None, admin=False)["groups"])                                   # i nie widzi pola
+
+
+# ------------------------------------------------------------------ Kalkulator: przeciąganie (przenoszenie zleceń, kolejność tras), cofanie
+def _two_routes(c, vid):
+    r2 = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    routes = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]
+    return routes[0], next(r for r in routes if r["route_id"] == r2["route_id"])
+
+
+def test_move_order_between_routes_atomic_and_versioned(client):
+    c, store, vid = client
+    a, b = _two_routes(c, vid)
+    assert [k["order_id"] for k in a["children"]] == ["T0", "T1"] and b["children"] == []
+    r = c.post(f"/api/variants/{a['variant_id']}/orders/T1/move?scope=group",
+               json={"to_variant": b["variant_id"], "version": a["version"], "to_version": b["version"]})
+    assert r.status_code == 200
+    fa = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]
+    assert [k["order_id"] for k in fa[0]["children"]] == ["T0"] and [k["order_id"] for k in fa[1]["children"]] == ["T1"]
+    assert fa[0]["version"] == r.json()["version"] and fa[1]["version"] == r.json()["to_version"]
+    # stare wersje = konflikt (ktoś zmienił trasę): nic się nie zapisuje
+    stale = c.post(f"/api/variants/{fa[0]['variant_id']}/orders/T0/move?scope=group",
+                   json={"to_variant": fa[1]["variant_id"], "version": a["version"], "to_version": fa[1]["version"]})
+    assert stale.status_code == 409 and stale.json()["code"] == "conflict"
+    again = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]
+    assert [k["order_id"] for k in again[0]["children"]] == ["T0"] and [k["order_id"] for k in again[1]["children"]] == ["T1"]
+    # to samo zlecenie na tę samą trasę albo zlecenie, którego tam nie ma, są odrzucone
+    same = c.post(f"/api/variants/{again[0]['variant_id']}/orders/T0/move?scope=group",
+                  json={"to_variant": again[0]["variant_id"], "version": again[0]["version"], "to_version": again[0]["version"]})
+    assert same.status_code == 409 and same.json()["detail"]["code"] == "move"
+    nope = c.post(f"/api/variants/{again[0]['variant_id']}/orders/ZZ/move?scope=group",
+                  json={"to_variant": again[1]["variant_id"], "version": again[0]["version"], "to_version": again[1]["version"]})
+    assert nope.status_code == 409 and "nie ma" in nope.json()["detail"]["message"]
+
+
+def test_remove_returns_order_for_undo_and_reorder_route(client):
+    c, store, vid = client
+    a, b = _two_routes(c, vid)
+    r = c.delete(f"/api/variants/{a['variant_id']}/orders/T1?version={a['version']}&scope=group").json()
+    assert r["removed"]["id"] == "T1" and r["removed"]["price_eur"] == 1000
+    # „Cofnij”: to samo zlecenie wraca z oryginalnymi danymi (cena, współrzędne) przez ``manual``
+    back = c.post(f"/api/variants/{a['variant_id']}/orders?scope=group", json={"version": r["version"], "manual": [r["removed"]]})
+    assert back.status_code == 200
+    kids = c.get(f"/api/variants/{a['variant_id']}").json()["children"]
+    assert [k["order_id"] for k in kids] == ["T0", "T1"] and kids[1]["Frachty (€)"] == 1000
+    # kolejność tras: przeniesienie na wskazane miejsce
+    first = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]
+    assert [x["route_id"] for x in first] == [a["route_id"], b["route_id"]]
+    assert c.post(f"/api/routes/{b['route_id']}/reorder", json={"index": 0}).status_code == 200
+    second = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]
+    assert [x["route_id"] for x in second] == [b["route_id"], a["route_id"]]
+    assert c.post(f"/api/routes/{b['route_id']}/reorder", json={"index": 99}).status_code == 200      # poza zakresem = na koniec
+    assert [x["route_id"] for x in c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]] == [a["route_id"], b["route_id"]]
+    assert c.post(f"/api/routes/{b['route_id']}/reorder", json={"index": -1}).status_code == 422

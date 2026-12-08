@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, Flag, MapPin, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Flag, GripVertical, MapPin, Plus, Trash2 } from "lucide-react";
 import { api } from "./api";
 import type { RouteSheet, StopRow } from "./types";
 
 export interface StopActions {
-  onStops: (order: number[], remove: number[], notes: Record<string, string>) => void;
+  /** ``prev`` = kolejność przed zmianą (daje „Cofnij”). */
+  onStops: (order: number[], remove: number[], notes: Record<string, string>, prev?: number[]) => void;
   onStart: (b: { country?: string; postal?: string; city?: string; start_at: string | null }) => void;
   onWaypoint: (w: { country: string; postal: string; city: string; note: string; position: number | null }) => void;
 }
@@ -31,7 +32,18 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
   const move = (i: number, d: number) => {
     const o = [...ident];
     [o[i], o[i + d]] = [o[i + d], o[i]];
-    actions.onStops(o, [], {});
+    actions.onStops(o, [], {}, ident);
+  };
+  const [dragIdx, setDragIdx] = useState<number | null>(null);     // przeciągany punkt (pozycja na liście)
+  const [overIdx, setOverIdx] = useState<number | null>(null);
+  const dropAt = (to: number) => {                                  // punkt ląduje na miejscu upuszczenia, reszta się przesuwa
+    const from = dragIdx;
+    setDragIdx(null); setOverIdx(null);
+    if (from === null || from === to) return;
+    const o = [...ident];
+    const [m] = o.splice(from, 1);
+    o.splice(to, 0, m!);
+    actions.onStops(o, [], {}, ident);
   };
   const remove = (s: StopRow) => {
     const what = s.kind === "W" ? `punkt dodatkowy ${s.order_id}` : `całe zlecenie ${s.order_id} (załadunek i rozładunek)`;
@@ -71,8 +83,12 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
         <thead><tr><th>#</th><th>Typ</th><th>Zlecenie</th><th>Miejsce</th><th>Przyjazd</th><th>Status</th><th /></tr></thead>
         <tbody>
           {stops.map((s, i) => (
-            <tr key={s.index}>
-              <td>{i + 1}</td>
+            <tr key={s.index} className={`${dragIdx === i ? "dragging" : ""} ${overIdx === i && dragIdx !== null && dragIdx !== i ? "drop-over" : ""}`}
+                onDragOver={(e) => { if (dragIdx !== null) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (overIdx !== i) setOverIdx(i); } }}
+                onDrop={(e) => { if (dragIdx !== null) { e.preventDefault(); dropAt(i); } }}>
+              <td className="grip-cell"><span className="grip" draggable title="Przeciągnij, aby zmienić kolejność punktów" aria-label={`Przeciągnij punkt ${i + 1}`}
+                onDragStart={(e) => { e.dataTransfer.setData("text/plain", `Punkt ${i + 1}`); e.dataTransfer.effectAllowed = "move"; const tr = e.currentTarget.closest("tr"); if (tr) e.dataTransfer.setDragImage(tr, 12, 12); setDragIdx(i); }}
+                onDragEnd={() => { setDragIdx(null); setOverIdx(null); }}><GripVertical size={14} /></span> {i + 1}</td>
               <td><span className="k-type">{KIND[s.kind].icon} {KIND[s.kind].label}</span></td>
               <td>{s.kind === "W" ? s.order_id : <><b>{s.order_id}</b><div className="small muted">{s.client}</div></>}</td>
               <td>{s.place}

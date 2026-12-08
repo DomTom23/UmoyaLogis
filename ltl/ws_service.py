@@ -242,6 +242,28 @@ class WorkspaceService:
         mutate(plan)
         return self.store.save_variant(variant_id, plan, version, user)
 
+    def move_order(self, from_variant: int, to_variant: int, order_id: str, from_version: int, to_version: int, user: str) -> tuple[int, int]:
+        """Przenosi zlecenie z jednego wariantu do drugiego atomowo (oba zapisy albo żaden). Zwraca nowe wersje (źródło, cel).
+        Błędy: ``PlanConflict`` (ktoś zmienił któryś wariant), ``ValueError`` (brak zlecenia albo ono już jest w celu)."""
+        if from_variant == to_variant:
+            raise ValueError("Zlecenie jest już na tej trasie.")
+        a, b = self.store.get_variant(from_variant), self.store.get_variant(to_variant)
+        if a is None or b is None:
+            raise PlanConflict(None)
+        for row, ver in ((a, from_version), (b, to_version)):
+            if row["version"] != ver:
+                raise PlanConflict(row)
+        src, dst = self._plan(a), self._plan(b)
+        order = next((o for o in src["orders"] if o["id"] == order_id), None)
+        if order is None:
+            raise ValueError("Tego zlecenia nie ma na trasie źródłowej.")
+        if order_id in ws.order_ids(dst):
+            raise ValueError("Zlecenie o tym numerze już jest na trasie docelowej.")
+        ws.add_orders(dst, [dict(order)])
+        ws.remove_order(src, order_id)
+        va, vb = self.store.save_variants([(from_variant, src, from_version), (to_variant, dst, to_version)], user)
+        return va, vb
+
     ORDER_EDIT_FIELDS = {"client": str, "price_eur": float, "extra_pay_eur": float, "dispatcher": str, "pay_status": str,
                          "pay_term_days": int, "cancelled": bool, "note": str}
 

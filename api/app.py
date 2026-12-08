@@ -461,6 +461,18 @@ def move_route(rid: int, b: Move, request: Request):
     return {"ok": True}
 
 
+class Reorder(BaseModel):
+    index: int = Field(ge=0, le=100000)
+
+
+@app.post("/api/routes/{rid}/reorder", dependencies=[Depends(auth)])
+def reorder_route(rid: int, b: Reorder, request: Request):
+    """Przenosi trasę na wskazane miejsce w kolejności pojazdu (przeciąganie wierszy tras)."""
+    _guard_route(rid, request)
+    service().store.reorder_route(rid, b.index)
+    return {"ok": True}
+
+
 class NewVariant(BaseModel):
     copy_from: int | None = None
     label: str = ""
@@ -753,8 +765,32 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
 
 @app.delete("/api/variants/{variant_id}/orders/{order_id}", dependencies=[Depends(auth)])
 def remove_order(variant_id: int, order_id: str, version: int, request: Request, scope: Scope = Depends()):
+    """Usuwa zlecenie z wariantu. Zwraca też usunięte zlecenie (``removed``), żeby front mógł je przywrócić („Cofnij”)."""
     _guard_variant(variant_id, request)
-    return {"version": service().edit_variant(variant_id, version, lambda p: ws.remove_order(p, order_id), scope.user or "—")}
+    removed: dict = {}
+
+    def mutate(plan: dict) -> None:
+        removed.update(next((o for o in plan["orders"] if o["id"] == order_id), {}))
+        ws.remove_order(plan, order_id)
+    return {"version": service().edit_variant(variant_id, version, mutate, scope.user or "—"), "removed": removed}
+
+
+class MoveOrder(BaseModel):
+    to_variant: int
+    version: int
+    to_version: int
+
+
+@app.post("/api/variants/{variant_id}/orders/{order_id}/move", dependencies=[Depends(auth)])
+def move_order(variant_id: int, order_id: str, b: MoveOrder, request: Request, scope: Scope = Depends()):
+    """Przenosi zlecenie na inną trasę (przeciągnięcie wiersza): atomowo, z kontrolą wersji obu wariantów."""
+    _guard_variant(variant_id, request)
+    _guard_variant(b.to_variant, request)
+    try:
+        v, to_v = service().move_order(variant_id, b.to_variant, order_id, b.version, b.to_version, scope.user or "—")
+    except ValueError as e:
+        raise HTTPException(409, {"code": "move", "message": str(e)})
+    return {"version": v, "to_version": to_v}
 
 
 # ------------------------------------------------------------------ zapisane widoki tabeli

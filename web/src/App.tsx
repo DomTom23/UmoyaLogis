@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, CalendarDays, Calculator, HelpCircle, Inbox, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, Truck, User, Users } from "lucide-react";
+import { CalendarDays, Calculator, HelpCircle, Inbox, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, Truck, User, Users } from "lucide-react";
 import { ApiError, api, setApiUser } from "./api";
 import { AccountsDialog, PasswordDialog } from "./AccountsDialog";
 import { AddDialog } from "./AddDialog";
@@ -9,6 +9,8 @@ import { CalendarTab } from "./CalendarTab";
 import { OffersTab } from "./OffersTab";
 import { Ctx } from "./ctx";
 import { RouteDrawer } from "./Drawer";
+import { ShortcutsDialog } from "./ShortcutsDialog";
+import type { DragPayload } from "./dnd";
 import { RoutesTable } from "./RoutesTable";
 import { VehiclesDialog } from "./VehiclesDialog";
 import { buildRows, type TRow } from "./rows";
@@ -30,7 +32,10 @@ function usePersisted<T>(key: string, init: T): [T, (v: T) => void] {
   return [v, (n: T) => { setV(n); try { localStorage.setItem(key, JSON.stringify(n)); } catch { /* brak dostępu do pamięci przeglądarki */ } }];
 }
 
-interface Toast { id: number; level: "ok" | "warn" | "err"; text: string }
+interface ToastAction { label: string; fn: () => void }
+interface Toast { id: number; level: "ok" | "warn" | "err"; text: string; action?: ToastAction }
+/** Odwrócenie zmiany („Cofnij”): opis do komunikatu i wywołanie przywracające poprzedni stan. */
+interface UndoItem { label: string; run: () => Promise<unknown> }
 type Tab = "lista" | "zlecenia" | "kalendarz" | "mapa";
 
 export default function App() {
@@ -51,6 +56,8 @@ export default function App() {
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [userMenu, setUserMenu] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const routesRef = useRef<RouteSheet[]>([]);                       // aktualna lista tras dla funkcji wywoływanych z zamkniętych kontekstów (cofanie, przeciąganie)
   // dwa moduły w jednej aplikacji: Kalkulator (trasy, adres /) i Symulator (wyszukiwanie doładunków, adres /symulator)
   const [mode, setMode] = useState<"calc" | "sim">(location.pathname.startsWith("/symulator") ? "sim" : "calc");
   const goMode = useCallback((m: "calc" | "sim") => { history.pushState({}, "", m === "sim" ? "/symulator" : "/"); setMode(m); }, []);
@@ -60,10 +67,10 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  const toast = useCallback((level: Toast["level"], text: string) => {
+  const toast = useCallback((level: Toast["level"], text: string, action?: ToastAction) => {
     const id = Date.now() + Math.random();
-    setToasts((t) => [...t, { id, level, text }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), level === "ok" ? 3500 : 7000);
+    setToasts((t) => [...t, { id, level, text, action }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), action ? 8000 : level === "ok" ? 3500 : 7000);
   }, []);
 
   const session = useQuery({ queryKey: ["session"], queryFn: api.session });
@@ -87,6 +94,7 @@ export default function App() {
     refetchInterval: 8000,                                    // zmiany innych osób (praca grupowa) pojawiają się same
   });
   const routes: RouteSheet[] = fleet.data?.routes ?? [];
+  routesRef.current = routes;
   const rows = useMemo(() => buildRows(routes), [routes]);
   const vehicle = vehicleList.find((v) => v.id === vid);
 
@@ -97,10 +105,15 @@ export default function App() {
   useEffect(() => { if (authed && location.pathname === "/login") location.href = nextUrl() ?? "/"; }, [authed]);
 
   /** Wykonuje zmianę; konflikt wersji (ktoś zapisał wcześniej) = ostrzeżenie i odświeżenie. */
-  const run = useCallback(async (fn: () => Promise<unknown>, ok?: string) => {
+  const undoStack = useRef<UndoItem[]>([]);
+  const undoRef = useRef<() => void>(() => undefined);
+  const run = useCallback(async (fn: () => Promise<unknown>, ok?: string, undo?: UndoItem) => {
     try {
       await fn();
-      if (ok) toast("ok", ok);
+      if (undo) {                                                   // zmiana do cofnięcia: komunikat z przyciskiem „Cofnij” i Ctrl+Z
+        undoStack.current = [...undoStack.current.slice(-9), undo];
+        toast("ok", ok ?? "Zapisano.", { label: "Cofnij", fn: () => undoRef.current() });
+      } else if (ok) toast("ok", ok);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) { qc.invalidateQueries({ queryKey: ["session"] }); }
       else if (e instanceof ApiError && e.conflict) toast("warn", `${e.message}. Wczytano najnowszą wersję - ponów zmianę.`);
@@ -117,7 +130,7 @@ export default function App() {
   // zmiany tej samej osoby (np. status i termin płatności) nie kończą się fałszywym konfliktem wersji.
   const queues = useRef<Record<number, Promise<unknown>>>({});
   const versions = useRef<Record<number, number>>({});
-  const mutate = useCallback((r: RouteSheet, call: (version: number) => Promise<{ version: number }>, ok?: string) =>
+  const mutate = useCallback((r: RouteSheet, call: (version: number) => Promise<{ version: number }>, ok?: string, undo?: UndoItem) =>
     run(() => {
       const next = (queues.current[r.variant_id] ?? Promise.resolve()).catch(() => undefined).then(async () => {
         const res = await call(Math.max(r.version, versions.current[r.variant_id] ?? 0));
@@ -126,14 +139,28 @@ export default function App() {
       });
       queues.current[r.variant_id] = next;
       return next;
-    }, ok), [run]);
+    }, ok, undo), [run]);
+
+  /** Najświeższa wersja wariantu (z ostatniej odpowiedzi serwera albo z listy) - odwrócenia i przenoszenia nie mogą używać starej. */
+  const verOf = (variantId: number) => Math.max(routesRef.current.find((x) => x.variant_id === variantId)?.version ?? 0, versions.current[variantId] ?? 0);
+  const setVer = (variantId: number, v: number) => { versions.current[variantId] = v; };
+  const undoLast = useCallback(async () => {
+    const it = undoStack.current.pop();
+    if (!it) { toast("warn", "Nie ma czego cofać."); return; }
+    await run(it.run, `Cofnięto: ${it.label}.`);
+  }, [run, toast]);
+  undoRef.current = () => { void undoLast(); };
 
   /** Dodanie zleceń z listy wyszukiwania jednym kliknięciem: do wybranej trasy (kolejka wersji) albo do nowej trasy. */
   const addFromPool = useCallback(async (target: number | "new", orderIds: string[]): Promise<number | null> => {
     const r = target === "new" ? undefined : routes.find((x) => x.route_id === target);
     const what = orderIds.length === 1 ? `Dodano zlecenie ${orderIds[0]}` : `Dodano zlecenia (${orderIds.length})`;
+    const undoAdd = (variantId: number): UndoItem => ({          // cofnięcie dodania: usuń dodane zlecenia (po kolei, z aktualnymi wersjami)
+      label: `dodanie ${orderIds.length === 1 ? `zlecenia ${orderIds[0]}` : `zleceń (${orderIds.length})`}`,
+      run: async () => { for (const id of orderIds) setVer(variantId, (await api.removeOrder(variantId, id, verOf(variantId), scope)).version); qc.invalidateQueries({ queryKey: ["pool"] }); },
+    });
     if (r) {
-      await mutate(r, (v) => api.addOrders(r.variant_id, v, orderIds, [], effFmt, scope), `${what} do ${r.code}.`);
+      await mutate(r, (v) => api.addOrders(r.variant_id, v, orderIds, [], effFmt, scope), `${what} do ${r.code}.`, undoAdd(r.variant_id));
       qc.invalidateQueries({ queryKey: ["pool"] });
       return null;
     }
@@ -142,9 +169,41 @@ export default function App() {
       const created = await api.createRoute(vid!, scope);
       newId = created.route_id;
       await api.addOrders(created.variant_id, 1, orderIds, [], effFmt, scope);
-    }, `${what} do nowej trasy.`);
+    }, `${what} do nowej trasy.`, { label: `utworzenie trasy z ${orderIds.length} zleceń`, run: async () => { await api.deleteRoute(newId!); qc.invalidateQueries({ queryKey: ["pool"] }); } });
     return newId;
   }, [routes, mutate, run, effFmt, scope, vid, qc]);
+
+  /** Przeniesienie zlecenia na inną trasę (przeciągnięcie wiersza): jedna atomowa zmiana obu tras. */
+  const moveOrder = useCallback((p: Extract<DragPayload, { t: "order" }>, toRouteId: number) => {
+    const from = routesRef.current.find((x) => x.route_id === p.routeId), to = routesRef.current.find((x) => x.route_id === toRouteId);
+    if (!from || !to || from.variant_id === to.variant_id) return;
+    const go = async (a: RouteSheet, b: RouteSheet) => {
+      const res = await api.moveOrder(a.variant_id, b.variant_id, p.orderId, verOf(a.variant_id), verOf(b.variant_id), scope);
+      setVer(a.variant_id, res.version); setVer(b.variant_id, res.to_version);
+    };
+    void run(() => go(from, to), `Przeniesiono ${p.orderId}: ${from.code} → ${to.code}.`, { label: `przeniesienie ${p.orderId}`, run: () => go(to, from) });
+  }, [run, scope]);          // eslint-disable-line react-hooks/exhaustive-deps
+  const reorderRoute = useCallback((routeId: number, index: number) => {
+    const old = routesRef.current.findIndex((x) => x.route_id === routeId);
+    const code = routesRef.current[old]?.code ?? "";
+    if (old < 0 || old === index) return;
+    void run(() => api.reorderRoute(routeId, index), `Przeniesiono trasę ${code} na pozycję ${index + 1}.`, { label: `kolejność tras (${code})`, run: () => api.reorderRoute(routeId, old) });
+  }, [run]);
+  const dropNewRoute = useCallback(async (p: DragPayload) => {
+    if (p.t === "pool") { await addFromPool("new", p.ids); return; }
+    if (p.t !== "order" || vid === null) return;
+    const from = routesRef.current.find((x) => x.route_id === p.routeId);
+    if (!from) return;
+    let created: { route_id: number; variant_id: number } | null = null;
+    await run(async () => {
+      created = await api.createRoute(vid, scope);
+      const res = await api.moveOrder(from.variant_id, created.variant_id, p.orderId, verOf(from.variant_id), 1, scope);
+      setVer(from.variant_id, res.version); setVer(created.variant_id, res.to_version);
+    }, `Zlecenie ${p.orderId} przeniesiono do nowej trasy.`, { label: `nowa trasa z zleceniem ${p.orderId}`, run: async () => {
+      const res = await api.moveOrder(created!.variant_id, from.variant_id, p.orderId, verOf(created!.variant_id), verOf(from.variant_id), scope);
+      setVer(from.variant_id, res.to_version); await api.deleteRoute(created!.route_id);
+    } });
+  }, [run, addFromPool, vid, scope]);          // eslint-disable-line react-hooks/exhaustive-deps
 
   const ctx = useMemo(() => config.data && ({
     config: config.data,
@@ -161,7 +220,8 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || (e.target as HTMLElement | null)?.closest?.(".leaflet-container")) return;
-      if (editRoute !== null) setEditRoute(null);
+      if (helpOpen) setHelpOpen(false);
+      else if (editRoute !== null) setEditRoute(null);
       else if (compareRoute !== null) setCompareRoute(null);
       else if (addFor !== null) setAddFor(null);
       else if (vehiclesOpen) setVehiclesOpen(false);
@@ -171,7 +231,29 @@ export default function App() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [editRoute, compareRoute, addFor, vehiclesOpen, accountsOpen, passwordOpen, drawerRoute]);
+  }, [helpOpen, editRoute, compareRoute, addFor, vehiclesOpen, accountsOpen, passwordOpen, drawerRoute]);
+
+  // Skróty klawiszowe Kalkulatora (poza polami tekstowymi): ? pomoc, / szukaj, N nowa trasa, A dodaj zlecenie, 1-4 zakładki, Ctrl+Z cofnij
+  useEffect(() => {
+    if (mode !== "calc") return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      const typing = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        if (typing) return;                                         // w polu tekstowym Ctrl+Z cofa wpisywanie
+        e.preventDefault(); void undoLast(); return;
+      }
+      if (typing || e.ctrlKey || e.metaKey || e.altKey || helpOpen || addFor !== null || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
+      const k = e.key;
+      if (k === "?") { e.preventDefault(); setHelpOpen(true); }
+      else if (k === "/") { e.preventDefault(); setTab("lista"); setTimeout(() => document.getElementById("global-search")?.focus(), 0); }
+      else if (k === "n" || k === "N") { if (vid !== null) { e.preventDefault(); void run(() => api.createRoute(vid, scope), "Utworzono nową trasę."); } }
+      else if (k === "a" || k === "A") { if (vid !== null) { e.preventDefault(); setAddFor(routesRef.current[routesRef.current.length - 1]?.route_id ?? "new"); } }
+      else if (k >= "1" && k <= "4") setTab((["lista", "zlecenia", "kalendarz", "mapa"] as const)[Number(k) - 1]!);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [mode, undoLast, helpOpen, addFor, editRoute, compareRoute, vehiclesOpen, accountsOpen, passwordOpen, vid, scope, run]);
 
   if (session.isLoading) return <div className="boot">Ładowanie…</div>;
   if (session.data && !authed) return <AuthScreen session={session.data} onDone={() => qc.invalidateQueries({ queryKey: ["session"] })} />;
@@ -188,8 +270,12 @@ export default function App() {
     if (t.kind === "order") {
       return [
         item("Szczegóły trasy", () => setDrawerRoute(r.route_id)),
-        item("Usuń zlecenie z trasy", () => confirm(`Usunąć zlecenie ${t.orderId} z trasy ${r.code}?`) &&
-          mutate(r, (v) => api.removeOrder(r.variant_id, t.orderId!, v, scope), "Usunięto zlecenie z trasy."), true),
+        item("Usuń zlecenie z trasy", () => {                       // bez pytania o potwierdzenie: jest „Cofnij” (przywraca zlecenie z danymi)
+          let removed: Record<string, unknown> = {};
+          void mutate(r, async (v) => { const res = await api.removeOrder(r.variant_id, t.orderId!, v, scope); removed = res.removed; return res; },
+            `Usunięto zlecenie ${t.orderId} z trasy ${r.code}.`,
+            { label: `usunięcie zlecenia ${t.orderId}`, run: async () => { setVer(r.variant_id, (await api.addOrders(r.variant_id, verOf(r.variant_id), [], [removed], effFmt, scope)).version); qc.invalidateQueries({ queryKey: ["pool"] }); } });
+        }, true),
       ];
     }
     const pos = routes.findIndex((x) => x.route_id === r.route_id);
@@ -250,8 +336,7 @@ export default function App() {
           <select className="sel" value={effFmt} onChange={(e) => setFmt(e.target.value)} title="Format ustawień (koszty i silnik tras)">
             {(config.data?.formats ?? []).map((f) => <option key={f}>{f}</option>)}
           </select>
-          <button className="icon-btn outline" title="Koszty: paliwo, spalanie, myto i dzień pracy bierzemy z formatu ustawień Symulatora"><HelpCircle size={16} /></button>
-          <button className="icon-btn outline"><Bell size={16} /></button>
+          <button className="icon-btn outline" title="Skróty klawiszowe i wskazówki (?)" aria-label="Skróty klawiszowe i wskazówki" onClick={() => setHelpOpen(true)}><HelpCircle size={16} /></button>
         </div>
       </header>
 
@@ -303,6 +388,7 @@ export default function App() {
                   <datalist id="dispatchers">{ctx.dispatchers.map((d) => <option key={d} value={d} />)}</datalist>
                   {routes.length === 0 && fleet.isSuccess && <div className="hint">To auto nie ma jeszcze tras. Użyj „Nowa trasa” albo „Dodaj zlecenie”.</div>}
                   <RoutesTable rows={rows} onOpen={(t) => setDrawerRoute(t.route.route_id)} rowMenu={rowMenu} notify={toast}
+                    dnd={{ onMoveOrder: moveOrder, onAddPool: (ids, rid) => { void addFromPool(rid, ids); }, onReorder: reorderRoute, onNewRoute: (p) => { void dropNewRoute(p); } }}
                     onExportXlsx={() => run(async () => {
                       const blob = await api.exportFleet(vid!, scope, effFmt, selStr);
                       const a = document.createElement("a");
@@ -328,7 +414,8 @@ export default function App() {
           actions={{
             onSavePaid: (s) => mutate(drawer, (v) => api.paidSections(drawer.variant_id, v, s, scope), "Zapisano płatne odcinki."),
             onSaveSettings: (b) => mutate(drawer, (v) => api.settings(drawer.variant_id, v, b, scope), "Zapisano ustawienia wariantu."),
-            onStops: (order, remove, notes) => mutate(drawer, (v) => api.setStops(drawer.variant_id, v, order, remove, notes, scope), "Zapisano kolejność punktów."),
+            onStops: (order, remove, notes, prev) => mutate(drawer, (v) => api.setStops(drawer.variant_id, v, order, remove, notes, scope), "Zapisano kolejność punktów.",
+              prev && !remove.length ? { label: "kolejność punktów", run: async () => { setVer(drawer.variant_id, (await api.setStops(drawer.variant_id, verOf(drawer.variant_id), prev, [], {}, scope)).version); } } : undefined),
             onStart: (b) => mutate(drawer, (v) => api.setStart(drawer.variant_id, v, b, effFmt, scope), "Zapisano punkt startowy i wyjazd."),
             onWaypoint: (w) => mutate(drawer, (v) => api.addWaypoint(drawer.variant_id, v, w, effFmt, scope), "Dodano punkt dodatkowy."),
             onOrderData: (oid, f) => mutate(drawer, (v) => api.orderData(drawer.variant_id, oid, v, f, effFmt, scope), "Zapisano dane zlecenia."),
@@ -369,7 +456,10 @@ export default function App() {
       )}
       {accountsOpen && config.data && <AccountsDialog formats={config.data.formats} onClose={() => { setAccountsOpen(false); qc.invalidateQueries({ queryKey: ["session"] }); }} notify={toast} />}
       {passwordOpen && <PasswordDialog onClose={() => setPasswordOpen(false)} notify={toast} />}
-      <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.level}`}>{t.text}</div>)}</div>
+      {helpOpen && <ShortcutsDialog onClose={() => setHelpOpen(false)} />}
+      <div className="toasts" role="status" aria-live="polite">{toasts.map((t) => (
+        <div key={t.id} className={`toast ${t.level}`}>{t.text}
+          {t.action && <button className="toast-action" onClick={() => { t.action!.fn(); setToasts((x) => x.filter((y) => y.id !== t.id)); }}>{t.action.label}</button>}</div>))}</div>
     </div>
   );
 }

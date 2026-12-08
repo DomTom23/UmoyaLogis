@@ -4,8 +4,9 @@ import {
   getCoreRowModel, getExpandedRowModel, getFilteredRowModel, getPaginationRowModel, getSortedRowModel, useReactTable,
 } from "@tanstack/react-table";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownUp, ChevronDown, ChevronRight, Columns3, Download, Eye, MoreVertical, Rows3, Search, Star } from "lucide-react";
+import { ArrowDownUp, ChevronDown, ChevronRight, Columns3, Download, Eye, GripVertical, MoreVertical, Plus, Rows3, Search, Star } from "lucide-react";
 import { api } from "./api";
+import { type DragPayload, dragHandle, setDrag, useDrag } from "./dnd";
 import type { TableView } from "./types";
 import { COLS, displayText } from "./columns";
 import { CellView } from "./Cells";
@@ -19,6 +20,13 @@ interface Props {
   /** Eksport do Excela wszystkich tras auta (serwer); undefined = brak przycisku. */
   onExportXlsx?: () => void;
   notify?: (level: "ok" | "warn" | "err", text: string) => void;
+  /** Przeciąganie: przeniesienie zlecenia na trasę, dodanie zleceń z puli, zmiana kolejności tras, utworzenie nowej trasy. */
+  dnd?: {
+    onMoveOrder: (p: Extract<DragPayload, { t: "order" }>, targetRouteId: number) => void;
+    onAddPool: (ids: string[], targetRouteId: number) => void;
+    onReorder: (routeId: number, index: number) => void;
+    onNewRoute: (p: DragPayload) => void;
+  };
 }
 
 const sortValue = (row: TRow, key: string, kind: string) => {
@@ -28,7 +36,7 @@ const sortValue = (row: TRow, key: string, kind: string) => {
   return displayText(v).toLowerCase();
 };
 
-export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify }: Props) {
+export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify, dnd }: Props) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [filters, setFilters] = useState<ColumnFiltersState>([]);
   const [expanded, setExpanded] = useState<ExpandedState>(true);
@@ -59,6 +67,22 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify }: Pro
     if (name && name.trim()) viewAct(async () => { const r = await api.saveView(name.trim(), current(), false); setViewName(r.name); }, "Zapisano widok.");
   };
   const [menuRow, setMenuRow] = useState<string | null>(null);
+  const [globalFilter, setGlobalFilter] = useState("");
+  const [overRow, setOverRow] = useState<string | null>(null);
+  const [overNew, setOverNew] = useState(false);
+  const drag = useDrag();
+  const canReorder = sorting.length === 0 && filters.length === 0 && !globalFilter;          // przy sortowaniu i filtrach kolejność na ekranie nie jest kolejnością tras
+  const accepts = (t: TRow): boolean => !!dnd && !!drag && (
+    (drag.t === "order" && drag.routeId !== t.route.route_id) || drag.t === "pool" ||
+    (drag.t === "route" && t.kind === "route" && canReorder && drag.routeId !== t.route.route_id));
+  const dropOn = (t: TRow) => {
+    const p = drag;
+    setOverRow(null); setDrag(null);
+    if (!dnd || !p) return;
+    if (p.t === "order") dnd.onMoveOrder(p, t.route.route_id);
+    else if (p.t === "pool") dnd.onAddPool(p.ids, t.route.route_id);
+    else if (p.t === "route") dnd.onReorder(p.routeId, rows.findIndex((r) => r.route.route_id === t.route.route_id));
+  };
 
   const columns = useMemo<ColumnDef<TRow>[]>(() => COLS.map((c) => ({
     id: c.key,
@@ -71,7 +95,9 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify }: Pro
 
   const table = useReactTable({
     data: rows, columns, getRowId: (r) => r.id, getSubRows: (r) => r.children,
-    state: { sorting, columnFilters: filters, expanded, pagination, columnVisibility: visibility },
+    state: { sorting, columnFilters: filters, expanded, pagination, columnVisibility: visibility, globalFilter },
+    onGlobalFilterChange: setGlobalFilter,
+    globalFilterFn: (row, _id, value: string) => Object.values(row.original.cells).map((v) => displayText(v)).join(" ").toLowerCase().includes(String(value).toLowerCase()),
     onSortingChange: setSorting, onColumnFiltersChange: setFilters, onExpandedChange: setExpanded,
     onPaginationChange: setPagination, onColumnVisibilityChange: setVisibility,
     getCoreRowModel: getCoreRowModel(), getExpandedRowModel: getExpandedRowModel(), getSortedRowModel: getSortedRowModel(),
@@ -111,6 +137,12 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify }: Pro
       <div className="card-head">
         <span className="small">Wyświetlanie {from} do {to} z {filteredTop} {filteredTop === total ? "wpisów" : `wpisów (z ${total})`}</span>
         <div className="toolbar">
+          <div className="filter global" title="Szukaj w całej tabeli (skrót: /)">
+            <Search size={13} />
+            <input id="global-search" placeholder="Szukaj w trasach i zleceniach…" aria-label="Szukaj w trasach i zleceniach" value={globalFilter}
+                   onChange={(e) => { setGlobalFilter(e.target.value); setPagination((p) => ({ ...p, pageIndex: 0 })); }} />
+          </div>
+          <span className="sep" />
           <span className="small">Widok</span>
           <select className="sel" value={viewName} title="Zapisane widoki tabeli (kolumny, filtry, sortowanie)"
                   onChange={(e) => { const v = views.data?.find((x) => x.name === e.target.value); setViewName(e.target.value); if (v) applyView(v.data); else { setVisibility({}); setFilters([]); setSorting([]); } }}>
@@ -158,6 +190,13 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify }: Pro
           </div>
         </div>
       </div>
+      {dnd && drag && drag.t !== "route" && (
+        <div className={`drop-new ${overNew ? "over" : ""}`} role="region" aria-label="Utwórz nową trasę"
+             onDragOver={(e) => { e.preventDefault(); setOverNew(true); }} onDragLeave={() => setOverNew(false)}
+             onDrop={(e) => { e.preventDefault(); setOverNew(false); const p = drag; setDrag(null); if (p) dnd.onNewRoute(p); }}>
+          <Plus size={15} /> Upuść tutaj, aby utworzyć nową trasę
+        </div>
+      )}
       <div className="table-scroll">
         <table className="grid" style={{ width: totalWidth }}>
           <thead>
@@ -196,12 +235,21 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify }: Pro
               const t = row.original;
               const childRow = t.kind === "order";
               return (
-                <tr key={row.id} className={childRow ? "row-child" : "row-route"}>
+                <tr key={row.id} className={`${childRow ? "row-child" : "row-route"} ${overRow === row.id && accepts(t) ? "drop-over" : ""} ${drag && ((drag.t === "order" && childRow && drag.routeId === t.route.route_id && drag.orderId === t.orderId) || (drag.t === "route" && drag.routeId === t.route.route_id && !childRow)) ? "dragging" : ""}`}
+                    onDragOver={(e) => { if (accepts(t)) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (overRow !== row.id) setOverRow(row.id); } }}
+                    onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOverRow((o) => (o === row.id ? null : o)); }}
+                    onDrop={(e) => { if (accepts(t)) { e.preventDefault(); dropOn(t); } }}>
                   {row.getVisibleCells().map((cell) => {
                     const col = cell.column.columnDef.meta as typeof COLS[number];
                     const first = cell.column.id === COLS[0].key;
                     return (
                       <td key={cell.id} className={`${first ? "sticky-l" : ""} ${col.align === "right" ? "r" : ""}`}>
+                        {first && dnd && (childRow || canReorder) && (
+                          <span className="grip" {...dragHandle(childRow ? { t: "order", routeId: t.route.route_id, variantId: t.route.variant_id, orderId: t.orderId! } : { t: "route", routeId: t.route.route_id },
+                                                                childRow ? `Zlecenie ${t.orderId}` : `Trasa ${t.route.code}`)}
+                                title={childRow ? "Przeciągnij na inną trasę, aby przenieść zlecenie" : "Przeciągnij na inną trasę, aby zmienić kolejność tras"}
+                                aria-label={childRow ? `Przeciągnij zlecenie ${t.orderId}` : `Przeciągnij trasę ${t.route.code}`}><GripVertical size={14} /></span>
+                        )}
                         {first && !childRow && (
                           <button className="chev" onClick={row.getToggleExpandedHandler()} disabled={!row.getCanExpand()}>
                             {row.getIsExpanded() ? <ChevronDown size={15} /> : <ChevronRight size={15} />}

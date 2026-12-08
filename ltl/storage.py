@@ -665,6 +665,18 @@ class Store:
                 for n, rid in enumerate(ids, start=1):
                     c.execute("UPDATE routes SET seq=? WHERE id=?", (n, rid))
 
+    def reorder_route(self, route_id: int, index: int) -> None:
+        """Przenosi trasę na wskazane miejsce (0 = pierwsza) w kolejności pojazdu; pozostałe się przesuwają (przeciąganie wierszy)."""
+        with self._conn() as c:
+            row = c.execute("SELECT scope, owner, vehicle_id FROM routes WHERE id=?", (int(route_id),)).fetchone()
+            if not row:
+                return
+            ids = [r[0] for r in c.execute("SELECT id FROM routes WHERE scope=? AND owner=? AND vehicle_id=? ORDER BY seq, id", row)]
+            ids.remove(int(route_id))
+            ids.insert(max(0, min(int(index), len(ids))), int(route_id))
+            for n, rid in enumerate(ids, start=1):
+                c.execute("UPDATE routes SET seq=? WHERE id=?", (n, rid))
+
     def set_active_variant(self, route_id: int, variant_id: int) -> None:
         with self._conn() as c:
             c.execute("UPDATE routes SET active_variant_id=?, updated_at=? WHERE id=?",
@@ -722,6 +734,27 @@ class Store:
                       (payload, now, by, int(variant_id)))
             c.execute("UPDATE routes SET updated_at=? WHERE id=?", (now, row[1]))
             return row[4] + 1
+
+    def save_variants(self, changes: list[tuple[int, dict, int]], by: str = "") -> list[int]:
+        """Zapis kilku wariantów naraz (``(id, plan, oczekiwana wersja)``): wszystkie albo żaden. Przy niezgodnej wersji któregokolwiek
+        rzuca PlanConflict i nic nie zapisuje (przenoszenie zlecenia między trasami nie może zgubić ani zdublować zlecenia)."""
+        now = datetime.now().isoformat(timespec="seconds")
+        out = []
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            for variant_id, data, expected in changes:
+                row = c.execute("SELECT id, route_id, label, data, version, updated_at, updated_by FROM variants WHERE id=?",
+                                (int(variant_id),)).fetchone()
+                if row is None:
+                    raise PlanConflict(None)
+                if row[4] != expected:
+                    raise PlanConflict({"id": row[0], "route_id": row[1], "label": row[2], "data": json.loads(row[3]),
+                                        "version": row[4], "updated_at": row[5], "updated_by": row[6]})
+                c.execute("UPDATE variants SET data=?, version=version+1, updated_at=?, updated_by=? WHERE id=?",
+                          (json.dumps(data, ensure_ascii=False, default=str), now, by, int(variant_id)))
+                c.execute("UPDATE routes SET updated_at=? WHERE id=?", (now, row[1]))
+                out.append(row[4] + 1)
+        return out
 
     def rename_variant(self, variant_id: int, label: str) -> None:
         with self._conn() as c:
