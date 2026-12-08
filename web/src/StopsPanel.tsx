@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Flag, GripVertical, MapPin, Plus, Trash2 } from "lucide-react";
 import { api } from "./api";
 import type { RouteSheet, StopRow } from "./types";
@@ -35,10 +35,11 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
     actions.onStops(o, [], {}, ident);
   };
   const [dragIdx, setDragIdx] = useState<number | null>(null);     // przeciągany punkt (pozycja na liście)
+  const dragRef = useRef<number | null>(null);                      // to samo, ale od razu (``dragover`` bywa szybszy niż rerender)
   const [overIdx, setOverIdx] = useState<number | null>(null);
   const dropAt = (to: number) => {                                  // punkt ląduje na miejscu upuszczenia, reszta się przesuwa
-    const from = dragIdx;
-    setDragIdx(null); setOverIdx(null);
+    const from = dragRef.current;
+    dragRef.current = null; setDragIdx(null); setOverIdx(null);
     if (from === null || from === to) return;
     const o = [...ident];
     const [m] = o.splice(from, 1);
@@ -84,11 +85,12 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
         <tbody>
           {stops.map((s, i) => (
             <tr key={s.index} className={`${dragIdx === i ? "dragging" : ""} ${overIdx === i && dragIdx !== null && dragIdx !== i ? "drop-over" : ""}`}
-                onDragOver={(e) => { if (dragIdx !== null) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (overIdx !== i) setOverIdx(i); } }}
-                onDrop={(e) => { if (dragIdx !== null) { e.preventDefault(); dropAt(i); } }}>
+                onDragEnter={(e) => { if (dragRef.current !== null) e.preventDefault(); }}
+                onDragOver={(e) => { if (dragRef.current !== null) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (overIdx !== i) setOverIdx(i); } }}
+                onDrop={(e) => { if (dragRef.current !== null) { e.preventDefault(); dropAt(i); } }}>
               <td className="grip-cell"><span className="grip" draggable title="Przeciągnij, aby zmienić kolejność punktów" aria-label={`Przeciągnij punkt ${i + 1}`}
-                onDragStart={(e) => { e.dataTransfer.setData("text/plain", `Punkt ${i + 1}`); e.dataTransfer.effectAllowed = "move"; const tr = e.currentTarget.closest("tr"); if (tr) e.dataTransfer.setDragImage(tr, 12, 12); setDragIdx(i); }}
-                onDragEnd={() => { setDragIdx(null); setOverIdx(null); }}><GripVertical size={14} /></span> {i + 1}</td>
+                onDragStart={(e) => { e.dataTransfer.setData("text/plain", `Punkt ${i + 1}`); e.dataTransfer.effectAllowed = "move"; const tr = e.currentTarget.closest("tr"); if (tr) e.dataTransfer.setDragImage(tr, 12, 12); dragRef.current = i; setTimeout(() => setDragIdx(i), 0); }}
+                onDragEnd={() => { dragRef.current = null; setDragIdx(null); setOverIdx(null); }}><GripVertical size={14} /></span> {i + 1}</td>
               <td><span className="k-type">{KIND[s.kind].icon} {KIND[s.kind].label}</span></td>
               <td>{s.kind === "W" ? s.order_id : <><b>{s.order_id}</b><div className="small muted">{s.client}</div></>}</td>
               <td>{s.place}

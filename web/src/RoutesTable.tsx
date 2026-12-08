@@ -6,7 +6,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownUp, ChevronDown, ChevronRight, Columns3, Download, Eye, GripVertical, MoreVertical, Plus, Rows3, Search, Star } from "lucide-react";
 import { api } from "./api";
-import { type DragPayload, dragHandle, setDrag, useDrag } from "./dnd";
+import { type DragPayload, dragHandle, getDrag, setDrag, useDrag } from "./dnd";
 import type { TableView } from "./types";
 import { COLS, displayText } from "./columns";
 import { CellView } from "./Cells";
@@ -72,11 +72,14 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify, dnd }
   const [overNew, setOverNew] = useState(false);
   const drag = useDrag();
   const canReorder = sorting.length === 0 && filters.length === 0 && !globalFilter;          // przy sortowaniu i filtrach kolejność na ekranie nie jest kolejnością tras
-  const accepts = (t: TRow): boolean => !!dnd && !!drag && (
-    (drag.t === "order" && drag.routeId !== t.route.route_id) || drag.t === "pool" ||
-    (drag.t === "route" && t.kind === "route" && canReorder && drag.routeId !== t.route.route_id));
+  const accepts = (t: TRow): boolean => {
+    const d = getDrag();
+    return !!dnd && !!d && (
+      (d.t === "order" && d.routeId !== t.route.route_id) || d.t === "pool" ||
+      (d.t === "route" && t.kind === "route" && canReorder && d.routeId !== t.route.route_id));
+  };
   const dropOn = (t: TRow) => {
-    const p = drag;
+    const p = getDrag();
     setOverRow(null); setDrag(null);
     if (!dnd || !p) return;
     if (p.t === "order") dnd.onMoveOrder(p, t.route.route_id);
@@ -193,7 +196,7 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify, dnd }
       {dnd && drag && drag.t !== "route" && (
         <div className={`drop-new ${overNew ? "over" : ""}`} role="region" aria-label="Utwórz nową trasę"
              onDragOver={(e) => { e.preventDefault(); setOverNew(true); }} onDragLeave={() => setOverNew(false)}
-             onDrop={(e) => { e.preventDefault(); setOverNew(false); const p = drag; setDrag(null); if (p) dnd.onNewRoute(p); }}>
+             onDrop={(e) => { e.preventDefault(); setOverNew(false); const p = getDrag(); setDrag(null); if (p && p.t !== "route") dnd.onNewRoute(p); }}>
           <Plus size={15} /> Upuść tutaj, aby utworzyć nową trasę
         </div>
       )}
@@ -236,6 +239,7 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify, dnd }
               const childRow = t.kind === "order";
               return (
                 <tr key={row.id} className={`${childRow ? "row-child" : "row-route"} ${overRow === row.id && accepts(t) ? "drop-over" : ""} ${drag && ((drag.t === "order" && childRow && drag.routeId === t.route.route_id && drag.orderId === t.orderId) || (drag.t === "route" && drag.routeId === t.route.route_id && !childRow)) ? "dragging" : ""}`}
+                    onDragEnter={(e) => { if (accepts(t)) e.preventDefault(); }}
                     onDragOver={(e) => { if (accepts(t)) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (overRow !== row.id) setOverRow(row.id); } }}
                     onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOverRow((o) => (o === row.id ? null : o)); }}
                     onDrop={(e) => { if (accepts(t)) { e.preventDefault(); dropOn(t); } }}>

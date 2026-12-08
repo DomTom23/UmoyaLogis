@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, GripVertical, Plus, RotateCcw } from "lucide-react";
 import { api } from "./api";
-import { dragHandle, setDrag, useDrag } from "./dnd";
+import { dragHandle, getDrag, setDrag, useDrag } from "./dnd";
 import { fmtDec1, fmtInt } from "./format";
 import type { PoolOrder, RouteSheet } from "./types";
 
@@ -202,9 +202,10 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
         <div key={String(c.key)} role="button" tabIndex={0} aria-pressed={eff === c.key} data-route={String(c.key)}
              className={`route-card ${eff === c.key ? "sel" : ""} ${overCard === c.key && drag?.t === "pool" ? "over" : ""} ${drag?.t === "pool" ? "ready" : ""}`}
              onClick={() => setTarget(c.key)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setTarget(c.key); } }}
-             onDragOver={(e) => { if (drag?.t === "pool") { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setOverCard(c.key); } }}
+             onDragEnter={(e) => { if (getDrag()?.t === "pool") e.preventDefault(); }}
+             onDragOver={(e) => { if (getDrag()?.t === "pool") { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setOverCard(c.key); } }}
              onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOverCard((o) => (o === c.key ? null : o)); }}
-             onDrop={(e) => { if (drag?.t === "pool") { e.preventDefault(); void dropAdd(c.key, drag.ids); } }}>
+             onDrop={(e) => { const d = getDrag(); if (d?.t === "pool") { e.preventDefault(); void dropAdd(c.key, d.ids); } }}>
           <b>{c.title}</b><span className="small muted">{c.sub}</span>
         </div>
       ))}
