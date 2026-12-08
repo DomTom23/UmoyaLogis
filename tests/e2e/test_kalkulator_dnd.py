@@ -24,7 +24,7 @@ def test_drag_order_between_routes_new_route_and_undo(make_stack, page):
     page.get_by_role("button", name="Cofnij").click()                                                # przycisk w komunikacie
     assert poll(lambda: ids(s) == [["T1", "T2"], ["T3"]])
     # Ctrl+Z: ostatnia zmiana też da się cofnąć z klawiatury
-    page.get_by_label("Przeciągnij zlecenie T1").drag_to(page.locator("tr.row-child", has_text="T3"))   # upuszczenie na zlecenie innej trasy = ta trasa
+    page.get_by_label("Przeciągnij zlecenie T1").drag_to(page.locator("tr.row-child").filter(has=page.get_by_label("Przeciągnij zlecenie T3")))   # upuszczenie na zlecenie innej trasy = ta trasa
     assert poll(lambda: ids(s) == [["T2"], ["T3", "T1"]])
     page.locator("body").click(position={"x": 5, "y": 5})
     page.keyboard.press("Control+z")
@@ -55,7 +55,7 @@ def test_drag_route_reorder_remove_with_undo_and_shortcuts(make_stack, page):
     assert poll(lambda: [r["code"] for r in s.fleet()] == first_codes)
     # usunięcie zlecenia z menu bez pytania, z „Cofnij” (zlecenie wraca z ceną i resztą danych)
     price = [c for c in s.fleet()[0]["children"] if c["order_id"] == "T2"][0]["Frachty (€)"]
-    page.locator("tr.row-child", has_text="T2").get_by_title("Więcej").click()
+    page.locator("tr.row-child").filter(has=page.get_by_label("Przeciągnij zlecenie T2")).get_by_title("Więcej").click()
     page.get_by_role("button", name="Usuń zlecenie z trasy").click()
     assert poll(lambda: ids(s) == [["T1"], ["T3"]])
     page.get_by_role("button", name="Cofnij").click()
@@ -104,6 +104,7 @@ def test_drag_from_pool_to_route_card_and_stops_reorder(make_stack, page):
     page.wait_for_selector("table.stops tbody tr")
     before = page.locator("table.stops tbody tr").nth(0).locator("td").nth(2).inner_text()
     page.get_by_label("Przeciągnij punkt 3").drag_to(page.locator("table.stops tbody tr").nth(0))
-    page.wait_for_function("(b) => document.querySelectorAll('table.stops tbody tr')[0].querySelectorAll('td')[2].innerText !== b", arg=before)
+    first_cell = "(b) => { const r = document.querySelectorAll('table.stops tbody tr')[0]; return !!r && r.querySelectorAll('td')[2].innerText %s b; }"
+    page.wait_for_function(first_cell % "!==", arg=before)
     page.get_by_role("button", name="Cofnij").click()
-    page.wait_for_function("(b) => document.querySelectorAll('table.stops tbody tr')[0].querySelectorAll('td')[2].innerText === b", arg=before)
+    page.wait_for_function(first_cell % "===", arg=before)
