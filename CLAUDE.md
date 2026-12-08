@@ -55,10 +55,15 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   trzymana w pamięci serwera pod `analysis_id`, wygasa -> 410) + `ltl/pipeline.analyze_orders` (cała kwalifikacja zleceń bez UI) + endpointy `api/sim.py` (`/api/sim/*`;
   modele body na poziomie modułu - przy `from __future__ import annotations` FastAPI nie widzi klas lokalnych). Panel ustawień jest **generowany ze schematu**
   `settings.settings_ui()` (etykiety, podpowiedzi, zakresy z `SPEC`, `when` = pole aktywne warunkowo) - nowe ustawienie dopisz tam i w `SPEC`. Front: `web/src/sim/`
-  (`SimApp` stan i etapy, `useSimSettings` autozapis z szkicem, `SettingsPanel`, `DataStage`, `OrdersStage` z edycją liczb w komórkach, `VariantsStage`, `SimMap`
-  (lazy), `SendDialog` -> nowa trasa w Kalkulatorze). Test: `tests/e2e/test_simulator.py` + `tests/test_api.py` (`sim`). **Jeszcze tylko w Streamlicie**: punkty dodatkowe
-  i własne ładunki, data wyjazdu, edycja kodów bez lokalizacji, historia ofert, zapisane tabele, mapa z szarymi wariantami. Streamlit zostaje do czasu przeniesienia reszty;
-  `calculator.py` ma własną kopię kwalifikacji (docelowo użyje `analyze_orders`).
+  (`SimApp` etapy i przepływ danych, `useSimSettings` autozapis z szkicem, `useWorkspace` stan roboczy, `SettingsPanel`, `DataStage` + `TablesPanel` (zapisane tabele) +
+  `HistoryPanel` (historia ofert z edycją ceny zrealizowanej), `OrdersStage` (filtry po kodach/zleceniodawcach, edycja zleceniodawcy/dat/LDM/wagi/km/ceny, ręczne dodawanie, kody bez
+  lokalizacji z ręcznymi współrzędnymi, zapis tabeli, CSV), `VariantsStage` + `PointsPanel` (start, data wyjazdu, punkty dodatkowe i własne ładunki), `SimMap` (lazy; szare
+  trasy pozostałych wariantów z numerem #), `SendDialog` -> nowa trasa w Kalkulatorze, `ErrorBoundary`). **Stan roboczy** (wczytane oferty, poprawki, usunięcia, punkty, źródła tekstowe,
+  kursy z chwili wczytania) leży na serwerze: `Store.save_sim_workspace` (tabela `meta`, klucz `sim_ws:<format>`, `rev` = wersja zapisu), `/api/sim/workspace`; front zapisuje odroczone (700 ms),
+  dokańcza przy `pagehide` (`fetch keepalive`) i przyjmuje zmianę z innej karty po powrocie do okna, jeśli nie ma własnych niezapisanych zmian. Po zmianie kursu walut od wczytania
+  zlecenia pokazują ostrzeżenie i „Przelicz oferty ponownie” (ponowny `parse` z zapamiętanych źródeł tekstowych; poprawki ręczne są wtedy zastępowane). Test: `tests/e2e/test_simulator.py`
+  + `tests/test_api.py` (`sim`). **Jeszcze tylko w Streamlicie**: edycja przebiegu trasy wariantu na mapie (drag), harmonogram okien w szczegółach wariantu, sprawdzanie kodu pocztowego
+  (diagnostyka). Streamlit zostaje do czasu przeniesienia reszty; `calculator.py` ma własną kopię kwalifikacji (docelowo użyje `analyze_orders`).
 - **Widoki tabeli** (`table_views`, `/api/views`): kolumny, filtry, sortowanie, rozmiar strony zapisane per konto (w trybie otwartym per imię),
   jeden widok startowy. **Eksport**: `GET /api/vehicles/{id}/export.xlsx` (`ltl/export.py`: arkusze „Trasy i zlecenia”, „Podsumowanie”,
   „Płatne odcinki”) i CSV bieżącego widoku po stronie przeglądarki.

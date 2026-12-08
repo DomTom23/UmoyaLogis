@@ -18,3 +18,6 @@ export const parsePlDate = (s: Cell): Date | null => {
   const m = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(String(s ?? ""));
   return m ? new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1])) : null;
 };
+/** Polska liczba mnoga: 1 wariant, 2-4 warianty, 5+ wariantów. */
+export const plural = (n: number, one: string, few: string, many: string) =>
+  n === 1 ? one : n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 12 && n % 100 <= 14) ? few : many;

@@ -23,9 +23,15 @@ export interface SimOrder {
   distance_est_km?: number | null; profit_single_eur?: number | null; geo_precise?: boolean;
 }
 export interface SourceReport { name: string; found: number; kept: number; empty: boolean }
-export interface ParseResult { orders: SimOrder[]; report: SourceReport[]; errors: string[]; recorded: { new: number; repeated: number } | null; empty: string; note?: string }
+export interface TextSource { name: string; text: string }
+export interface Fx { pln: number; gbp: number; chf: number }
+export interface ParseResult {
+  orders: SimOrder[]; report: SourceReport[]; errors: string[]; recorded: { new: number; repeated: number } | null; empty: string; note?: string;
+  sources: TextSource[]; reparsable: boolean; fx: Partial<Fx>;
+}
+export interface Unlocated { country: string; postal: string; city: string; src: "kraj" | "prefiks"; ids: string[] }
 export interface Summary {
-  total: number; used: number; excluded: number; estimated: number; reasons: { reason: string; count: number }[]; unlocated: string[]; geo_missing?: number;
+  total: number; used: number; excluded: number; estimated: number; reasons: { reason: string; count: number }[]; unlocated: Unlocated[]; geo_missing?: number;
 }
 export interface AnalyzeResult { analysis_id: string | null; orders: SimOrder[]; summary: Summary }
 
@@ -37,9 +43,37 @@ export interface SimVariant {
   stops: SimStop[]; fuel?: number | null; tolls?: number | null; labor?: number | null;
 }
 export interface Ranking { variants: SimVariant[]; estimated: boolean; truncated: boolean }
-export interface SearchResult { ltl: Ranking; ftl: Ranking; origin_note: string; windows: boolean; n_ftl: number; ftl_allowed: boolean }
+export interface SearchResult {
+  ltl: Ranking; ftl: Ranking; origin_note: string; windows: boolean; n_ftl: number; ftl_allowed: boolean; point_notes: string[]; own_orders: SimOrder[]; forced: string[];
+}
 export interface SimMapData {
   stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];
   legs: [number, number][][]; straight_legs: number[]; error: string; notes: string[];
 }
 export interface Origin { country: string; postal: string }
+
+/** Punkt dodatkowy (obowiązkowy) z opcjonalnym własnym ładunkiem i zrzutem. */
+export interface PointRow {
+  country: string; postal: string; desc: string; ldm: number | null; weight: number | null; price: number | null; date: string;
+  drop_country: string; drop_postal: string; drop_desc: string;
+}
+/** Stan roboczy zapisywany na serwerze (per format): przeżywa odświeżenie, nową kartę i inne urządzenie. */
+export interface Workspace {
+  base: SimOrder[]; removed: string[]; banned: string[]; sources: TextSource[]; reparsable: boolean; fx: Fx | null;
+  points: PointRow[]; startManual: boolean; startAt: string; rev?: string;
+}
+export interface SavedTable { name: string; n_rows: number; created_at: string; updated_at: string; note: string }
+export interface Ghost { rank: number; ids: string[]; shape: [number, number][]; at: [number, number]; max_dev_km: number }
+export interface HistoryRow {
+  id: number; first_seen_at: string; last_seen_at: string; seen_count: number; client: string; start_country: string; start_postal: string;
+  start_city: string; end_country: string; end_postal: string; end_city: string; load_date: string | null; weight_t: number | null; ldm: number | null;
+  distance_km: number | null; price_eur: number | null; realized_price_eur: number | null; outcome: string; note: string;
+}
+export interface HistoryResult {
+  token: string; total: number; rows: HistoryRow[]; outcomes: string[]; clients: string[]; from_countries: string[]; to_countries: string[];
+  stats: { count: number; median: number | null; per_ldm: number | null; per_km: number | null };
+}
+export interface HistoryFilter {
+  clients: string[]; text: string; from_countries: string[]; to_countries: string[]; date_from: string | null; date_to: string | null;
+  outcome: string; from_codes: string; to_codes: string; limit: number;
+}

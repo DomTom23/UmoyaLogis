@@ -8,6 +8,7 @@ from tests.e2e.test_layout import OVERFLOW_JS
 def load_example(p):
     p.goto(p.url.split("/symulator")[0] + "/symulator")
     p.wait_for_selector(".sim-layout")
+    p.get_by_role("tab", name="1 · Dane").click()                                        # w karcie z wczytanymi ofertami start jest na „Zlecenia”
     p.get_by_label("Ustal położenie kodów pocztowych przez internet").uncheck()      # bez internetu w testach
     p.get_by_role("button", name="Wczytaj przykład").click()
     p.get_by_role("button", name="Szukaj doładunków").click()
@@ -89,3 +90,76 @@ def test_simulator_esc_closes_send_dialog_and_layout(make_stack, browser):
         p.wait_for_selector("[role=dialog]", state="detached")
         ctx.close()
     assert not problems, "\n".join(problems)
+
+
+def test_simulator_workspace_survives_new_tab_and_other_device(make_stack, browser):
+    """Wczytane oferty i poprawki są na serwerze: widać je po odświeżeniu, w nowej karcie i w innej przeglądarce."""
+    s = make_stack()
+    ctx1 = browser.new_context(viewport={"width": 1280, "height": 900})
+    p1 = ctx1.new_page()
+    p1.goto(s.api_url + "/symulator")
+    load_example(p1)
+    n = p1.locator(".sim-grid tbody tr").count()
+    p1.get_by_label("Cena T3").fill("1234")
+    p1.get_by_label("Cena T3").press("Enter")
+    assert poll(lambda: any(o.get("id") == "T3" and o.get("price_eur") == 1234 for o in s.api("/api/sim/workspace").get("base", [])))
+    p1.wait_for_selector("text=Zapisane na serwerze")
+    ctx2 = browser.new_context(viewport={"width": 1280, "height": 900})                       # „inne urządzenie”: czysta przeglądarka
+    p2 = ctx2.new_page()
+    p2.goto(s.api_url + "/symulator")
+    p2.wait_for_selector(".sim-grid tbody tr td.strong")
+    assert p2.locator(".sim-grid tbody tr").count() == n                                        # od razu na zakładce „Zlecenia”
+    assert p2.get_by_label("Cena T3").input_value() == "1234"                                   # razem z poprawką
+    p2.reload()
+    p2.wait_for_selector(".sim-grid tbody tr td.strong")
+    # „Wyczyść” w jednej karcie czyści stan na serwerze
+    p2.get_by_role("tab", name="1 · Dane").click()
+    p2.get_by_role("button", name="Wyczyść").click()
+    assert poll(lambda: not s.api("/api/sim/workspace").get("base"))
+    ctx1.close()
+    ctx2.close()
+
+
+def test_simulator_tables_history_points_fx_and_ghosts(make_stack, page):
+    s = make_stack()
+    page.goto(s.api_url + "/symulator")
+    load_example(page)
+    # kurs GBP zmieniony po wczytaniu ofert: ostrzeżenie i ponowne przeliczenie ze źródeł
+    page.get_by_role("button", name="Koszty i ceny").click()
+    page.get_by_label("Kurs: EUR za 1 GBP").fill("1.5")
+    page.get_by_role("tab", name=re.compile("2 · Zlecenia")).click()
+    page.wait_for_selector("text=Kurs walut zmieniony od wczytania ofert")
+    page.get_by_role("button", name="Przelicz oferty ponownie").click()
+    page.wait_for_selector("text=Kurs walut zmieniony od wczytania ofert", state="detached")
+    # zapisana tabela: zapis z poprawką -> wyczyszczenie -> wczytanie
+    page.get_by_label("Cena T3").fill("999")
+    page.get_by_label("Cena T3").press("Enter")
+    page.get_by_label("Nazwa tabeli").fill("Tydzień 42")
+    page.get_by_role("button", name="Zapisz tabelę").click()
+    page.wait_for_selector("text=Zapisano tabelę")
+    page.get_by_role("tab", name="1 · Dane").click()
+    page.get_by_role("button", name="Wyczyść").click()
+    page.get_by_text("Zapisane tabele zleceń (1)").click()
+    page.get_by_role("button", name="Wczytaj", exact=True).click()
+    page.wait_for_selector(".sim-grid tbody tr td.strong")
+    assert page.get_by_label("Cena T3").input_value() == "999"
+    # historia ofert: zapisana przy wczytaniu, cena zrealizowana do edycji
+    page.get_by_role("tab", name="1 · Dane").click()
+    page.get_by_text("Historia ofert (").click()
+    page.wait_for_selector(".sim-hist tbody tr td.nowrap")
+    page.get_by_label(re.compile("Cena zrealizowana")).first.fill("777")
+    page.get_by_role("button", name=re.compile("Zapisz zmiany")).click()
+    page.wait_for_selector("text=Zapisano zmiany w historii")
+    # punkty dodatkowe i szare trasy pozostałych wariantów
+    page.get_by_role("tab", name=re.compile("3 · Warianty")).click()
+    page.wait_for_selector(".ranking tbody tr", timeout=60000)
+    page.get_by_text("Start pojazdu i punkty dodatkowe").click()
+    page.get_by_role("button", name="Dodaj punkt").click()
+    page.get_by_label("Kod punktu 1").fill("00-001")
+    page.get_by_role("button", name="Zastosuj punkty").click()
+    page.wait_for_selector(".ranking tbody tr", timeout=60000)
+    page.locator(".ranking tbody tr").first.click()
+    page.wait_for_selector(".sim-detail .leaflet-container")
+    assert page.locator(".sim-detail .chain .stop").count() >= 3                              # start/załadunki/rozładunki + punkt
+    if page.locator(".ranking tbody tr").count() > 1:
+        page.wait_for_selector(".ghost-label")                                                # pozostałe warianty: szare, z numerem #

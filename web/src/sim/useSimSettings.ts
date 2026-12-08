@@ -55,5 +55,5 @@ export function useSimSettings(fmt: string, enabled: boolean) {
   };
   // podpis ustawień po zapisie na serwerze: zmienia się tylko, gdy zmieniły się wartości wpływające na wyniki (nie np. punkt startu)
   const serverSig = query.data ? JSON.stringify([query.data.values, query.data.rules, query.data.import.opt_online]) : "";
-  return { settings, change, saving, rev, serverSig, error, loading: query.isLoading, reload: () => qc.invalidateQueries({ queryKey: key }) };
+  return { settings, change, saving, rev, serverSig, error, flushNow: flush, loading: query.isLoading, reload: () => qc.invalidateQueries({ queryKey: key }) };
 }

@@ -1,9 +1,11 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowRight, RotateCcw, Send, Trash2 } from "lucide-react";
+import { ArrowRight, Download, RotateCcw, Send, Trash2 } from "lucide-react";
 import { simApi } from "../api";
-import { fmtDec1, fmtInt } from "../format";
-import type { AnalyzeResult, Origin, Ranking, SearchResult, SimStop, SimVariant } from "./types";
+import { fmtDec1, fmtInt, plural } from "../format";
+import { downloadCsv } from "./csv";
+import { PointsPanel } from "./PointsPanel";
+import type { AnalyzeResult, Origin, PointRow, Ranking, SearchResult, SimOrder, SimStop, SimVariant } from "./types";
 
 const SimMap = lazy(() => import("./SimMap").then((m) => ({ default: m.SimMap })));
 
@@ -24,10 +26,12 @@ function Chain({ stops }: { stops: SimStop[] }) {
 }
 
 function Detail({ v, aid, kind, orders, onBan, onSend }: {
-  v: SimVariant; aid: string; kind: "ltl" | "ftl"; orders: AnalyzeResult["orders"]; onBan: () => void; onSend: () => void;
+  v: SimVariant; aid: string; kind: "ltl" | "ftl"; orders: SimOrder[]; onBan: () => void; onSend: () => void;
 }) {
+  const [showGhosts, setShowGhosts] = useState(true);
   const map = useQuery({ queryKey: ["sim-map", aid, kind, v.key], queryFn: () => simApi.variantMap(aid, kind, v.key), staleTime: Infinity });
-  const rows = v.order_ids.map((id) => orders.find((o) => o.id === id)).filter(Boolean) as AnalyzeResult["orders"];
+  const ghosts = useQuery({ queryKey: ["sim-ghosts", aid, kind, v.key], queryFn: () => simApi.ghosts(aid, kind, v.key), staleTime: Infinity, enabled: showGhosts });
+  const rows = v.order_ids.map((id) => orders.find((o) => o.id === id)).filter(Boolean) as SimOrder[];
   return (
     <div className="card sim-detail">
       <div className="card-head">
@@ -53,7 +57,9 @@ function Detail({ v, aid, kind, orders, onBan, onSend }: {
       <div className="sim-detail-grid">
         <div>
           {map.isLoading && <div className="empty">Ładowanie trasy…</div>}
-          {map.data && <Suspense fallback={<div className="empty">Ładowanie mapy…</div>}><SimMap data={map.data} /></Suspense>}
+          {map.data && <Suspense fallback={<div className="empty">Ładowanie mapy…</div>}><SimMap data={map.data} ghosts={showGhosts ? ghosts.data?.ghosts ?? [] : []} /></Suspense>}
+          <label className="sim-check map-opt"><input type="checkbox" checked={showGhosts} onChange={(e) => setShowGhosts(e.target.checked)} />
+            <span>Pokaż pozostałe warianty z rankingu (szare, podpisane numerem #)</span></label>
           {map.isError && <div className="alert warn">Nie udało się pobrać trasy wariantu.</div>}
         </div>
         <div className="table-scroll small-scroll">
@@ -70,27 +76,20 @@ function Detail({ v, aid, kind, orders, onBan, onSend }: {
   );
 }
 
-export function VariantsStage({ kind, ranking, meta, loading, error, analysis, aid, banned, origin, onOrigin, onBan, onRestore, onSend }: {
+export function VariantsStage({ kind, ranking, meta, loading, error, analysis, aid, banned, origin, onOrigin, startManual, startAt, onStart, points, onPoints, onBan, onRestore, onSend }: {
   kind: "ltl" | "ftl"; ranking: Ranking | undefined; meta: SearchResult | undefined; loading: boolean; error: string;
   analysis: AnalyzeResult | undefined; aid: string | null; banned: string[]; origin: Origin; onOrigin: (o: Origin) => void;
+  startManual: boolean; startAt: string; onStart: (manual: boolean, at: string) => void; points: PointRow[]; onPoints: (p: PointRow[]) => void;
   onBan: (key: string) => void; onRestore: () => void; onSend: (v: SimVariant) => void;
 }) {
   const [selKey, setSelKey] = useState<string | null>(null);
   const variants = useMemo(() => ranking?.variants ?? [], [ranking]);
   const sel = variants.find((v) => v.key === selKey) ?? variants[0];
   useEffect(() => { if (selKey && !variants.some((v) => v.key === selKey)) setSelKey(null); }, [variants, selKey]);
-  const [country, setCountry] = useState(origin.country), [postal, setPostal] = useState(origin.postal);
-
+  const orders = useMemo(() => [...(analysis?.orders ?? []), ...(meta?.own_orders ?? [])], [analysis, meta]);
   const originBar = kind === "ltl" && (
-    <div className="card sim-origin">
-      <div className="origin-row">
-        <label className="field">Kraj startu<input value={country} maxLength={2} onChange={(e) => setCountry(e.target.value.toUpperCase())} onBlur={() => onOrigin({ country, postal })} placeholder="PL" /></label>
-        <label className="field">Kod pocztowy startu<input value={postal} onChange={(e) => setPostal(e.target.value)} onBlur={() => onOrigin({ country, postal })}
-                                                          onKeyDown={(e) => { if (e.key === "Enter") onOrigin({ country, postal }); }} placeholder="np. 62-800" /></label>
-        <p className="small muted">Start pojazdu jest opcjonalny: dojazd na pierwszy załadunek to puste kilometry w kosztach. Bez kodu liczymy od pierwszego załadunku.</p>
-      </div>
-      {meta?.origin_note && <div className="alert warn"><AlertTriangle size={14} /> {meta.origin_note}</div>}
-    </div>
+    <PointsPanel origin={origin} onOrigin={onOrigin} startManual={startManual} startAt={startAt} onStart={onStart} points={points} onPoints={onPoints}
+                 originNote={meta?.origin_note ?? ""} pointNotes={meta?.point_notes ?? []} />
   );
 
   let body;
@@ -113,6 +112,10 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
         {ranking?.estimated && <div className="alert warn">Silnik tras jest niedostępny - ranking jest szacunkowy (linia prosta × 1,3). Sprawdź ustawienia silnika tras.</div>}
         {ranking?.truncated && <div className="alert info">Przy tylu ofertach sprawdzono najlepsze kombinacje, a nie wszystkie możliwe (limit czasu obliczeń). Zawęź dane albo zwiększ „Maks. odchylenie”.</div>}
         <div className="card">
+          <div className="sim-toolbar"><span className="small muted">{variants.length} {plural(variants.length, "wariant", "warianty", "wariantów")}, od najbardziej zyskownego (po rzeczywistych trasach). Kliknij wiersz, aby zobaczyć trasę na mapie.</span>
+            <button className="btn-sm" onClick={() => downloadCsv(`warianty_${kind}.csv`, ["#", "Zlecenia", "Zleceniodawcy", "Zysk", "Zysk/dzień", "Przychód", "Koszty", "Km", "Km puste", "Dni", "LDM", "Waga t", "Harmonogram", "Przeprawy"],
+              variants.map((v) => [v.rank, v.order_ids.join(" + "), v.clients.join(", "), Math.round(v.profit), Math.round(v.profit_per_day), Math.round(v.revenue), Math.round(v.cost), Math.round(v.km), Math.round(v.empty_km), v.days, v.ldm, v.weight_t, v.schedule, v.crossings]))}>
+              <Download size={14} /> CSV</button></div>
           <div className="table-scroll">
             <table className="grid sim-grid ranking">
               <thead><tr><th>#</th><th>Zlecenia</th><th>Zleceniodawcy</th><th className="r">Zysk</th><th className="r">Zysk/dzień</th><th className="r">Przychód</th><th className="r">Koszty</th>
@@ -131,7 +134,7 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
             </table>
           </div>
         </div>
-        {sel && aid && analysis && <Detail v={sel} aid={aid} kind={kind} orders={analysis.orders} onBan={() => onBan(sel.key)} onSend={() => onSend(sel)} />}
+        {sel && aid && analysis && <Detail v={sel} aid={aid} kind={kind} orders={orders} onBan={() => onBan(sel.key)} onSend={() => onSend(sel)} />}
       </>
     );
   }

@@ -1,5 +1,5 @@
 import type { Account, CompareData, Config, MapData, PoolOrder, RegistrationMode, RegistrationSettings, RouteSheet, SavedView, Scope, SessionInfo, StopsData, TableView, Vehicle } from "./types";
-import type { AnalyzeResult, Origin, ParseResult, Rule, SearchResult, SimMapData, SimOrder, SimSettings } from "./sim/types";
+import type { AnalyzeResult, Ghost, HistoryFilter, HistoryResult, Origin, ParseResult, PointRow, Rule, SavedTable, SearchResult, SimMapData, SimOrder, SimSettings, TextSource, Workspace } from "./sim/types";
 
 export class ApiError extends Error {
   constructor(public status: number, public data: any) {
@@ -107,11 +107,29 @@ export const simApi = {
   createFormat: (name: string, from?: string) => req<SimSettings>("POST", "/api/sim/formats", { name, from_format: from }),
   deleteFormat: (name: string) => req("DELETE", `/api/sim/formats/${encodeURIComponent(name)}`),
   example: () => req<{ text: string }>("GET", "/api/sim/example"),
-  parse: (b: { format?: string; text: string; files: { name: string; data: string }[]; drop_no_price: boolean; keep_history: boolean; current?: SimOrder[] }) =>
+  parse: (b: { format?: string; text: string; files: { name: string; data: string }[]; drop_no_price: boolean; keep_history: boolean; current?: SimOrder[]; sources?: TextSource[] }) =>
     req<ParseResult>("POST", "/api/sim/parse", b),
   analyze: (fmt: string | undefined, orders: SimOrder[], online: boolean, removed: string[]) =>
     req<AnalyzeResult>("POST", "/api/sim/analyze", { format: fmt, orders, online, removed }),
-  search: (fmt: string | undefined, analysisId: string, origin: Origin | null, startAt: string | null, banned: string[]) =>
-    req<SearchResult>("POST", "/api/sim/search", { format: fmt, analysis_id: analysisId, origin, start_at: startAt, banned }),
+  search: (fmt: string | undefined, analysisId: string, origin: Origin | null, startAt: string | null, banned: string[], points: PointRow[]) =>
+    req<SearchResult>("POST", "/api/sim/search", { format: fmt, analysis_id: analysisId, origin, start_at: startAt, banned, points }),
+  ghosts: (aid: string, kind: string, key: string) => req<{ ghosts: Ghost[] }>("GET", `/api/sim/analysis/${aid}/ghosts` + q({ kind, key })),
+  workspace: (fmt?: string) => req<Partial<Workspace>>("GET", "/api/sim/workspace" + q({ fmt })),
+  saveWorkspace: (fmt: string | undefined, data: Workspace) => req<{ rev: string }>("PUT", "/api/sim/workspace", { format: fmt, data }),
+  /** Zapis przy zamykaniu karty: ``keepalive`` pozwala żądaniu dokończyć się po wyjściu ze strony. */
+  saveWorkspaceOnExit: (fmt: string | undefined, data: Workspace) => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (user) headers["X-User"] = encodeURIComponent(user);
+    void fetch("/api/sim/workspace", { method: "PUT", headers, keepalive: true, body: JSON.stringify({ format: fmt, data }) }).catch(() => undefined);
+  },
+  clearWorkspace: (fmt?: string) => req("DELETE", "/api/sim/workspace" + q({ fmt })),
+  tables: () => req<{ tables: SavedTable[] }>("GET", "/api/sim/tables"),
+  saveTable: (name: string, orders: SimOrder[], overwrite: boolean) => req<{ name: string; tables: SavedTable[] }>("POST", "/api/sim/tables", { name, orders, overwrite }),
+  loadTable: (name: string) => req<{ orders: SimOrder[] }>("GET", `/api/sim/tables/${encodeURIComponent(name)}`),
+  deleteTable: (name: string) => req<{ deleted: boolean; tables: SavedTable[] }>("DELETE", `/api/sim/tables/${encodeURIComponent(name)}`),
+  historyCount: () => req<{ total: number }>("GET", "/api/sim/history/count"),
+  history: (f: Partial<HistoryFilter>) => req<HistoryResult>("POST", "/api/sim/history", f),
+  updateHistory: (changes: { id: number; realized_price_eur: number | null; outcome: string; note: string }[]) => req<{ updated: number }>("PATCH", "/api/sim/history", { changes }),
+  manualCoords: (codes: { country: string; postal: string; lat: number; lon: number }[]) => req<{ saved: number; errors: string[] }>("POST", "/api/sim/geo/manual", { codes }),
   variantMap: (aid: string, kind: string, key: string) => req<SimMapData>("GET", `/api/sim/analysis/${aid}/map` + q({ kind, key })),
 };

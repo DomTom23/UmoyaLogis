@@ -20,6 +20,7 @@ const MapTab = lazy(() => import("./MapTab").then((m) => ({ default: m.MapTab })
 const RouteEditor = lazy(() => import("./RouteEditor").then((m) => ({ default: m.RouteEditor })));
 const CompareDialog = lazy(() => import("./CompareDialog").then((m) => ({ default: m.CompareDialog })));
 const SimApp = lazy(() => import("./sim/SimApp").then((m) => ({ default: m.SimApp })));
+import { ErrorBoundary } from "./sim/ErrorBoundary";
 const Loading = () => <div className="empty">Ładowanie widoku…</div>;
 
 function usePersisted<T>(key: string, init: T): [T, (v: T) => void] {
@@ -256,7 +257,7 @@ export default function App() {
 
       {mode === "sim" ? (
         <Suspense fallback={<main className="page"><Loading /></main>}>
-          <SimApp fmt={effFmt} toast={toast} onFormatChange={setFmt} streamlitUrl={calcUrl} />
+          <ErrorBoundary><SimApp fmt={effFmt} toast={toast} onFormatChange={setFmt} streamlitUrl={calcUrl} /></ErrorBoundary>
         </Suspense>
       ) : (
       <main className="page">

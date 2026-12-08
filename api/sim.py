@@ -208,6 +208,10 @@ def make_router(auth, get_store) -> APIRouter:
     def delete_table(name: str):
         return {"deleted": sim().delete_table(name), "tables": sim().list_tables()}
 
+    @router.get("/history/count")
+    def history_count():
+        return {"total": get_store().history_count()}
+
     @router.post("/history")
     def history(b: HistoryBody):
         return sim().history(b.model_dump())
