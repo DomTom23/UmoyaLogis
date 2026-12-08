@@ -72,6 +72,14 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   Kopiowanie działa także po zwykłym http (serwer biurowy, adres IP): bez `navigator.clipboard` używa ukrytego pola i `execCommand`. Opcjonalny **szablon adresu** wyszukiwania
   (`s_transeu_url`, ustawienie wspólne, tylko http/https, zmienia go wyłącznie administrator w „Techniczne”; podstawienia `{from_country} {from_postal} {from_city} {to_country}
   {to_postal} {to_city} {date_from} {date_to}`) włącza przycisk „Otwórz na Trans.eu” - bez szablonu go nie ma (adresów wyszukiwania Trans.eu nie ma w publicznej dokumentacji).
+- **Szybka praca w Kalkulatorze** (`web/src/dnd.ts`, `RoutesTable.tsx`, `OffersTab.tsx`, `StopsPanel.tsx`, `ShortcutsDialog.tsx`, `App.tsx`): **przeciąganie** natywnym HTML5 (bez bibliotek) za uchwyt ⠿:
+  zlecenie na inną trasę = przeniesienie (`POST /api/variants/{id}/orders/{oid}/move`, atomowo `Store.save_variants`, oddaje dawne miejsce `at`), zlecenia z puli („Zlecenia z wyszukiwania”)
+  na kartę trasy w panelu po prawej = dodanie (zaznaczone jadą razem), trasa na trasę = kolejność (`POST /api/routes/{id}/reorder`, tylko bez sortowania/filtrów), pływający pasek „Nowa trasa”
+  przy przeciąganiu, wiersze punktów w szufladzie. **Pułapki**: bieżący ładunek czytaj `getDrag()` (nie ze stanu - `dragover` bywa szybszy niż rerender), a rerender po `dragstart` odkładaj
+  (`setTimeout`), bo zmiana DOM w jego trakcie przerywa przeciąganie w Chromium; pasek „Nowa trasa” nie może przesuwać układu. **Cofnij** (przycisk w komunikacie i Ctrl+Z, stos do 10): dodanie
+  z puli, usunięcie zlecenia (`DELETE .../orders/{oid}` zwraca `removed`, „Cofnij” dodaje je przez `manual`), przeniesienie (z `at`), kolejność tras i punktów (odwrócona permutacja `undoOrder`).
+  Wersje do odwróceń: `verOf`/`setVer` (świeżo z odpowiedzi serwera, nie ze starej listy). **Skróty**: `?` pomoc, `/` szukaj (`globalFilter` tabeli), `N` nowa trasa, `A` dodaj zlecenie, `1`-`4` zakładki,
+  poza polami tekstowymi. Test: `tests/e2e/test_kalkulator_dnd.py` (Playwright `drag_to` wysyła zdarzenia bardzo szybko - dobry test odporności).
 - **Widoki tabeli** (`table_views`, `/api/views`): kolumny, filtry, sortowanie, rozmiar strony zapisane per konto (w trybie otwartym per imię),
   jeden widok startowy. **Eksport**: `GET /api/vehicles/{id}/export.xlsx` (`ltl/export.py`: arkusze „Trasy i zlecenia”, „Podsumowanie”,
   „Płatne odcinki”) i CSV bieżącego widoku po stronie przeglądarki.

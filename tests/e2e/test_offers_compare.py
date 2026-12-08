@@ -23,13 +23,13 @@ def test_offers_tab_filters_and_one_click_add(make_stack, page):
     page.get_by_role("button", name="Zlecenia z wyszukiwania").click()
     page.wait_for_selector(".offers-grid tbody tr")
     assert page.locator(".offers-grid tbody tr").count() == 3
-    first = page.locator(".offers-grid tbody tr").first.locator("td").nth(1).inner_text()
+    first = page.locator(".offers-grid tbody tr").first.locator("td").nth(2).inner_text()
     assert first == "P3"                                                   # domyślnie najwyższe €/km (2,0 vs 0,9 vs 0,4)
     page.get_by_label("LDM do").fill("5")                                  # filtr: P2 (9 LDM) znika
     page.wait_for_function("document.querySelectorAll('.offers-grid tbody tr').length === 2")
     page.get_by_label("Rozładunek").select_option("FR")
     page.wait_for_function("document.querySelectorAll('.offers-grid tbody tr').length === 1")
-    assert page.locator(".offers-grid tbody tr").first.locator("td").nth(1).inner_text() == "P1"
+    assert page.locator(".offers-grid tbody tr").first.locator("td").nth(2).inner_text() == "P1"
     page.get_by_role("button", name="Wyczyść filtry").click()
     # jedno kliknięcie: dodaje do wybranej (ostatniej) trasy - bez okna dialogowego
     n_before = len(s.fleet()[-1]["children"])
