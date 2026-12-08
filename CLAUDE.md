@@ -63,7 +63,9 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   dokańcza przy `pagehide` (`fetch keepalive`) i przyjmuje zmianę z innej karty po powrocie do okna, jeśli nie ma własnych niezapisanych zmian. Po zmianie kursu walut od wczytania
   zlecenia pokazują ostrzeżenie i „Przelicz oferty ponownie” (ponowny `parse` z zapamiętanych źródeł tekstowych; poprawki ręczne są wtedy zastępowane). Test: `tests/e2e/test_simulator.py`
   + `tests/test_api.py` (`sim`). **Jeszcze tylko w Streamlicie**: edycja przebiegu trasy wariantu na mapie (drag), harmonogram okien w szczegółach wariantu, sprawdzanie kodu pocztowego
-  (diagnostyka). Streamlit zostaje do czasu przeniesienia reszty; `calculator.py` ma własną kopię kwalifikacji (docelowo użyje `analyze_orders`).
+  (diagnostyka). Streamlit zostaje do czasu przeniesienia reszty.
+  Kwalifikację zleceń (ceny, zestaw, duplikaty, położenie, limit szacunku) robi **jedna funkcja `pipeline.analyze_orders`** - używają jej Streamlit (z buforowanymi
+  `classify=`/`geo_dups=`) i API; `tests/ref_analysis.py` to wzorzec dawnego kodu, a `test_shared_analysis_matches_the_original_streamlit_logic` pilnuje równoważności.
 - **Widoki tabeli** (`table_views`, `/api/views`): kolumny, filtry, sortowanie, rozmiar strony zapisane per konto (w trybie otwartym per imię),
   jeden widok startowy. **Eksport**: `GET /api/vehicles/{id}/export.xlsx` (`ltl/export.py`: arkusze „Trasy i zlecenia”, „Podsumowanie”,
   „Płatne odcinki”) i CSV bieżącego widoku po stronie przeglądarki.
