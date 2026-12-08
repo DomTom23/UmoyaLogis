@@ -24,7 +24,7 @@ SPEC: dict[str, tuple] = {
     "s_drest": (11.0, "num", 0.0, 24.0), "s_wrest": (45.0, "num", 0.0, 96.0), "s_idle": (True, "bool"),
     "s_semi": (True, "bool"), "s_adr": (False, "bool"), "s_lift": (False, "bool"), "s_cab": (True, "bool"),
     "s_ftl": (True, "bool"),
-    "s_dup": (True, "bool"), "s_dpre": (3, "num", 2, 5), "s_dgeo2": (10.0, "num", 0.0, 50.0), "s_dvar": (35.0, "num", 0.0, 100.0), "s_dagg": (True, "bool"),      # s_dgeo2 zastąpiło s_dgeo (3 km)
+    "s_dup": (True, "bool"), "s_dpre": (3, "num", 2, 5), "s_dgeo2": (10.0, "num", 0.0, 50.0), "s_dvar": (50.0, "num", 0.0, 100.0), "s_dagg": (True, "bool"),      # s_dgeo2 zastąpiło s_dgeo (3 km)
     "s_est": (True, "bool"), "s_avoidch": (True, "bool"),
     "s_estratio": (2.0, "num", 0.0, 10.0), "s_gbp": (1.16, "num", 0.5, 2.0), "s_chf": (1.07, "num", 0.5, 2.0),            # EUR za 1 GBP / 1 CHF (PLN: s_pln = PLN za 1 EUR)
     "s_dlevel": ("Standard", "text"),                                                # poziom wykrywania duplikatów (DUP_PRESETS) albo „Własny”
@@ -41,8 +41,8 @@ FORMAT_KEYS_EXCLUDED = GLOBAL_KEYS
 # poziomy wykrywania duplikatów -> (wspólne początkowe znaki kodu, promień punktu na mapie km, zapora w wariancie km, ostre wykrywanie)
 DUP_PRESETS = {
     "Łagodny": {"s_dpre": 4, "s_dgeo2": 3.0, "s_dvar": 15.0, "s_dagg": False},
-    "Standard": {"s_dpre": 3, "s_dgeo2": 10.0, "s_dvar": 35.0, "s_dagg": True},
-    "Mocny": {"s_dpre": 3, "s_dgeo2": 15.0, "s_dvar": 50.0, "s_dagg": True},
+    "Standard": {"s_dpre": 3, "s_dgeo2": 10.0, "s_dvar": 50.0, "s_dagg": True},
+    "Mocny": {"s_dpre": 3, "s_dgeo2": 15.0, "s_dvar": 70.0, "s_dagg": True},
 }
 DUP_LEVELS = list(DUP_PRESETS) + ["Własny"]
 DUP_KEYS = ("s_dpre", "s_dgeo2", "s_dvar", "s_dagg")

@@ -11,7 +11,7 @@ wagi lub LDM. Z grupy duplikatów zostaje oferta najlepsza: najpierw kwalifikuj�
 Dodatkowo (domyślnie włączone, ``DupParams``): ta sama miejscowość (nazwa z oferty, bez dzielnic i dopisków) to to samo miejsce
 (``city_match``), daty to okna załadunku - zachodzące na siebie okna nie wykluczają się (``date_windows``), a duplikaty łączą się w grupy
 przechodnio: A~B i B~C = jedna grupa, zostaje najlepsza oferta (``chain``). Ostatnia zapora działa w optymalizatorze: dwa zlecenia
-o załadunkach i rozładunkach w promieniu ``var_radius_km`` (domyślnie 35 km) nigdy nie trafią do jednego wariantu.
+o załadunkach i rozładunkach w promieniu ``var_radius_km`` (domyślnie 50 km) nigdy nie trafią do jednego wariantu.
 
 Drugi etap (po ustaleniu położenia kodów pocztowych, ``find_geo_duplicates``): oferty, których załadunek wypada w tym
 samym punkcie na mapie (w promieniu ``geo_radius_km``, nawet gdy kody lub nazwy miejscowości są różne) i rozładunek też,
@@ -35,7 +35,7 @@ class DupParams:
     enabled: bool = True
     prefix_len: int = 3             # „podobny kod” = ten sam kraj i tyle samo pierwszych znaków kodu
     geo_radius_km: float = 10.0     # tak samo punkt na mapie: odległość między miejscami załadunku (i rozładunku); 0 = wyłączone
-    var_radius_km: float = 35.0     # zapora w wariancie: zlecenia o końcach w tym promieniu nie jadą razem (0 = wyłączona; używa optymalizator)
+    var_radius_km: float = 50.0     # zapora w wariancie: zlecenia o końcach w tym promieniu nie jadą razem (0 = wyłączona; używa optymalizator)
     city_match: bool = True         # ta sama miejscowość (z oferty) = to samo miejsce
     date_windows: bool = True       # daty jako okna załadunku: zachodzące na siebie okna są zgodne
     chain: bool = True              # duplikaty łączą się przechodnio (A~B, B~C = jedna grupa)

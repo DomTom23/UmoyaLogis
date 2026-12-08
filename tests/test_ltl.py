@@ -2220,7 +2220,7 @@ def test_poziomy_duplikatow_i_dokladnosc():
     assert cfg.sanitize({"s_dpre": 4, "s_dgeo2": 3.0, "s_dvar": 15.0, "s_dagg": False})["s_dlevel"] == "Łagodny"    # starszy format
     assert cfg.sanitize({"s_dpre": 2, "s_dgeo2": 7.0})["s_dlevel"] == "Własny"
     m = cfg.sanitize({"s_dlevel": "Mocny", "s_dvar": 10.0})
-    assert m["s_dvar"] == 50.0 and m["s_dgeo2"] == 15.0         # poziom gotowy nadpisuje wartości szczegółowe
+    assert m["s_dvar"] == 70.0 and m["s_dgeo2"] == 15.0         # poziom gotowy nadpisuje wartości szczegółowe
     c = cfg.sanitize({"s_dlevel": "Własny", "s_dvar": 10.0})
     assert c["s_dvar"] == 10.0
     assert cfg.sanitize({"s_ncheck": 27})["s_ncheck"] == 20 and cfg.sanitize({"s_ncheck": 33})["s_ncheck"] == 40
@@ -2256,13 +2256,13 @@ def test_kalkulator_koszty_wspolne_i_poziom_duplikatow(tmp_path, monkeypatch):
     at.run()
     assert not at.exception, [e.value for e in at.exception]
     assert any("Techniczne" in (e.label or "") for e in at.sidebar.expander)          # tryb otwarty: sekcja techniczna widoczna
-    assert at.number_input(key="s_dvar").disabled and at.number_input(key="s_dvar").value == 35.0     # „Standard”
+    assert at.number_input(key="s_dvar").disabled and at.number_input(key="s_dvar").value == 50.0     # „Standard”
     at.radio(key="s_dlevel").set_value("Mocny")
     at.number_input(key="s_fuel").set_value(2.5)
     at.number_input(key="s_gbp").set_value(1.3)
     at.run()
     assert not at.exception, [e.value for e in at.exception]
-    assert at.number_input(key="s_dvar").value == 50.0
+    assert at.number_input(key="s_dvar").value == 70.0
     g = Store().get_global_settings()
     assert g["s_fuel"] == 2.5 and g["s_gbp"] == 1.3
     Store().save_format("Ania", {"s_fuel": 1.0, "s_speed": 72.0})
