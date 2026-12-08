@@ -591,6 +591,29 @@ class Store:
         with self._conn() as c:
             c.execute("DELETE FROM settings_formats WHERE name=?", (name,))
 
+    # ------------------------------------------------------------ stan roboczy Symulatora (wczytane oferty, usunięcia, punkty)
+    def get_sim_workspace(self, key: str) -> dict | None:
+        with self._conn() as c:
+            row = c.execute("SELECT value FROM meta WHERE key=?", (f"sim_ws:{key}",)).fetchone()
+        try:
+            return json.loads(row[0]) if row else None
+        except ValueError:
+            return None
+
+    def save_sim_workspace(self, key: str, data: dict) -> str:
+        """Zapisuje stan roboczy (jeden na format ustawień); zwraca nowy znacznik wersji (``rev``)."""
+        import uuid
+        rev = uuid.uuid4().hex
+        payload = json.dumps({**data, "rev": rev}, ensure_ascii=False, default=str)
+        with self._conn() as c:
+            c.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                      (f"sim_ws:{key}", payload))
+        return rev
+
+    def delete_sim_workspace(self, key: str) -> None:
+        with self._conn() as c:
+            c.execute("DELETE FROM meta WHERE key=?", (f"sim_ws:{key}",))
+
     # ------------------------------------------------------------ trasy i warianty (workspace)
     def list_routes(self, scope: str, owner: str, vehicle_id: int) -> list[dict]:
         owner = owner if scope == "personal" else ""

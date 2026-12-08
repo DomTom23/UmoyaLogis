@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Optional
 
+import numpy as np
 import pandas as pd
 
 from . import runtime
@@ -23,7 +24,10 @@ from .duplicates import DupParams
 from .eligibility import ALL_BODIES, DEFAULT_BODIES, FleetProfile, is_ftl
 from .geo import ROAD_FACTOR, Geocoder, haversine_km
 from .ingest import UnreadableFile, append_orders, clean_edited, parse_sources_report, read_source
+from .mapview import simplify_shape
 from .optimizer import OptimizerParams, Stop, TimeCtx, find_best_combinations
+from .ordertable import filter_orders
+from .ownpoints import build_extra_points
 from .pipeline import analyze_orders
 from .parsers import COLUMNS
 from .pricing import DEFAULT_RULES, DIRECTION_LABELS, RULE_COLUMNS, frame_to_rules, rules_to_frame
@@ -35,7 +39,7 @@ from .sample import SAMPLE_TEXT
 from .schedule import from_h, order_windows
 from .settings import (DEFAULT_FORMAT, FORMAT_KEYS, GLOBAL_KEYS, RULES_KEY, SETTING_KEYS, global_part, load_global, sanitize,
                        settings_ui)
-from .storage import Store
+from .storage import OUTCOMES, Store
 from .ws_eval import make_route_fn
 from .ws_service import jsonable
 
@@ -162,22 +166,84 @@ class SimService:
         if name != DEFAULT_FORMAT:
             self.store.delete_format(name)
 
+    # ------------------------------------------------------------------ stan roboczy (przeżywa odświeżenie, nową kartę i inne urządzenie)
+    def get_workspace(self, fmt: str | None) -> dict:
+        return self.store.get_sim_workspace(self.format_name(fmt)) or {}
+
+    def save_workspace(self, fmt: str | None, data: dict) -> str:
+        return self.store.save_sim_workspace(self.format_name(fmt), data)
+
+    def clear_workspace(self, fmt: str | None) -> None:
+        self.store.delete_sim_workspace(self.format_name(fmt))
+
+    # ------------------------------------------------------------------ zapisane tabele zleceń
+    def list_tables(self) -> list[dict]:
+        return frame_to_rows(self.store.list_tables("orders"))
+
+    def save_table(self, name: str, rows: list[dict], overwrite: bool) -> str:
+        df = clean_edited(rows_to_frame(rows))
+        return self.store.save_orders(name, df, overwrite=overwrite)
+
+    def load_table(self, name: str) -> list[dict]:
+        return frame_to_rows(self.store.load_orders(name))
+
+    def delete_table(self, name: str) -> bool:
+        return self.store.delete("orders", name)
+
+    # ------------------------------------------------------------------ historia ofert
+    def history(self, f: dict) -> dict:
+        token = self.store.version_token()
+        flt = dict(clients=f.get("clients") or None, text=f.get("text") or "", from_countries=f.get("from_countries") or None,
+                   to_countries=f.get("to_countries") or None, date_from=f.get("date_from") or None, date_to=f.get("date_to") or None,
+                   outcome=f.get("outcome") or "")
+        h = filter_orders(self.store.query_history(limit=int(f.get("limit") or 3000), **flt), from_codes=f.get("from_codes") or "",
+                          to_codes=f.get("to_codes") or "")
+        priced = h[h.price_eur.notna()]
+        per_ldm = (priced.price_eur / priced.ldm.where(priced.ldm > 0)).dropna()
+        per_km = (priced.price_eur / priced.distance_km.where(priced.distance_km > 0)).dropna()
+        allh = self.store.query_history(limit=50000)
+        return jsonable({"token": str(token), "total": self.store.history_count(), "rows": frame_to_rows(h), "outcomes": OUTCOMES[1:],
+                         "clients": self.store.history_clients(), "from_countries": sorted(allh.start_country.dropna().unique().tolist()),
+                         "to_countries": sorted(allh.end_country.dropna().unique().tolist()),
+                         "stats": {"count": len(h), "median": float(priced.price_eur.median()) if len(priced) else None,
+                                   "per_ldm": float(per_ldm.mean()) if len(per_ldm) else None,
+                                   "per_km": float(per_km.mean()) if len(per_km) else None}})
+
+    def update_history(self, changes: list[dict]) -> int:
+        df = pd.DataFrame(changes, columns=["id", "realized_price_eur", "outcome", "note"])
+        df["realized_price_eur"] = pd.to_numeric(df["realized_price_eur"], errors="coerce")
+        df["outcome"] = df["outcome"].where(df["outcome"].isin(OUTCOMES), "")
+        return self.store.update_history(df)
+
+    # ------------------------------------------------------------------ współrzędne podane ręcznie
+    def set_manual_coords(self, codes: list[dict]) -> dict:
+        geo, saved, errors = Geocoder(online=False), 0, []
+        for c in codes:
+            try:
+                geo.set_manual(str(c["country"]), str(c["postal"]), float(c["lat"]), float(c["lon"]))
+                saved += 1
+            except (ValueError, KeyError, TypeError) as e:
+                errors.append(f"{c.get('country', '?')} {c.get('postal', '')}: {e}")
+        return {"saved": saved, "errors": errors}
+
     # ------------------------------------------------------------------ krok 1: dane
     def example(self) -> str:
         return SAMPLE_TEXT
 
     def parse(self, fmt: str | None, text: str, files: list[dict], drop_no_price: bool, keep_history: bool,
-              current: list[dict] | None = None) -> dict:
-        """Rozpoznaje oferty z wklejonego tekstu i plików (``{"name", "data"}`` z danymi w base64). Zwraca tabelę i raport źródeł."""
+              current: list[dict] | None = None, sources: list[dict] | None = None) -> dict:
+        """Rozpoznaje oferty z wklejonego tekstu, plików (``{"name", "data"}`` z danymi w base64) i zapamiętanych źródeł tekstowych
+        (``sources``: ponowne wczytanie po zmianie kursu walut). Zwraca tabelę, raport źródeł i źródła tekstowe do zapamiętania."""
         p = self.params(fmt)
         named, errors = [("Wklejony tekst", text or "")], []
+        named += [(str(x.get("name", "Źródło")), str(x.get("text", ""))) for x in (sources or [])]
         for f in files:
             try:
                 named.append((f["name"], read_source(f["name"], base64.b64decode(f["data"]))))
             except (UnreadableFile, ValueError) as e:
                 errors.append(f"Plik „{f.get('name', '?')}”: {e}.")
         if not any((len(t) if isinstance(t, pd.DataFrame) else t.strip()) for _, t in named):
-            return {"orders": [], "report": [], "errors": errors or [], "recorded": None,
+            return {"orders": [], "report": [], "errors": errors or [], "recorded": None, "sources": [], "reparsable": True, "fx": {},
                     "empty": "Wklej oferty albo dodaj plik, a potem kliknij „Szukaj doładunków”." if not files
                     else "Z dodanych plików nie udało się odczytać żadnych danych."}
         v = p.values
@@ -190,7 +256,9 @@ class SimService:
             df, stat = append_orders(base, df)
             note = (f"Dopisano {stat['added']} nowych zleceń do {len(base)} wcześniejszych"
                     + (f" (pominięto {stat['duplicates']} powtórzeń)" if stat["duplicates"] else "") + f". Razem {len(df)}.")
-        return {"orders": frame_to_rows(df), "report": report, "errors": errors, "recorded": recorded, "empty": "", "note": note}
+        texts = [{"name": n, "text": t} for n, t in named if isinstance(t, str) and t.strip()]
+        return {"orders": frame_to_rows(df), "report": report, "errors": errors, "recorded": recorded, "empty": "", "note": note,
+                "sources": texts, "reparsable": all(isinstance(t, str) for _, t in named), "fx": {"pln": v["s_pln"], "gbp": v["s_gbp"], "chf": v["s_chf"]}}
 
     # ------------------------------------------------------------------ krok 2: kwalifikacja zleceń
     def analyze(self, fmt: str | None, rows: list[dict], online: bool = True, removed: list[str] | None = None) -> dict:
@@ -215,8 +283,16 @@ class SimService:
                     key = r.split(":")[0] if r.startswith("bez ceny") else "duplikat" if r.startswith("duplikat") else r
                     reasons[key] = reasons.get(key, 0) + 1
         bad = orders[use & ~orders["geo_precise"]] if use.any() else orders.iloc[0:0]
-        unlocated = sorted({f"{c} {p_}".strip() for c, p_ in list(zip(bad["start_country"], bad["start_postal"]))
-                            + list(zip(bad["end_country"], bad["end_postal"]))})
+        found: dict[tuple, dict] = {}                           # kody bez dokładnej lokalizacji: czym zastąpiono i których zleceń dotyczą
+        for side in ("start", "end"):
+            for r in bad.itertuples():
+                src = getattr(r, f"{side}_geo")
+                if src in ("kraj", "prefiks"):
+                    d = found.setdefault((getattr(r, f"{side}_country"), getattr(r, f"{side}_postal")),
+                                         {"src": src, "ids": [], "city": getattr(r, f"{side}_city") or ""})
+                    d["ids"].append(r.id)
+        unlocated = [{"country": c, "postal": pc, "city": d["city"], "src": d["src"], "ids": list(dict.fromkeys(d["ids"]))}
+                     for (c, pc), d in found.items()]
         aid = uuid.uuid4().hex
         with self._lock:
             self._analyses[aid] = {"fmt": name, "orders": orders, "use": use, "online": online, "searches": {}}
@@ -240,7 +316,7 @@ class SimService:
 
     # ------------------------------------------------------------------ krok 3-5: warianty
     def search(self, aid: str, fmt: str | None = None, origin: dict | None = None, start_at: str | None = None,
-               banned: list[str] | None = None, progress=None) -> dict:
+               banned: list[str] | None = None, points: list[dict] | None = None, progress=None) -> dict:
         """Ranking wariantów LTL i wariantów z FTL po rzeczywistych trasach (jak zakładki 4 i 5 Symulatora w Streamlicie)."""
         a = self._analysis(aid)
         p = self.params(fmt or a["fmt"])
@@ -258,31 +334,46 @@ class SimService:
             if src in ("kraj", "prefiks"):
                 origin_note = (f"Nie udało się dokładnie zlokalizować kodu {c} {pc} - użyto "
                                f"{'środka kraju' if src == 'kraj' else 'przybliżenia z podobnych kodów'}, więc dojazd jest przybliżony.")
+        # punkty dodatkowe (obowiązkowe) i własne ładunki zbierane w nich: jadą w każdym wariancie
+        waypoints, own_orders, point_notes = build_extra_points(
+            ({"country": r.get("country"), "postal": r.get("postal"), "desc": r.get("desc"), "ldm": r.get("ldm"), "weight": r.get("weight"),
+              "price": r.get("price"), "date": r.get("date") or None, "drop_country": r.get("drop_country"),
+              "drop_postal": r.get("drop_postal"), "drop_desc": r.get("drop_desc")} for r in (points or [])),
+            lambda c, pc: (geocoder.prefetch([(c, pc)]), geocoder.locate(c, pc))[1])
+        geocoder.save()
+        waypoints = tuple(waypoints)
+        forced_ids = tuple(own_orders["id"]) if len(own_orders) else ()
+        if len(own_orders):
+            opt_orders = pd.concat([opt_orders, own_orders.reindex(columns=opt_orders.columns)], ignore_index=True)
+            self.store.save_pool(a["fmt"], opt_orders)                  # Kalkulator dodaje też własne ładunki do tras
         sched = dataclasses.replace(runtime.schedule_params(p.values, p.cost, datetime.fromisoformat(start_at) if start_at else None))
         time_ctx = TimeCtx(sched, order_windows(opt_orders, sched))
         banned_set = frozenset(banned or [])
-        ftl_flag = is_ftl(opt_orders)
+        ftl_flag = is_ftl(opt_orders) & ~opt_orders["id"].isin(forced_ids)
         ftl_ids = set(opt_orders.loc[ftl_flag, "id"])
         opt = p.opt
         ltl_c, stats = find_best_combinations(opt_orders[~ftl_flag], p.cost,
                                               dataclasses.replace(opt, top_n=opt.top_n + len(banned_set)) if banned_set else opt,
-                                              start_stop, (), (), time_ctx)
+                                              start_stop, waypoints, forced_ids, time_ctx)
         ltl_c = [c for c in ltl_c if "+".join(sorted(c.order_ids)) not in banned_set][:opt.top_n]
         ftl_c, ftl_stats = [], {"truncated": False}
         if ftl_ids:
             ftl_c, ftl_stats = find_best_combinations(opt_orders, p.cost, dataclasses.replace(opt, top_n=opt.top_n * 4 + len(banned_set),
                                                                                                 allow_single=True),
-                                                      start_stop, (), (), time_ctx)
+                                                      start_stop, waypoints, forced_ids, time_ctx)
             ftl_c = [c for c in ftl_c if ftl_ids & set(c.order_ids) and "+".join(sorted(c.order_ids)) not in banned_set][:opt.top_n]
         get_route = make_route_fn(p.rcfg, ROUTE_CACHE)
         out = {}
         for kind, cands, st in (("ltl", ltl_c, stats), ("ftl", ftl_c, ftl_stats)):
             ranked, estimated = self._rank(cands, p, time_ctx, get_route, progress)
-            out[kind] = {"variants": [self._variant_row(i, r, orders) for i, r in enumerate(ranked, start=1)], "estimated": estimated,
+            out[kind] = {"variants": [self._variant_row(i, r, opt_orders) for i, r in enumerate(ranked, start=1)], "estimated": estimated,
                          "truncated": bool(st.get("truncated")), "hidden_loss": 0}
             a["searches"][kind] = ranked
         a["search_params"] = (p, time_ctx)
         out["origin_note"] = origin_note
+        out["point_notes"] = list(point_notes)
+        out["own_orders"] = frame_to_rows(own_orders) if len(own_orders) else []
+        out["forced"] = list(forced_ids)
         out["windows"] = bool(sched.enabled)
         out["n_ftl"] = int(len(ftl_ids))
         out["ftl_allowed"] = bool(p.fleet.allow_ftl)
@@ -331,6 +422,32 @@ class SimService:
                     "legs": [[(float(la), float(lo)) for la, lo in leg.shape] for leg in route.legs],
                     "straight_legs": list(route.straight_legs), "error": route.error, "notes": route.notes})
         raise AnalysisGone(f"{kind}:{key}")
+
+    def variant_ghosts(self, aid: str, kind: str, key: str, limit: int = 30) -> list[dict]:
+        """Pozostałe warianty rankingu jako szare, uproszczone linie (jak w Symulatorze w Streamlicie). ``at`` = punkt, w którym
+        linia najbardziej odbiega od wybranej trasy: tam stawiamy podpis z numerem wariantu."""
+        a = self._analysis(aid)
+        ranked = a["searches"].get(kind, [])
+        sel = next((r for r in ranked if "+".join(sorted(r.variant.order_ids)) == key), None)
+        if sel is None:
+            raise AnalysisGone(f"{kind}:{key}")
+        base = np.array([pt for leg in sel.route.legs for pt in leg.shape] or [(s.lat, s.lon) for s in sel.variant.stops], dtype=float)
+        out = []
+        for rank, r in enumerate(ranked, start=1):
+            if r is sel or len(out) >= limit:
+                continue
+            shape = getattr(r.route, "_ghost_shape", None)
+            if shape is None:
+                flat = [pt for leg in r.route.legs for pt in leg.shape]
+                shape = r.route._ghost_shape = simplify_shape(flat, tol_m=300.0) if len(flat) > 1 else []
+            if len(shape) < 2:
+                continue
+            pts = np.array(shape, dtype=float)
+            d = haversine_km(pts[:, 0][:, None], pts[:, 1][:, None], base[:, 0][None, :], base[:, 1][None, :]).min(axis=1)
+            at = pts[int(d.argmax())]
+            out.append({"rank": rank, "ids": list(r.variant.order_ids), "shape": [(float(x), float(y)) for x, y in pts], "at": [float(at[0]), float(at[1])],
+                        "max_dev_km": float(d.max())})
+        return jsonable(out)
 
     def variant_orders(self, aid: str, order_ids: list[str]) -> list[dict]:
         """Wiersze zleceń wariantu (do tabeli szczegółów)."""

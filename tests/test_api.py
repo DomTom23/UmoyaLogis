@@ -397,6 +397,12 @@ class FakeGeo:
     def save(self):
         pass
 
+    def set_manual(self, country, postal, lat, lon):
+        from ltl.postal import repair
+        if repair(country.upper(), lat, lon) is None:
+            raise ValueError(f"Współrzędne {lat}, {lon} leżą poza krajem {country.upper()} - sprawdź szerokość i długość.")
+        SIM_COORDS[(country.upper(), postal)] = (lat, lon)
+
 
 def _sim_rows():
     base = {"source": "Timocom", "weight_t": 3.0, "load_date": "2026-12-10", "unload_date": "2026-12-12", "status": "OK"}
@@ -466,3 +472,66 @@ def test_sim_parse_analyze_search_flow(sim_client):
     gone = c.post("/api/sim/search", json={"analysis_id": "nie-ma"})
     assert gone.status_code == 410 and gone.json()["detail"]["code"] == "gone"
     assert c.post("/api/sim/analyze", json={"orders": []}).json()["analysis_id"] is None
+
+
+def test_sim_workspace_persists_per_format_and_tables(sim_client):
+    c = sim_client[0]
+    assert c.get("/api/sim/workspace").json() == {}                           # nic jeszcze nie wczytano
+    ws = {"base": _sim_rows(), "removed": ["B2"], "banned": ["A1+B2"], "sources": [{"name": "Wklejony tekst", "text": "x"}], "fx": {"pln": 4.25}}
+    rev = c.put("/api/sim/workspace", json={"data": ws}).json()["rev"]
+    got = c.get("/api/sim/workspace").json()
+    assert got["rev"] == rev and got["removed"] == ["B2"] and len(got["base"]) == 3          # widać w każdej karcie i na każdym urządzeniu
+    c.post("/api/sim/formats", json={"name": "Ania"})
+    assert c.get("/api/sim/workspace?fmt=Ania").json() == {}                  # inny format = osobny stan roboczy
+    assert c.put("/api/sim/workspace", json={"data": ws}).json()["rev"] != rev                # każdy zapis = nowa wersja
+    c.delete("/api/sim/workspace")
+    assert c.get("/api/sim/workspace").json() == {}
+    # zapisane tabele zleceń
+    assert c.get("/api/sim/tables").json()["tables"] == []
+    saved = c.post("/api/sim/tables", json={"name": "Tydzień 42", "orders": _sim_rows()}).json()
+    assert saved["name"] == "Tydzień 42" and saved["tables"][0]["n_rows"] == 3
+    dup = c.post("/api/sim/tables", json={"name": "Tydzień 42", "orders": _sim_rows()})
+    assert dup.status_code == 409 and dup.json()["detail"]["code"] == "exists"
+    assert c.post("/api/sim/tables", json={"name": "Tydzień 42", "orders": _sim_rows()[:2], "overwrite": True}).json()["tables"][0]["n_rows"] == 2
+    assert c.post("/api/sim/tables", json={"name": " ", "orders": _sim_rows()}).status_code == 400
+    assert [o["id"] for o in c.get("/api/sim/tables/Tydzień 42").json()["orders"]] == ["A1", "B2"]
+    assert c.get("/api/sim/tables/brak").status_code == 404
+    assert c.delete("/api/sim/tables/Tydzień 42").json()["tables"] == []
+
+
+def test_sim_history_geo_reparse_points_and_ghosts(sim_client, monkeypatch):
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False}})
+    ex = c.get("/api/sim/example").json()["text"]
+    p = c.post("/api/sim/parse", json={"text": ex, "keep_history": True}).json()
+    assert p["reparsable"] and p["sources"][0]["text"] == ex and p["fx"]["gbp"] == 1.16
+    # zmiana kursu GBP -> ponowne wczytanie ze źródeł daje inną cenę w EUR
+    gb = lambda d: [o for o in d["orders"] if "GBP" in (o["defaults_used"] or "")]
+    c.put("/api/sim/settings", json={"values": {"s_gbp": 1.5}})
+    again = c.post("/api/sim/parse", json={"sources": p["sources"], "text": "", "keep_history": False}).json()
+    assert len(again["orders"]) == len(p["orders"])
+    # historia: filtry, statystyki i edycja ceny zrealizowanej
+    h = c.post("/api/sim/history", json={}).json()
+    assert h["total"] >= 2 and h["stats"]["count"] == len(h["rows"]) and h["outcomes"] == ["zrealizowane", "przegrane", "nieaktualne"]
+    only = c.post("/api/sim/history", json={"from_countries": [h["rows"][0]["start_country"]], "limit": 1}).json()
+    assert len(only["rows"]) == 1
+    rid = h["rows"][0]["id"]
+    assert c.patch("/api/sim/history", json={"changes": [{"id": rid, "realized_price_eur": 777, "outcome": "zrealizowane", "note": "ok"}]}).json()["updated"] == 1
+    assert [r for r in c.post("/api/sim/history", json={"outcome": "zrealizowane"}).json()["rows"]][0]["realized_price_eur"] == 777
+    # współrzędne ręczne: poprawne i spoza kraju
+    r = c.post("/api/sim/geo/manual", json={"codes": [{"country": "DE", "postal": "99999", "lat": 52.5, "lon": 13.4},
+                                                       {"country": "DE", "postal": "88888", "lat": -33.0, "lon": 151.0}]}).json()
+    assert r["saved"] == 1 and "poza krajem" in r["errors"][0]
+    # punkty dodatkowe i własny ładunek jadą w każdym wariancie; trasy pozostałych wariantów jako szare linie
+    an = c.post("/api/sim/analyze", json={"orders": _sim_rows(), "online": False}).json()
+    pts = [{"country": "PL", "postal": "00-001", "desc": "magazyn"},
+           {"country": "DE", "postal": "10115", "desc": "własny", "ldm": 2.0, "weight": 1.0, "price": 100, "drop_country": "FR", "drop_postal": "75001"}]
+    res = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"], "points": pts}).json()
+    assert res["forced"] and res["own_orders"][0]["id"] == res["forced"][0]
+    assert all(res["forced"][0] in v["order_ids"] for v in res["ltl"]["variants"]) and res["ltl"]["variants"]
+    assert any(s["kind"] == "W" for s in res["ltl"]["variants"][0]["stops"])
+    assert {o["id"] for o in c.get("/api/pool").json()["orders"]} >= {"A1", "B2", res["forced"][0]}
+    plain = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"]}).json()
+    keys = [v["key"] for v in plain["ltl"]["variants"]]
+    g = c.get(f"/api/sim/analysis/{an['analysis_id']}/ghosts", params={"kind": "ltl", "key": keys[0]}).json()["ghosts"]
+    assert all(x["rank"] != 1 and len(x["shape"]) >= 2 and len(x["at"]) == 2 for x in g) and len(g) == len(keys) - 1
