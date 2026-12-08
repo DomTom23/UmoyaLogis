@@ -89,9 +89,9 @@ export const api = {
     req<{ version: number }>("POST", `/api/variants/${id}/orders` + q({ scope }), { version, order_ids: orderIds, manual, format: fmt }),
   removeOrder: (id: number, orderId: string, version: number, scope: Scope) =>
     req<{ version: number; removed: Record<string, unknown> }>("DELETE", `/api/variants/${id}/orders/${encodeURIComponent(orderId)}` + q({ version: String(version), scope })),
-  moveOrder: (fromVariant: number, toVariant: number, orderId: string, version: number, toVersion: number, scope: Scope) =>
-    req<{ version: number; to_version: number }>("POST", `/api/variants/${fromVariant}/orders/${encodeURIComponent(orderId)}/move` + q({ scope }),
-      { to_variant: toVariant, version, to_version: toVersion }),
+  moveOrder: (fromVariant: number, toVariant: number, orderId: string, version: number, toVersion: number, scope: Scope, at?: { order: number; stop: number }) =>
+    req<{ version: number; to_version: number; at: { order: number; stop: number } }>("POST", `/api/variants/${fromVariant}/orders/${encodeURIComponent(orderId)}/move` + q({ scope }),
+      { to_variant: toVariant, version, to_version: toVersion, at }),
   reorderRoute: (rid: number, index: number) => req("POST", `/api/routes/${rid}/reorder`, { index }),
   paidSections: (id: number, version: number, sections: unknown[], scope: Scope) =>
     req<{ version: number }>("PUT", `/api/variants/${id}/paid-sections` + q({ scope }), { version, sections }),

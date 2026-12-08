@@ -177,11 +177,13 @@ export default function App() {
   const moveOrder = useCallback((p: Extract<DragPayload, { t: "order" }>, toRouteId: number) => {
     const from = routesRef.current.find((x) => x.route_id === p.routeId), to = routesRef.current.find((x) => x.route_id === toRouteId);
     if (!from || !to || from.variant_id === to.variant_id) return;
-    const go = async (a: RouteSheet, b: RouteSheet) => {
-      const res = await api.moveOrder(a.variant_id, b.variant_id, p.orderId, verOf(a.variant_id), verOf(b.variant_id), scope);
+    let was: { order: number; stop: number } | undefined;          // dawne miejsce zlecenia: „Cofnij” przywraca je dokładnie tam
+    const go = async (a: RouteSheet, b: RouteSheet, at?: { order: number; stop: number }) => {
+      const res = await api.moveOrder(a.variant_id, b.variant_id, p.orderId, verOf(a.variant_id), verOf(b.variant_id), scope, at);
       setVer(a.variant_id, res.version); setVer(b.variant_id, res.to_version);
+      return res.at;
     };
-    void run(() => go(from, to), `Przeniesiono ${p.orderId}: ${from.code} → ${to.code}.`, { label: `przeniesienie ${p.orderId}`, run: () => go(to, from) });
+    void run(async () => { was = await go(from, to); }, `Przeniesiono ${p.orderId}: ${from.code} → ${to.code}.`, { label: `przeniesienie ${p.orderId}`, run: () => go(to, from, was) });
   }, [run, scope]);          // eslint-disable-line react-hooks/exhaustive-deps
   const reorderRoute = useCallback((routeId: number, index: number) => {
     const old = routesRef.current.findIndex((x) => x.route_id === routeId);
@@ -195,12 +197,13 @@ export default function App() {
     const from = routesRef.current.find((x) => x.route_id === p.routeId);
     if (!from) return;
     let created: { route_id: number; variant_id: number } | null = null;
+    let was: { order: number; stop: number } | undefined;
     await run(async () => {
       created = await api.createRoute(vid, scope);
       const res = await api.moveOrder(from.variant_id, created.variant_id, p.orderId, verOf(from.variant_id), 1, scope);
-      setVer(from.variant_id, res.version); setVer(created.variant_id, res.to_version);
+      setVer(from.variant_id, res.version); setVer(created.variant_id, res.to_version); was = res.at;
     }, `Zlecenie ${p.orderId} przeniesiono do nowej trasy.`, { label: `nowa trasa z zleceniem ${p.orderId}`, run: async () => {
-      const res = await api.moveOrder(created!.variant_id, from.variant_id, p.orderId, verOf(created!.variant_id), verOf(from.variant_id), scope);
+      const res = await api.moveOrder(created!.variant_id, from.variant_id, p.orderId, verOf(created!.variant_id), verOf(from.variant_id), scope, was);
       setVer(from.variant_id, res.to_version); await api.deleteRoute(created!.route_id);
     } });
   }, [run, addFromPool, vid, scope]);          // eslint-disable-line react-hooks/exhaustive-deps

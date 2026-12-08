@@ -21,7 +21,7 @@ def test_drag_order_between_routes_new_route_and_undo(make_stack, page):
     page.get_by_label("Przeciągnij zlecenie T2").drag_to(page.locator("tr.row-route").nth(1))        # przeniesienie na inną trasę
     assert poll(lambda: ids(s) == [["T1"], ["T3", "T2"]])
     page.wait_for_selector("text=Przeniesiono T2")
-    page.get_by_role("button", name="Cofnij").click()                                                # przycisk w komunikacie
+    page.get_by_role("button", name="Cofnij").last.click()                                                # przycisk w komunikacie
     assert poll(lambda: ids(s) == [["T1", "T2"], ["T3"]])
     # Ctrl+Z: ostatnia zmiana też da się cofnąć z klawiatury
     page.get_by_label("Przeciągnij zlecenie T1").drag_to(page.locator("tr.row-child").filter(has=page.get_by_label("Przeciągnij zlecenie T3")))   # upuszczenie na zlecenie innej trasy = ta trasa
@@ -41,7 +41,7 @@ def test_drag_order_between_routes_new_route_and_undo(make_stack, page):
     page.mouse.up()
     assert poll(lambda: ids(s) == [["T1"], ["T3"], ["T2"]])
     page.wait_for_selector("text=przeniesiono do nowej trasy")
-    page.get_by_role("button", name="Cofnij").click()                                                # wraca zlecenie i znika nowa trasa
+    page.get_by_role("button", name="Cofnij").last.click()                                                # wraca zlecenie i znika nowa trasa
     assert poll(lambda: ids(s) == [["T1", "T2"], ["T3"]])
 
 
@@ -51,14 +51,14 @@ def test_drag_route_reorder_remove_with_undo_and_shortcuts(make_stack, page):
     first_codes = [r["code"] for r in s.fleet()]
     page.get_by_label(f"Przeciągnij trasę {first_codes[1]}").drag_to(page.locator("tr.row-route").nth(0))
     assert poll(lambda: [r["code"] for r in s.fleet()] == first_codes[::-1])
-    page.get_by_role("button", name="Cofnij").click()
+    page.get_by_role("button", name="Cofnij").last.click()
     assert poll(lambda: [r["code"] for r in s.fleet()] == first_codes)
     # usunięcie zlecenia z menu bez pytania, z „Cofnij” (zlecenie wraca z ceną i resztą danych)
     price = [c for c in s.fleet()[0]["children"] if c["order_id"] == "T2"][0]["Frachty (€)"]
     page.locator("tr.row-child").filter(has=page.get_by_label("Przeciągnij zlecenie T2")).get_by_title("Więcej").click()
     page.get_by_role("button", name="Usuń zlecenie z trasy").click()
     assert poll(lambda: ids(s) == [["T1"], ["T3"]])
-    page.get_by_role("button", name="Cofnij").click()
+    page.get_by_role("button", name="Cofnij").last.click()
     assert poll(lambda: ids(s) == [["T1", "T2"], ["T3"]])
     assert [c for c in s.fleet()[0]["children"] if c["order_id"] == "T2"][0]["Frachty (€)"] == price
     # skróty: ? = pomoc (Esc zamyka), / = szukajka (filtruje wiersze), N = nowa trasa
@@ -89,7 +89,7 @@ def test_drag_from_pool_to_route_card_and_stops_reorder(make_stack, page):
     page.get_by_label("Przeciągnij zlecenie P1").drag_to(card)                                          # dodanie jednym przeciągnięciem
     assert poll(lambda: "P1" in ids(s)[1])
     page.wait_for_selector(".offers-grid tr.used:has-text('P1')")
-    page.get_by_role("button", name="Cofnij").click()
+    page.get_by_role("button", name="Cofnij").last.click()
     assert poll(lambda: "P1" not in ids(s)[1])
     # zaznaczone zlecenia jadą razem
     page.locator(".offers-grid tbody tr", has_text="P2").locator("input.check").check()
@@ -106,5 +106,5 @@ def test_drag_from_pool_to_route_card_and_stops_reorder(make_stack, page):
     page.get_by_label("Przeciągnij punkt 3").drag_to(page.locator("table.stops tbody tr").nth(0))
     first_cell = "(b) => { const r = document.querySelectorAll('table.stops tbody tr')[0]; return !!r && r.querySelectorAll('td')[2].innerText %s b; }"
     page.wait_for_function(first_cell % "!==", arg=before)
-    page.get_by_role("button", name="Cofnij").click()
+    page.get_by_role("button", name="Cofnij").last.click()
     page.wait_for_function(first_cell % "===", arg=before)

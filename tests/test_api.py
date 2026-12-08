@@ -638,6 +638,16 @@ def test_move_order_between_routes_atomic_and_versioned(client):
     assert stale.status_code == 409 and stale.json()["code"] == "conflict"
     again = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]
     assert [k["order_id"] for k in again[0]["children"]] == ["T0"] and [k["order_id"] for k in again[1]["children"]] == ["T1"]
+    assert r.json()["at"] == {"order": 1, "stop": 2}                          # dawne miejsce T1 w źródle (do „Cofnij”)
+    # „Cofnij” z miejscem: T1 wraca dokładnie tam, gdzie był (a nie na koniec), także w kolejności punktów
+    back = c.post(f"/api/variants/{again[1]['variant_id']}/orders/T1/move?scope=group",
+                  json={"to_variant": again[0]["variant_id"], "version": again[1]["version"], "to_version": again[0]["version"], "at": {"order": 0, "stop": 0}})
+    assert back.status_code == 200
+    restored = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]
+    assert [k["order_id"] for k in restored[0]["children"]] == ["T1", "T0"] and restored[1]["children"] == []
+    again = c.post(f"/api/variants/{restored[0]['variant_id']}/orders/T1/move?scope=group",
+                   json={"to_variant": restored[1]["variant_id"], "version": restored[0]["version"], "to_version": restored[1]["version"]}).json()
+    again = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]
     # to samo zlecenie na tę samą trasę albo zlecenie, którego tam nie ma, są odrzucone
     same = c.post(f"/api/variants/{again[0]['variant_id']}/orders/T0/move?scope=group",
                   json={"to_variant": again[0]["variant_id"], "version": again[0]["version"], "to_version": again[0]["version"]})

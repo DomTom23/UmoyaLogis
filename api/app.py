@@ -779,6 +779,7 @@ class MoveOrder(BaseModel):
     to_variant: int
     version: int
     to_version: int
+    at: dict | None = None
 
 
 @app.post("/api/variants/{variant_id}/orders/{order_id}/move", dependencies=[Depends(auth)])
@@ -787,10 +788,10 @@ def move_order(variant_id: int, order_id: str, b: MoveOrder, request: Request, s
     _guard_variant(variant_id, request)
     _guard_variant(b.to_variant, request)
     try:
-        v, to_v = service().move_order(variant_id, b.to_variant, order_id, b.version, b.to_version, scope.user or "—")
+        v, to_v, was = service().move_order(variant_id, b.to_variant, order_id, b.version, b.to_version, scope.user or "—", b.at)
     except ValueError as e:
         raise HTTPException(409, {"code": "move", "message": str(e)})
-    return {"version": v, "to_version": to_v}
+    return {"version": v, "to_version": to_v, "at": was}
 
 
 # ------------------------------------------------------------------ zapisane widoki tabeli

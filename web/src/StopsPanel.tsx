@@ -32,8 +32,10 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
   const move = (i: number, d: number) => {
     const o = [...ident];
     [o[i], o[i + d]] = [o[i + d], o[i]];
-    actions.onStops(o, [], {}, ident);
+    actions.onStops(o, [], {}, undoOrder(o));
   };
+  /** Kolejność, która cofa zmianę ``o``: po zmianie punkty dostają nowe numery (pozycje), więc odwracamy permutację, a nie wracamy do starych numerów. */
+  const undoOrder = (o: number[]) => ident.map((orig) => o.indexOf(orig));
   const [dragIdx, setDragIdx] = useState<number | null>(null);     // przeciągany punkt (pozycja na liście)
   const dragRef = useRef<number | null>(null);                      // to samo, ale od razu (``dragover`` bywa szybszy niż rerender)
   const [overIdx, setOverIdx] = useState<number | null>(null);
@@ -44,7 +46,7 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
     const o = [...ident];
     const [m] = o.splice(from, 1);
     o.splice(to, 0, m!);
-    actions.onStops(o, [], {}, ident);
+    actions.onStops(o, [], {}, undoOrder(o));
   };
   const remove = (s: StopRow) => {
     const what = s.kind === "W" ? `punkt dodatkowy ${s.order_id}` : `całe zlecenie ${s.order_id} (załadunek i rozładunek)`;

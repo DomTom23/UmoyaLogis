@@ -242,8 +242,11 @@ class WorkspaceService:
         mutate(plan)
         return self.store.save_variant(variant_id, plan, version, user)
 
-    def move_order(self, from_variant: int, to_variant: int, order_id: str, from_version: int, to_version: int, user: str) -> tuple[int, int]:
+    def move_order(self, from_variant: int, to_variant: int, order_id: str, from_version: int, to_version: int, user: str,
+                   at: dict | None = None) -> tuple[int, int, dict]:
         """Przenosi zlecenie z jednego wariantu do drugiego atomowo (oba zapisy albo żaden). Zwraca nowe wersje (źródło, cel).
+        ``at`` = ``{"order": i, "stop": j}``: miejsce w zleceniach i w kolejności punktów celu (bez niego zlecenie ląduje na końcu). Zwraca też
+        dawne miejsce zlecenia w źródle (``at``), więc „Cofnij” może je przywrócić dokładnie tam, gdzie było.
         Błędy: ``PlanConflict`` (ktoś zmienił któryś wariant), ``ValueError`` (brak zlecenia albo ono już jest w celu)."""
         if from_variant == to_variant:
             raise ValueError("Zlecenie jest już na tej trasie.")
@@ -259,10 +262,17 @@ class WorkspaceService:
             raise ValueError("Tego zlecenia nie ma na trasie źródłowej.")
         if order_id in ws.order_ids(dst):
             raise ValueError("Zlecenie o tym numerze już jest na trasie docelowej.")
+        was = {"order": src["orders"].index(order), "stop": next((i for i, s in enumerate(src["stops"]) if s.get("order_id") == order_id), len(src["stops"]))}
         ws.add_orders(dst, [dict(order)])
+        if at is not None:                                       # wstaw na wskazane miejsce zamiast na końcu
+            moved = dst["orders"].pop()
+            dst["orders"].insert(max(0, min(int(at.get("order", len(dst["orders"]))), len(dst["orders"]))), moved)
+            pair, dst["stops"] = dst["stops"][-2:], dst["stops"][:-2]
+            j = max(0, min(int(at.get("stop", len(dst["stops"]))), len(dst["stops"])))
+            dst["stops"][j:j] = pair
         ws.remove_order(src, order_id)
         va, vb = self.store.save_variants([(from_variant, src, from_version), (to_variant, dst, to_version)], user)
-        return va, vb
+        return va, vb, was
 
     ORDER_EDIT_FIELDS = {"client": str, "price_eur": float, "extra_pay_eur": float, "dispatcher": str, "pay_status": str,
                          "pay_term_days": int, "cancelled": bool, "note": str}
