@@ -374,3 +374,95 @@ def test_plan_with_coordinates_outside_country_is_healed_on_evaluation(client):
     store.save_variant(route["variant_id"], plan, by="test", expected_version=v["version"])
     m = c.get(f"/api/variants/{route['variant_id']}/map").json()
     assert all(-5 < s["lat"] < 70 for s in m["stops"]) and all(-5 < p[0] < 70 for leg in m["legs"] for p in leg)
+
+
+# ------------------------------------------------------------------ Symulator (React): ustawienia, wczytanie, kwalifikacja, ranking
+SIM_COORDS = {("DE", "10115"): (52.52, 13.40), ("DE", "04109"): (51.34, 12.37), ("FR", "75001"): (48.86, 2.35),
+              ("FR", "77140"): (48.27, 2.70), ("PL", "00-001"): (52.23, 21.01)}
+
+
+class FakeGeo:
+    """Geokoder bez internetu: kilka znanych kodów, reszta = „środek kraju”."""
+    def __init__(self, online=False):
+        pass
+
+    def prefetch(self, pairs, progress=None):
+        return {"missing": 0}
+
+    def locate(self, country, postal, city=""):
+        if (country, postal) in SIM_COORDS:
+            return (*SIM_COORDS[(country, postal)], "baza")
+        return 50.0, 10.0, "kraj"
+
+    def save(self):
+        pass
+
+
+def _sim_rows():
+    base = {"source": "Timocom", "weight_t": 3.0, "load_date": "2026-12-10", "unload_date": "2026-12-12", "status": "OK"}
+    return [{**base, "id": "A1", "client": "Alfa", "start_country": "DE", "start_postal": "10115", "end_country": "FR",
+             "end_postal": "75001", "ldm": 6.0, "price_eur": 1500, "distance_km": 1050},
+            {**base, "id": "B2", "client": "Beta", "start_country": "DE", "start_postal": "04109", "end_country": "FR",
+             "end_postal": "77140", "ldm": 5.0, "price_eur": 1200, "distance_km": 950},
+            {**base, "id": "C3", "client": "Gamma", "start_country": "PL", "start_postal": "00-001", "end_country": "PL",
+             "end_postal": "00-001", "ldm": 2.0, "price_eur": 300}]
+
+
+@pytest.fixture
+def sim_client(client, monkeypatch):
+    from ltl import sim_service
+    monkeypatch.setattr(sim_service, "Geocoder", FakeGeo)
+    return client
+
+
+def test_sim_settings_shared_and_personal(sim_client):
+    c = sim_client[0]
+    s = c.get("/api/sim/settings").json()
+    assert s["format"] == "Domyślny" and s["values"]["s_dlevel"] == "Standard" and s["values"]["s_dvar"] == 50.0
+    ids = [g["id"] for g in s["groups"]]
+    assert ids[0] == "costs" and "tech" in ids and s["groups"][0]["shared"] is True
+    r = c.put("/api/sim/settings", json={"values": {"s_fuel": 2.4, "s_speed": 70, "s_dlevel": "Mocny", "s_ncheck": 33}}).json()
+    assert r["values"]["s_fuel"] == 2.4 and r["values"]["s_speed"] == 70 and r["values"]["s_dvar"] == 70.0
+    assert r["values"]["s_ncheck"] == 40                                  # dokładność zawsze 10 / 20 / 40
+    # nowy format: ma własne ustawienia osobiste, ale te same koszty
+    c.post("/api/sim/formats", json={"name": "Ania"})
+    c.put("/api/sim/settings", json={"format": "Ania", "values": {"s_speed": 60, "s_fuel": 1.1}})
+    a, d = c.get("/api/sim/settings?fmt=Ania").json(), c.get("/api/sim/settings").json()
+    assert a["values"]["s_speed"] == 60 and d["values"]["s_speed"] == 70
+    assert a["values"]["s_fuel"] == d["values"]["s_fuel"] == 1.1          # koszt wspólny: ostatnia zmiana działa wszędzie
+    # reguły cen
+    rules = d["rules"]
+    rules[0]["EUR/LDM"] = 321
+    assert c.put("/api/sim/settings", json={"rules": rules}).json()["rules"][0]["EUR/LDM"] == 321
+    assert c.get("/api/sim/settings?fmt=Ania").json()["rules"][0]["EUR/LDM"] == 321
+    assert c.delete("/api/sim/formats/Ania").json() == {"ok": True}
+    assert c.post("/api/sim/formats", json={"name": "  "}).status_code == 400
+
+
+def test_sim_parse_analyze_search_flow(sim_client):
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False}})
+    ex = c.get("/api/sim/example").json()["text"]
+    p = c.post("/api/sim/parse", json={"text": ex, "keep_history": False}).json()
+    assert len(p["orders"]) >= 2 and p["report"][0]["found"] >= 2 and not p["errors"]
+    assert c.post("/api/sim/parse", json={"text": "  "}).json()["empty"]
+    an = c.post("/api/sim/analyze", json={"orders": _sim_rows(), "online": False}).json()
+    sm = an["summary"]
+    assert sm["total"] == 3 and sm["used"] == 2 and sm["reasons"][0]["reason"] == "kabotaż (ten sam kraj)"
+    by = {o["id"]: o for o in an["orders"]}
+    assert by["A1"]["price_kind"] == "oferta" and by["A1"]["exclusion"] == "" and by["A1"]["profit_single_eur"] is not None
+    assert c.get("/api/pool").json()["orders"] and {o["id"] for o in c.get("/api/pool").json()["orders"]} == {"A1", "B2"}
+    res = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"]}).json()
+    assert res["ltl"]["estimated"] is True                                # „Brak” silnika tras = ranking szacunkowy (linie proste)
+    v = res["ltl"]["variants"][0]
+    assert set(v["order_ids"]) == {"A1", "B2"} and v["profit"] > 0 and v["revenue"] == 2700 and v["clients"] == ["Alfa", "Beta"]
+    assert [s["kind"] for s in v["stops"]].count("L") == 2 and res["ftl"]["variants"] == [] and res["n_ftl"] == 0
+    m = c.get(f"/api/sim/analysis/{an['analysis_id']}/map", params={"kind": "ltl", "key": v["key"]}).json()
+    assert len(m["legs"]) == len(m["stops"]) - 1 and m["stops"][0]["lat"]
+    o = c.get(f"/api/sim/analysis/{an['analysis_id']}/orders", params={"ids": "B2,A1"}).json()["orders"]
+    assert [x["id"] for x in o] == ["B2", "A1"]
+    banned = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"], "banned": [v["key"]]}).json()
+    assert banned["ltl"]["variants"] == []                                # usunięty wariant znika z rankingu
+    gone = c.post("/api/sim/search", json={"analysis_id": "nie-ma"})
+    assert gone.status_code == 410 and gone.json()["detail"]["code"] == "gone"
+    assert c.post("/api/sim/analyze", json={"orders": []}).json()["analysis_id"] is None

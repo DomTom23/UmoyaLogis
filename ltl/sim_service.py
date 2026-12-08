@@ -1,0 +1,333 @@
+"""Usługa Symulatora dla API (React): ustawienia, wczytanie ofert, kwalifikacja zleceń i ranking wariantów.
+
+Bez zależności od interfejsu (jak ``ws_service``). Symulator w Streamlicie (``calculator.py``) robi to samo w swoim skrypcie;
+tu ta logika jest wyjęta do wywołań, które może obsłużyć dowolny frontend. Stan analizy trzyma serwer (``analysis_id`` ->
+tabela zleceń po kwalifikacji i ranking), a klient przysyła tylko identyfikator - wyniki ``search`` bierze z tej samej analizy.
+"""
+from __future__ import annotations
+
+import base64
+import dataclasses
+import threading
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Optional
+
+import pandas as pd
+
+from . import runtime
+from .costs import CostParams, profit
+from .duplicates import DupParams
+from .eligibility import ALL_BODIES, DEFAULT_BODIES, FleetProfile, is_ftl
+from .geo import ROAD_FACTOR, Geocoder, haversine_km
+from .ingest import UnreadableFile, clean_edited, parse_sources_report, read_source
+from .optimizer import OptimizerParams, Stop, TimeCtx, find_best_combinations
+from .pipeline import analyze_orders
+from .parsers import COLUMNS
+from .pricing import DEFAULT_RULES, RULE_COLUMNS, frame_to_rules, rules_to_frame
+from .ranking import Ranked, crossing_text, rank_by_real_routes, schedule_text
+from .route_edit import evaluate_route, route_for_variant
+from .routing import LRUCache
+from .runtime import RouteConfig
+from .sample import SAMPLE_TEXT
+from .schedule import from_h, order_windows
+from .settings import (DEFAULT_FORMAT, FORMAT_KEYS, GLOBAL_KEYS, RULES_KEY, SETTING_KEYS, global_part, load_global, sanitize,
+                       settings_ui)
+from .storage import Store
+from .ws_eval import make_route_fn
+from .ws_service import jsonable
+
+ROUTE_CACHE = LRUCache(600)
+MAX_ANALYSES = 8                      # tyle analiz (tabel po kwalifikacji z rankingami) pamięta serwer naraz
+
+
+class AnalysisGone(KeyError):
+    """Analiza wygasła (restart serwera albo wyparta przez nowsze): klient wczytuje dane od nowa."""
+
+
+@dataclass
+class SimParams:
+    """Parametry obliczeń zbudowane z ustawień (wartości formatu + ustawienia wspólne)."""
+    values: dict
+    cost: CostParams
+    fleet: FleetProfile
+    dup: DupParams
+    rules: tuple
+    use_est: bool
+    est_ratio: float
+    opt: OptimizerParams
+    rcfg: RouteConfig
+    n_check: int
+    top_n: int
+
+
+def effective_var_radius(values: dict) -> float:
+    """Zapora w wariancie nie może być mniejsza niż promień punktu na mapie (0 = wyłączona)."""
+    var, geo = float(values["s_dvar"]), float(values["s_dgeo2"])
+    return max(var, geo) if var > 0 else 0.0
+
+
+def build_params(values: dict, rules_records: list | None, valhalla_url: str | None = None) -> SimParams:
+    cost = runtime.cost_params(values)
+    frame = pd.DataFrame(rules_records, columns=list(rules_to_frame(DEFAULT_RULES).columns)) if rules_records \
+        else rules_to_frame(DEFAULT_RULES)
+    agg = bool(values["s_dagg"])
+    dup = DupParams(enabled=bool(values["s_dup"]), prefix_len=int(values["s_dpre"]), geo_radius_km=float(values["s_dgeo2"]),
+                    city_match=agg, date_windows=agg, chain=agg, var_radius_km=effective_var_radius(values))
+    fleet = FleetProfile(semi_trailer_only=bool(values["s_semi"]), accepted_bodies=tuple(values["s_bodies"]), adr=bool(values["s_adr"]),
+                         tail_lift=bool(values["s_lift"]), exclude_cabotage=bool(values["s_cab"]), allow_ftl=bool(values["s_ftl"]))
+    opt = OptimizerParams(max_detour_km=values["s_detour"], top_n=max(values["s_ncheck"], values["s_topn"]),
+                          hard_cap_orders=values["s_maxord"], max_load_date_gap_days=int(values["s_gap"]) or None,
+                          dup_radius_km=dup.var_radius_km if dup.enabled else 0.0)
+    return SimParams(values, cost, fleet, dup, frame_to_rules(frame), bool(values["s_est"]), float(values["s_estratio"]), opt,
+                     runtime.route_config(values, valhalla_url), int(values["s_ncheck"]), int(values["s_topn"]))
+
+
+# ---------------------------------------------------------------- tabela <-> JSON
+def rows_to_frame(rows: list[dict]) -> pd.DataFrame:
+    """Wiersze z JSON (daty jako teksty) -> tabela zleceń w układzie ``parsers.COLUMNS``."""
+    df = pd.DataFrame(rows).reindex(columns=COLUMNS)
+    for c in ("load_date", "unload_date"):
+        df[c] = [None if pd.isna(x) else x.date() for x in pd.to_datetime(df[c], errors="coerce")]
+    return df
+
+
+def frame_to_rows(df: pd.DataFrame) -> list[dict]:
+    return jsonable(df.astype(object).where(df.notna(), None).to_dict("records"))
+
+
+class SimService:
+    def __init__(self, store: Store, valhalla_url: str | None = None):
+        self.store = store
+        self.valhalla_url = valhalla_url
+        self._analyses: OrderedDict[str, dict] = OrderedDict()
+        self._lock = threading.Lock()
+
+    # ------------------------------------------------------------------ ustawienia
+    def formats(self) -> list[str]:
+        return [DEFAULT_FORMAT] + [n for n in self.store.list_formats() if n != DEFAULT_FORMAT]
+
+    def format_name(self, fmt: str | None) -> str:
+        return fmt if fmt in self.formats() else DEFAULT_FORMAT
+
+    def _values(self, fmt: str) -> tuple[dict, list | None]:
+        """Wartości ustawień formatu (z wspólnymi) i reguły cen szacunkowych."""
+        glob = load_global(self.store)
+        vals = runtime.format_values(self.store.get_format(fmt), glob)
+        vals["s_bodies"] = [b for b in vals["s_bodies"] if b in ALL_BODIES] if vals.get("s_bodies") else list(DEFAULT_BODIES)
+        return vals, glob.get(RULES_KEY)
+
+    def params(self, fmt: str | None) -> SimParams:
+        values, rules = self._values(self.format_name(fmt))
+        return build_params(values, rules, self.valhalla_url)
+
+    def settings_state(self, fmt: str | None, admin: bool = True) -> dict:
+        name = self.format_name(fmt)
+        values, rules = self._values(name)
+        keys = [k for k in SETTING_KEYS if k not in ("opt_online", "opt_drop", "opt_history", "origin_country", "origin_postal")]
+        out = {k: values[k] for k in keys}
+        return {"format": name, "formats": self.formats(), "values": out,
+                "rules": rules if rules else rules_to_frame(DEFAULT_RULES).to_dict("records"),
+                "rule_columns": list(RULE_COLUMNS), "groups": settings_ui(admin),
+                "import": {k: values[k] for k in ("opt_online", "opt_drop", "opt_history", "origin_country", "origin_postal")}}
+
+    def save_settings(self, fmt: str | None, changes: dict, rules: list | None = None, admin: bool = True) -> dict:
+        """Zapisuje zmienione ustawienia: osobiste w formacie, wspólne (koszty, kursy, reguły cen) globalnie. Wartości poza zakresem
+        są przycinane, a nieznane klucze ignorowane."""
+        name = self.format_name(fmt)
+        if "s_provider" in changes and not admin:
+            changes = {k: v for k, v in changes.items() if k != "s_provider"}
+        current = sanitize(self.store.get_format(name), DEFAULT_BODIES, ALL_BODIES)
+        merged = sanitize({**{k: current[k] for k in FORMAT_KEYS}, **{k: v for k, v in changes.items() if k in FORMAT_KEYS}},
+                          DEFAULT_BODIES, ALL_BODIES)
+        self.store.save_format(name, {k: merged[k] for k in FORMAT_KEYS})
+        glob = load_global(self.store)
+        new_glob = global_part(sanitize({**glob, **{k: v for k, v in changes.items() if k in GLOBAL_KEYS}}, DEFAULT_BODIES, ALL_BODIES))
+        if rules is not None:
+            valid = frame_to_rules(pd.DataFrame(rules, columns=list(rules_to_frame(DEFAULT_RULES).columns)))
+            new_glob[RULES_KEY] = rules_to_frame(valid).to_dict("records")
+        elif glob.get(RULES_KEY) is not None:
+            new_glob[RULES_KEY] = glob[RULES_KEY]
+        if new_glob != global_part(sanitize(glob)):
+            self.store.save_global_settings(new_glob)
+        return self.settings_state(name, admin)
+
+    def create_format(self, name: str, from_fmt: str | None) -> str:
+        src = sanitize(self.store.get_format(self.format_name(from_fmt)), DEFAULT_BODIES, ALL_BODIES)
+        return self.store.save_format(name, {k: src[k] for k in FORMAT_KEYS})
+
+    def delete_format(self, name: str) -> None:
+        if name != DEFAULT_FORMAT:
+            self.store.delete_format(name)
+
+    # ------------------------------------------------------------------ krok 1: dane
+    def example(self) -> str:
+        return SAMPLE_TEXT
+
+    def parse(self, fmt: str | None, text: str, files: list[dict], drop_no_price: bool, keep_history: bool) -> dict:
+        """Rozpoznaje oferty z wklejonego tekstu i plików (``{"name", "data"}`` z danymi w base64). Zwraca tabelę i raport źródeł."""
+        p = self.params(fmt)
+        named, errors = [("Wklejony tekst", text or "")], []
+        for f in files:
+            try:
+                named.append((f["name"], read_source(f["name"], base64.b64decode(f["data"]))))
+            except (UnreadableFile, ValueError) as e:
+                errors.append(f"Plik „{f.get('name', '?')}”: {e}.")
+        if not any((len(t) if isinstance(t, pd.DataFrame) else t.strip()) for _, t in named):
+            return {"orders": [], "report": [], "errors": errors or [], "recorded": None,
+                    "empty": "Wklej oferty albo dodaj plik, a potem kliknij „Szukaj doładunków”." if not files
+                    else "Z dodanych plików nie udało się odczytać żadnych danych."}
+        v = p.values
+        df, report = parse_sources_report(named, drop_without_price=drop_no_price, pln_per_eur=v["s_pln"],
+                                          gbp_eur=v["s_gbp"], chf_eur=v["s_chf"])
+        recorded = self.store.record_offers(df) if keep_history and not df.empty else None
+        return {"orders": frame_to_rows(df), "report": report, "errors": errors, "recorded": recorded, "empty": ""}
+
+    # ------------------------------------------------------------------ krok 2: kwalifikacja zleceń
+    def analyze(self, fmt: str | None, rows: list[dict], online: bool = True, removed: list[str] | None = None) -> dict:
+        """Ceny (z oferty / szacunkowe), kwalifikacja do zestawu, duplikaty, położenie i dystans. Wynik pamięta serwer."""
+        name = self.format_name(fmt)
+        p = self.params(name)
+        df = clean_edited(rows_to_frame(rows)) if rows else pd.DataFrame(columns=COLUMNS)
+        if removed:
+            df = df[~df["id"].isin(set(removed))].reset_index(drop=True)
+        if df.empty:
+            return {"analysis_id": None, "orders": [], "summary": {"total": 0, "used": 0, "excluded": 0, "reasons": [], "estimated": 0,
+                                                                    "unlocated": []}}
+        geocoder = Geocoder(online=online)
+        orders, use, geo_stats = analyze_orders(df, p.rules, p.use_est, p.fleet, p.dup, p.cost, p.est_ratio, geocoder)
+        opt_orders = orders[use].assign(price_eur=orders.loc[use, "price_used_eur"])
+        if not opt_orders.empty:
+            self.store.save_pool(name, opt_orders)               # Kalkulator dodaje stąd zlecenia do tras
+        reasons: dict[str, int] = {}
+        for why in orders.loc[~use, "exclusion"]:
+            for r in why.split(", "):
+                if r:
+                    key = r.split(":")[0] if r.startswith("bez ceny") else "duplikat" if r.startswith("duplikat") else r
+                    reasons[key] = reasons.get(key, 0) + 1
+        bad = orders[use & ~orders["geo_precise"]] if use.any() else orders.iloc[0:0]
+        unlocated = sorted({f"{c} {p_}".strip() for c, p_ in list(zip(bad["start_country"], bad["start_postal"]))
+                            + list(zip(bad["end_country"], bad["end_postal"]))})
+        aid = uuid.uuid4().hex
+        with self._lock:
+            self._analyses[aid] = {"fmt": name, "orders": orders, "use": use, "online": online, "searches": {}}
+            while len(self._analyses) > MAX_ANALYSES:
+                self._analyses.popitem(last=False)
+        summary = {"total": len(orders), "used": int(use.sum()), "excluded": int((~use).sum()),
+                   "reasons": sorted(({"reason": k, "count": n} for k, n in reasons.items()), key=lambda x: -x["count"]),
+                   "estimated": int((orders["price_kind"] == "szacunek").sum()), "unlocated": unlocated,
+                   "geo_missing": int(geo_stats.get("missing", 0))}
+        return {"analysis_id": aid, "orders": frame_to_rows(orders.drop(columns=["start_geo", "end_geo"], errors="ignore")),
+                "summary": summary}
+
+    def _analysis(self, aid: str) -> dict:
+        with self._lock:
+            a = self._analyses.get(aid)
+            if a is not None:
+                self._analyses.move_to_end(aid)
+        if a is None:
+            raise AnalysisGone(aid)
+        return a
+
+    # ------------------------------------------------------------------ krok 3-5: warianty
+    def search(self, aid: str, fmt: str | None = None, origin: dict | None = None, start_at: str | None = None,
+               banned: list[str] | None = None, progress=None) -> dict:
+        """Ranking wariantów LTL i wariantów z FTL po rzeczywistych trasach (jak zakładki 4 i 5 Symulatora w Streamlicie)."""
+        a = self._analysis(aid)
+        p = self.params(fmt or a["fmt"])
+        orders, use = a["orders"], a["use"]
+        opt_orders = orders[use].assign(price_eur=orders.loc[use, "price_used_eur"]).reset_index(drop=True)
+        geocoder = Geocoder(online=a["online"])
+        start_stop = None
+        origin_note = ""
+        if origin and origin.get("postal") and len(str(origin.get("country", ""))) == 2:
+            c, pc = str(origin["country"]).upper(), str(origin["postal"]).strip()
+            geocoder.prefetch([(c, pc)])
+            lat, lon, src = geocoder.locate(c, pc)
+            geocoder.save()
+            start_stop = Stop(order_id="START", kind="S", country=c, postal=pc, city="", lat=float(lat), lon=float(lon))
+            if src in ("kraj", "prefiks"):
+                origin_note = (f"Nie udało się dokładnie zlokalizować kodu {c} {pc} - użyto "
+                               f"{'środka kraju' if src == 'kraj' else 'przybliżenia z podobnych kodów'}, więc dojazd jest przybliżony.")
+        sched = dataclasses.replace(runtime.schedule_params(p.values, p.cost, datetime.fromisoformat(start_at) if start_at else None))
+        time_ctx = TimeCtx(sched, order_windows(opt_orders, sched))
+        banned_set = frozenset(banned or [])
+        ftl_flag = is_ftl(opt_orders)
+        ftl_ids = set(opt_orders.loc[ftl_flag, "id"])
+        opt = p.opt
+        ltl_c, stats = find_best_combinations(opt_orders[~ftl_flag], p.cost,
+                                              dataclasses.replace(opt, top_n=opt.top_n + len(banned_set)) if banned_set else opt,
+                                              start_stop, (), (), time_ctx)
+        ltl_c = [c for c in ltl_c if "+".join(sorted(c.order_ids)) not in banned_set][:opt.top_n]
+        ftl_c, ftl_stats = [], {"truncated": False}
+        if ftl_ids:
+            ftl_c, ftl_stats = find_best_combinations(opt_orders, p.cost, dataclasses.replace(opt, top_n=opt.top_n * 4 + len(banned_set),
+                                                                                                allow_single=True),
+                                                      start_stop, (), (), time_ctx)
+            ftl_c = [c for c in ftl_c if ftl_ids & set(c.order_ids) and "+".join(sorted(c.order_ids)) not in banned_set][:opt.top_n]
+        get_route = make_route_fn(p.rcfg, ROUTE_CACHE)
+        out = {}
+        for kind, cands, st in (("ltl", ltl_c, stats), ("ftl", ftl_c, ftl_stats)):
+            ranked, estimated = self._rank(cands, p, time_ctx, get_route, progress)
+            out[kind] = {"variants": [self._variant_row(i, r, orders) for i, r in enumerate(ranked, start=1)], "estimated": estimated,
+                         "truncated": bool(st.get("truncated")), "hidden_loss": 0}
+            a["searches"][kind] = ranked
+        a["search_params"] = (p, time_ctx)
+        out["origin_note"] = origin_note
+        out["windows"] = bool(sched.enabled)
+        out["n_ftl"] = int(len(ftl_ids))
+        out["ftl_allowed"] = bool(p.fleet.allow_ftl)
+        return out
+
+    @staticmethod
+    def _rank(cands: list, p: SimParams, time_ctx, get_route, progress) -> tuple[list[Ranked], bool]:
+        if not cands:
+            return [], False
+        ranked = rank_by_real_routes(cands, p.cost, lambda v: get_route(v, []), p.top_n, workers=4, progress=progress, sched=time_ctx)
+        estimated = ranked is None
+        if estimated:                          # silnik tras niedostępny: ranking szacunkowy (linie proste)
+            ranked = [Ranked(v, (r := route_for_variant(v, [], p.rcfg.truck, "none", "", p.rcfg.valhalla_url, p.rcfg.speed_kmh,
+                                                        p.rcfg.opts)), evaluate_route(v, r, p.cost, time_ctx)) for v in cands[:p.top_n]]
+        profitable = [r for r in ranked if r.ev["profit"] > 0]
+        return (profitable or ranked), estimated
+
+    @staticmethod
+    def _variant_row(rank: int, r: Ranked, orders: pd.DataFrame) -> dict:
+        v, ev = r.variant, r.ev
+        by_id = orders.set_index("id")
+        clients = list(dict.fromkeys(str(by_id.at[i, "client"]) for i in v.order_ids if i in by_id.index and by_id.at[i, "client"]))
+        est = [i for i in v.order_ids if i in by_id.index and by_id.at[i, "price_kind"] == "szacunek"]
+        sch = ev.get("schedule")
+        return jsonable({
+            "rank": rank, "key": "+".join(sorted(v.order_ids)), "order_ids": list(v.order_ids), "clients": clients, "estimated_ids": est,
+            "profit": ev["profit"], "profit_per_day": ev["profit"] / max(ev["days"], 1), "revenue": ev["revenue"], "cost": ev["total"],
+            "km": ev["total_km"], "empty_km": ev["empty_km"], "days": ev["days"], "ldm": v.peak_ldm, "weight_t": v.peak_weight_t,
+            "eur_per_km": ev["revenue"] / ev["total_km"] if ev["total_km"] else 0.0,
+            "schedule": schedule_text(sch), "feasible": bool(sch.feasible) if sch else True,
+            "end": from_h(sch.end_h).strftime("%d.%m %H:%M") if sch else "",
+            "crossings": crossing_text(ev["crossings"]),
+            "stops": [{"kind": s.kind, "order_id": s.order_id, "country": s.country, "postal": s.postal, "city": s.city} for s in v.stops],
+            "fuel": ev.get("fuel"), "tolls": ev.get("tolls"), "labor": ev.get("labor"),
+        })
+
+    def variant_map(self, aid: str, kind: str, key: str) -> dict:
+        """Trasa wybranego wariantu do narysowania: odcinki (łamane), punkty i powód odcinków liczonych linią prostą."""
+        a = self._analysis(aid)
+        for r in a["searches"].get(kind, []):
+            if "+".join(sorted(r.variant.order_ids)) == key:
+                route = r.route
+                return jsonable({
+                    "stops": [{"kind": s.kind, "order_id": s.order_id, "lat": s.lat, "lon": s.lon, "country": s.country,
+                               "postal": s.postal, "city": s.city} for s in r.variant.stops],
+                    "legs": [[(float(la), float(lo)) for la, lo in leg.shape] for leg in route.legs],
+                    "straight_legs": list(route.straight_legs), "error": route.error, "notes": route.notes})
+        raise AnalysisGone(f"{kind}:{key}")
+
+    def variant_orders(self, aid: str, order_ids: list[str]) -> list[dict]:
+        """Wiersze zleceń wariantu (do tabeli szczegółów)."""
+        orders = self._analysis(aid)["orders"]
+        sel = orders[orders["id"].isin(set(order_ids))]
+        sel = sel.set_index("id").loc[[i for i in order_ids if i in set(sel["id"])]].reset_index()
+        return frame_to_rows(sel.drop(columns=["start_geo", "end_geo"], errors="ignore"))

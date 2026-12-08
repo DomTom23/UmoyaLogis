@@ -123,3 +123,127 @@ def load_global(store) -> dict:
         raw = global_part(sanitize(store.get_format(DEFAULT_FORMAT)))
         store.save_global_settings(raw)
     return global_part(sanitize(raw))
+
+
+# ------------------------------------------------------------------ opis panelu ustawień dla interfejsu (React)
+# Jedno miejsce z etykietami, podpowiedziami i zakresami: panel w React jest z tego generowany (zakresy liczb bierzemy z SPEC,
+# żeby nie rozjechały się z walidacją w `sanitize`). `when` = pole jest aktywne tylko, gdy warunek jest spełniony.
+def _num(key: str, label: str, step: float, help: str = "", unit: str = "", when: dict | None = None) -> dict:
+    default, _kind, lo, hi = SPEC[key]
+    return {"key": key, "label": label, "kind": "number", "min": lo, "max": hi, "step": step, "int": isinstance(default, int),
+            "help": help, "unit": unit, "when": when}
+
+
+def _bool(key: str, label: str, help: str = "", when: dict | None = None) -> dict:
+    return {"key": key, "label": label, "kind": "bool", "help": help, "when": when}
+
+
+def _choice(key: str, label: str, options: list, help: str = "", when: dict | None = None) -> dict:
+    return {"key": key, "label": label, "kind": "choice", "options": [{"value": v, "label": t} for v, t in options],
+            "help": help, "when": when}
+
+
+def settings_ui(admin: bool = True) -> list[dict]:
+    """Grupy ustawień: ``shared`` = wspólne dla wszystkich kont i formatów (`GLOBAL_KEYS`), pozostałe są osobiste (w formacie)."""
+    from .eligibility import ALL_BODIES, FTL_MIN_LDM
+    win = {"key": "s_win", "truthy": True}
+    custom = {"key": "s_dlevel", "equals": "Własny"}
+    dup_on = {"key": "s_dup", "truthy": True}
+    groups = [
+        {"id": "costs", "title": "Koszty i ceny", "shared": True, "open": True,
+         "note": "Te ustawienia są jedne dla całej firmy: zmiana działa u wszystkich kont, we wszystkich formatach i w Kalkulatorze.",
+         "fields": [
+             _num("s_fuel", "Cena paliwa", 0.01, unit="EUR/l"), _num("s_cons", "Spalanie", 0.5, unit="l/100 km"),
+             _num("s_toll", "Średnie myto", 0.01, unit="EUR/km"),
+             _num("s_day", "Koszt dnia pracy", 10, "Auto + kierowca za jeden dzień pracy.", "EUR"),
+             _num("s_chan", "Przeprawa przez La Manche", 10, "Eurotunel lub prom, za jedną przeprawę. 0 = opłata nie jest doliczana "
+                  "(trasa i tak jest oznaczona).", "EUR"),
+             _num("s_tun", "Płatny tunel alpejski", 10, "Za jeden tunel (Mont Blanc, Fréjus, Tauern…). 0 = nie doliczaj.", "EUR"),
+             _num("s_pln", "Kurs PLN za 1 EUR", 0.05, "Ceny w ofertach są przeliczane na EUR. Zmiana kursu wczytuje oferty od nowa."),
+             _num("s_gbp", "Kurs: EUR za 1 GBP", 0.01), _num("s_chf", "Kurs: EUR za 1 CHF", 0.01),
+             _bool("s_est", "Używaj cen szacunkowych", "Włącznik jest osobisty (w Twoim formacie); reguły są wspólne. Oferta bez ceny "
+                   "dostaje cenę = stawka × LDM wg reguły dla kraju załadunku lub rozładunku i trafia do wariantów tylko, gdy ta cena "
+                   "osiąga minimum."),
+             _num("s_estratio", "Maks. przychód z szacunku / koszt zlecenia", 0.1,
+                  "Cena szacunkowa jest używana tylko, gdy nie przekracza tylu razy kosztów samego zlecenia (dystans, paliwo, myto, "
+                  "dni pracy). 2,0 = koszt musi stanowić ponad 50% przychodu; droższy szacunek jest odrzucany jak brak ceny. "
+                  "Nie dotyczy cen z ofert. 0 = bez limitu."),
+             {"key": RULES_KEY, "label": "Reguły cen szacunkowych", "kind": "rules", "when": None,
+              "help": "Stawka EUR/LDM i minimalny przychód dla kraju załadunku („z kraju”), rozładunku („do kraju”) albo któregokolwiek "
+                      "z nich; w polu Kraj można podać kilka kodów po przecinku. Gdy pasuje kilka reguł, obowiązuje najwyższa stawka. "
+                      "Wyjątki: trasy (kraj załadunku > kraj rozładunku, np. GB>FR, * = każdy), których reguła nie dotyczy. "
+                      "Oferty krajowe (kabotaż) są pomijane."},
+         ]},
+        {"id": "fleet", "title": "Zestaw i oferty", "shared": False, "open": False,
+         "note": "Oferty niespełniające warunków nie trafiają do wariantów (powód widać w tabeli).",
+         "fields": [
+             _bool("s_semi", "Tylko oferty dopuszczające naczepę", "Oferty tylko dla busa lub „solo” (bez „z naczepą”) odpadają."),
+             {"key": "s_bodies", "label": "Nadwozia naszego zestawu", "kind": "multi", "when": None,
+              "options": [{"value": b, "label": b} for b in ALL_BODIES],
+              "help": "Oferta musi dopuszczać któreś z nich (brak informacji = pasuje)."},
+             _bool("s_adr", "Mamy uprawnienia ADR"), _bool("s_lift", "Mamy windę załadowczą"),
+             _bool("s_cab", "Wyklucz kabotaż", "Oferty, w których załadunek i rozładunek są w jednym kraju (np. DE → DE), nie trafiają "
+                   "do wariantów."),
+             _bool("s_ftl", "Łącz też oferty FTL", f"FTL to oferta typu FTL albo powyżej {FTL_MIN_LDM:g} LDM (cały pojazd dla jednego "
+                   "zleceniodawcy). Wyłączone: takie oferty odpadają także z rankingu FTL."),
+         ]},
+        {"id": "time", "title": "Czas i terminy", "shared": False, "open": False,
+         "note": "Dzień pracy (9 h jazdy i obsługi) i limit 56 h jazdy w tygodniu są stałe. Wyszarzone pola działają tylko przy "
+                 "włączonych oknach czasowych.",
+         "fields": [
+             _num("s_speed", "Średnia prędkość", 1, "Służy do szacowania czasu przejazdu i liczby dni pracy.", "km/h"),
+             _num("s_hand", "Czas na załadunek / rozładunek", 0.5, "Liczony dla każdego załadunku i rozładunku; wlicza się do czasu "
+                  "pracy i liczby dni.", "h"),
+             _num("s_wph", "Postój w punkcie dodatkowym", 0.5, "Czas pracy doliczany za każdy obowiązkowy punkt dodatkowy.", "h"),
+             _num("s_wrest", "Odpoczynek tygodniowy", 1, "Po 56 h jazdy w tygodniu. Liczy się do kosztów (w pełnych dobach: 45 h = 2 doby) "
+                  "i do harmonogramu.", "h"),
+             _bool("s_win", "Uwzględniaj okna czasowe ofert", "Wariant musi mieścić się w oknach załadunku i rozładunku z ofert. Po "
+                   "wyłączeniu harmonogram jest tylko pokazywany, a dni liczone prosto (9 h pracy na dzień + odpoczynek tygodniowy)."),
+             _num("s_open", "Przeładunki od", 1, "Gdy oferta podaje tylko datę, przeładunek jest możliwy w tych godzinach.", "godz.", win),
+             _num("s_close", "Przeładunki do", 1, unit="godz.", when=win),
+             _num("s_tol", "Tolerancja spóźnienia", 0.5, "O tyle godzin wolno się spóźnić na koniec okna.", "h", win),
+             _num("s_drest", "Odpoczynek dobowy", 0.5, unit="h", when=win),
+             _bool("s_idle", "Doliczaj dni czekania do kosztów", "Gdy pojazd czeka na otwarcie okna, dni kalendarzowe ponad dni pracy "
+                   "wchodzą do kosztów. Bez tego czekanie jest „za darmo”.", win),
+         ]},
+        {"id": "search", "title": "Szukanie doładunków", "shared": False, "open": True,
+         "fields": [
+             _num("s_detour", "Maks. odchylenie trasy", 10, "O ile km trasa połączonych zleceń może być dłuższa od najdłuższego z nich.", "km"),
+             _num("s_gap", "Maks. różnica dat załadunku", 1, "Wstępny filtr przyspieszający szukanie: zlecenia z datami załadunku dalszymi "
+                  "od siebie nie są łączone. Okna czasowe sprawdzają wykonalność dodatkowo. 0 = bez limitu.", "dni"),
+             _num("s_maxord", "Maks. zleceń w wariancie", 1, "Górny limit liczby zleceń na jednej naczepie (poza limitem 13,6 LDM / 24 t)."),
+             _num("s_topn", "Ile wariantów pokazać", 1),
+             _choice("s_ncheck", "Dokładność szukania", [(10, "Szybko"), (20, "Standard"), (40, "Dokładnie")],
+                     "Ile najlepszych wariantów (wg szacunku) sprawdzamy na rzeczywistych drogach przed ułożeniem rankingu. "
+                     "Więcej = dokładniej, ale dłużej."),
+         ]},
+        {"id": "dups", "title": "Duplikaty ofert", "shared": False, "open": False,
+         "fields": [
+             _bool("s_dup", "Wykrywaj duplikaty", "To samo zlecenie wystawione kilka razy nie wchodzi do wariantów wielokrotnie. Zostaje oferta "
+                   "pasująca do zestawu i z najwyższą ceną; reszta ma w tabeli powód „duplikat”."),
+             _choice("s_dlevel", "Poziom wykrywania", [(n, n) for n in DUP_LEVELS],
+                     "Łagodny: tylko kody pocztowe i bliskie punkty. Standard: dodatkowo ta sama miejscowość, okna dat i grupy "
+                     "duplikatów. Mocny: większe promienie (usuwa najwięcej, kosztem rzadszych połączeń zleceń z tej samej okolicy). "
+                     "Własny: ustaw wartości poniżej.", dup_on),
+             _num("s_dpre", "Podobny kod: wspólne początkowe znaki", 1, "Gdy jeden koniec trasy ma identyczny kod, drugi może mieć "
+                  "podobny: ten sam kraj i tyle samo pierwszych znaków. Więcej = ostrzej.", when=custom),
+             _num("s_dgeo2", "Ten sam punkt na mapie: promień", 0.5, "Załadunek i rozładunek w tych samych punktach (w tym promieniu) "
+                  "to duplikat. 0 = wyłącz.", "km", custom),
+             _num("s_dvar", "Zapora w wariancie: promień", 1, "Zlecenia o załadunkach i rozładunkach w tym promieniu (zgodne daty) nigdy "
+                  "nie trafią do jednego wariantu. 0 = wyłącz.", "km", custom),
+             _bool("s_dagg", "Ostre wykrywanie: miejscowość, okna dat, grupy", when=custom),
+         ]},
+        {"id": "truck", "title": "Wymiary zestawu i trasy", "shared": False, "open": False,
+         "fields": [
+             _bool("s_avoidch", "Omijaj Szwajcarię", "Trasa nie przejedzie przez Szwajcarię; jeśli serwer jej nie wyłącza, aplikacja "
+                   "szuka objazdu."),
+             _num("s_gvw", "DMC zestawu", 0.5, unit="t"), _num("s_axle", "Nacisk osi", 0.5, unit="t"),
+             _num("s_h", "Wysokość", 0.05, unit="m"), _num("s_w", "Szerokość", 0.05, unit="m"), _num("s_len", "Długość", 0.05, unit="m"),
+             _bool("s_hz", "ADR / materiały niebezpieczne", "Trasuje wszystkie trasy jak dla ładunku ADR (omija drogi i tunele zakazane dla ADR)."),
+         ]},
+    ]
+    if admin:
+        groups.append({"id": "tech", "title": "Techniczne (administrator)", "shared": False, "open": False,
+                       "fields": [_choice("s_provider", "Silnik tras", [(p, p) for p in PROVIDERS],
+                                          "Adres serwera Valhalla i klucz ORS ustawia się w środowisku serwera (VALHALLA_URL, ORS_API_KEY).")]})
+    return groups

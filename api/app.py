@@ -21,6 +21,7 @@ from ltl.export import fleet_to_xlsx
 from ltl.accounts import COOKIE, SESSION_DAYS, Accounts, AuthError, owner_of
 from ltl.storage import InvalidName, NameExists, PlanConflict, Store
 from ltl.ws_service import WorkspaceService, jsonable
+from api.sim import make_router as make_sim_router
 
 app = FastAPI(title="Symulator tras LTL - Kalkulator API")
 app.add_middleware(GZipMiddleware, minimum_size=1024)      # JSON tras i pliki JS/CSS idą skompresowane (kilka razy mniej danych)
@@ -60,6 +61,9 @@ def auth(request: Request) -> dict | None:
     if user is None:
         raise HTTPException(401, {"code": mode if mode == "setup" else "login", "message": "Wymagane logowanie"})
     return user
+
+
+app.include_router(make_sim_router(auth, lambda: service().store))
 
 
 def admin(user: dict | None = Depends(auth)) -> dict | None:
