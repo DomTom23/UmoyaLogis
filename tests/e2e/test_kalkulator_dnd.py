@@ -108,3 +108,21 @@ def test_drag_from_pool_to_route_card_and_stops_reorder(make_stack, page):
     page.wait_for_function(first_cell % "!==", arg=before)
     page.get_by_role("button", name="Cofnij").last.click()
     page.wait_for_function(first_cell % "===", arg=before)
+
+
+def test_map_tile_requests_carry_a_referer(make_stack, browser):
+    """Kafelki OpenStreetMap odpowiadają „403 Access blocked”, gdy przeglądarka nie wyśle Referera (np. przez zbyt ostry Referrer-Policy)."""
+    s = make_stack()
+    ctx = browser.new_context(viewport={"width": 1400, "height": 900})
+    ctx.add_init_script("localStorage.setItem('ltl_vehicle','1')")
+    seen = []
+    png = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000001e221bc330000000049454e44ae426082")
+    ctx.route("https://*.tile.openstreetmap.org/**", lambda route: (seen.append(route.request.headers.get("referer", "")), route.fulfill(status=200, body=png, content_type="image/png")))
+    p = ctx.new_page()
+    p.goto(s.api_url + "/")
+    p.wait_for_selector("tr.row-route")
+    p.get_by_role("button", name="Mapa").click()
+    p.wait_for_selector(".leaflet-container")
+    assert poll(lambda: len(seen) > 0)
+    assert all(r.startswith(s.api_url) for r in seen), seen                     # adres strony (origin) idzie do serwera kafelków
+    ctx.close()

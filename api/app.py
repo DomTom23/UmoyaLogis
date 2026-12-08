@@ -30,7 +30,9 @@ async def security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
-    response.headers.setdefault("Referrer-Policy", "same-origin")
+    # UWAGA: nie „same-origin” ani „no-referrer” - kafelki map z OpenStreetMap wymagają nagłówka Referer (polityka użycia) i bez niego
+    # odpowiadają „403 Access blocked”. Ta wartość wysyła do innych serwerów tylko adres strony (origin), bez ścieżki i parametrów.
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     return response
 
 

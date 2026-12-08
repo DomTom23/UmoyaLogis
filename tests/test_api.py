@@ -576,7 +576,9 @@ def test_sim_accounts_isolation_limits_and_hostile_input(sim_client, monkeypatch
 
 def test_security_headers_on_api_responses(client):
     r = client[0].get("/api/session")
-    assert r.headers["x-content-type-options"] == "nosniff" and r.headers["x-frame-options"] == "SAMEORIGIN" and r.headers["referrer-policy"] == "same-origin"
+    assert r.headers["x-content-type-options"] == "nosniff" and r.headers["x-frame-options"] == "SAMEORIGIN" and r.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+    # kafelki OpenStreetMap blokują żądania bez Referera: polityka nie może go wyłączać
+    assert r.headers["referrer-policy"] not in ("no-referrer", "same-origin", "origin-when-cross-origin-never")
 
 
 def test_sim_bodies_default_and_explicit_empty(sim_client):
