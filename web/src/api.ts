@@ -1,4 +1,5 @@
 import type { Account, CompareData, Config, MapData, PoolOrder, RegistrationMode, RegistrationSettings, RouteSheet, SavedView, Scope, SessionInfo, StopsData, TableView, Vehicle } from "./types";
+import type { AnalyzeResult, Origin, ParseResult, Rule, SearchResult, SimMapData, SimOrder, SimSettings } from "./sim/types";
 
 export class ApiError extends Error {
   constructor(public status: number, public data: any) {
@@ -10,7 +11,7 @@ export class ApiError extends Error {
 let user = "";
 export const setApiUser = (u: string) => { user = u.trim(); };
 
-async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
+export async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (user) headers["X-User"] = encodeURIComponent(user);        // nagłówki HTTP: tylko ASCII
   const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -19,7 +20,7 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   if (!res.ok) throw new ApiError(res.status, data?.detail && typeof data.detail === "object" ? data.detail : data);
   return data as T;
 }
-const q = (o: Record<string, string | undefined>) =>
+export const q = (o: Record<string, string | undefined>) =>
   "?" + Object.entries(o).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => `${k}=${encodeURIComponent(v!)}`).join("&");
 
 export const api = {
@@ -95,4 +96,22 @@ export const api = {
   saveVehicle: (v: Partial<Vehicle> & { name: string }, id?: number) =>
     req<{ id: number }>(id ? "PUT" : "POST", id ? `/api/vehicles/${id}` : "/api/vehicles", v),
   retireVehicle: (id: number) => req("DELETE", `/api/vehicles/${id}`),
+};
+
+// ------------------------------------------------------------------ Symulator
+
+export const simApi = {
+  settings: (fmt?: string) => req<SimSettings>("GET", "/api/sim/settings" + q({ fmt })),
+  saveSettings: (fmt: string | undefined, values: Record<string, unknown>, rules?: Rule[]) =>
+    req<SimSettings>("PUT", "/api/sim/settings", { format: fmt, values, rules }),
+  createFormat: (name: string, from?: string) => req<SimSettings>("POST", "/api/sim/formats", { name, from_format: from }),
+  deleteFormat: (name: string) => req("DELETE", `/api/sim/formats/${encodeURIComponent(name)}`),
+  example: () => req<{ text: string }>("GET", "/api/sim/example"),
+  parse: (b: { format?: string; text: string; files: { name: string; data: string }[]; drop_no_price: boolean; keep_history: boolean; current?: SimOrder[] }) =>
+    req<ParseResult>("POST", "/api/sim/parse", b),
+  analyze: (fmt: string | undefined, orders: SimOrder[], online: boolean, removed: string[]) =>
+    req<AnalyzeResult>("POST", "/api/sim/analyze", { format: fmt, orders, online, removed }),
+  search: (fmt: string | undefined, analysisId: string, origin: Origin | null, startAt: string | null, banned: string[]) =>
+    req<SearchResult>("POST", "/api/sim/search", { format: fmt, analysis_id: analysisId, origin, start_at: startAt, banned }),
+  variantMap: (aid: string, kind: string, key: string) => req<SimMapData>("GET", `/api/sim/analysis/${aid}/map` + q({ kind, key })),
 };

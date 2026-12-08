@@ -152,13 +152,16 @@ def account_bar(workspace_link: tuple[str, str] | None = None) -> None:
     acct = st.session_state.get("account")
     if not acct and not workspace_link:
         return
-    c1, c2, c3 = st.columns([5, 1.3, 2.2])
+    c1, c2, c3, c4 = st.columns([4, 1.2, 2.2, 2.4])
     if acct:
         c1.caption(f"👤 Zalogowano: **{acct['display_name']}** ({acct['username']}) · format ustawień: {acct['format_name']}")
         c2.link_button("Wyloguj", f"{workspace_url()}/api/logout?next={quote(current_app_url(), safe='')}", width="stretch")
     if workspace_link:
         c3.link_button(workspace_link[0], workspace_link[1], width="stretch",
                        help="Kalkulator: lista tras z tabelą kosztów i marży (osobna aplikacja na porcie 8502 tego serwera).")
+        c4.link_button("✨ Nowy Symulator (beta)", workspace_link[1].rstrip("/") + "/symulator", width="stretch",
+                       help="Symulator w nowym interfejsie (React): ustawienia, wczytanie ofert, zlecenia i ranking wariantów. "
+                            "Punkty dodatkowe, własne ładunki i daty wyjazdu są jeszcze tylko tutaj.")
 
 
 def go_to(stage_index: int) -> None:

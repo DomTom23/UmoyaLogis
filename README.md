@@ -134,6 +134,9 @@ Aplikacja ma dwie części, które łączą przyciski w nagłówkach (i wspólne
   oraz **5 · Warianty FTL** (osobny ranking wariantów ze zleceniem FTL: typ FTL albo ponad 11,9 LDM; FTL nie dostaje cen szacunkowych). Po „Szukaj doładunków” widok sam przechodzi do zakładki Zlecenia, a przyciski „Dalej →” prowadzą do
   kolejnych etapów. Panel „Ustawienia” (koszty, szukanie, terminy, trasy) zapisuje się automatycznie w formacie ustawień konta.
   Wygląd ustawia `.streamlit/config.toml` oraz `ltl/ui.py`. Wymaga Streamlit ≥ 1.67.
+* **✨ Nowy Symulator (beta)** (React, adres `/symulator` w Kalkulatorze, przełącznik „Symulator | Kalkulator” w pasku) - Symulator przenoszony stopniowo ze Streamlita:
+  ustawienia (generowane ze schematu, koszty i kursy wspólne dla wszystkich kont), wczytanie ofert z tekstu i plików, tabela zleceń z kwalifikacją i poprawkami liczb,
+  ranking wariantów LTL i FTL po drogach z mapą oraz wysyłka wariantu do Kalkulatora. Punkty dodatkowe, własne ładunki i daty wyjazdu są na razie tylko w Streamlicie.
 * **🧰 Kalkulator** (React + API, port 8502, katalog `web/` i `api/`) - jedyny panel do układania tras. Lista „Trasy/Zlecenia”:
   tabela tras z rozwijanymi zleceniami (kolumny jak w arkuszu firmy: frachty, anulowanie, dodatkowe wynagrodzenie, płatności z listami
   rozwijanymi, km, stawki, marża zlecenia i trasy, koszty, prom/tunel), filtry pod nagłówkami, sortowanie, wybór kolumn, edycja w

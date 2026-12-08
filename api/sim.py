@@ -32,6 +32,7 @@ class ParseBody(BaseModel):
     files: list[FileIn] = []
     drop_no_price: bool = False
     keep_history: bool = True
+    current: list[dict] | None = None
 
 
 class AnalyzeBody(BaseModel):
@@ -101,7 +102,7 @@ def make_router(auth, get_store) -> APIRouter:
 
     @router.post("/parse")
     def parse(b: ParseBody, user: dict | None = Depends(auth)):
-        return sim().parse(fmt_of(b.format, user), b.text, [f.model_dump() for f in b.files], b.drop_no_price, b.keep_history)
+        return sim().parse(fmt_of(b.format, user), b.text, [f.model_dump() for f in b.files], b.drop_no_price, b.keep_history, b.current)
 
 
     @router.post("/analyze")

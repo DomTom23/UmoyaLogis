@@ -150,7 +150,7 @@ def settings_ui(admin: bool = True) -> list[dict]:
     custom = {"key": "s_dlevel", "equals": "Własny"}
     dup_on = {"key": "s_dup", "truthy": True}
     groups = [
-        {"id": "costs", "title": "Koszty i ceny", "shared": True, "open": True,
+        {"id": "costs", "title": "Koszty i ceny", "shared": True, "open": False,
          "note": "Te ustawienia są jedne dla całej firmy: zmiana działa u wszystkich kont, we wszystkich formatach i w Kalkulatorze.",
          "fields": [
              _num("s_fuel", "Cena paliwa", 0.01, unit="EUR/l"), _num("s_cons", "Spalanie", 0.5, unit="l/100 km"),
@@ -159,7 +159,7 @@ def settings_ui(admin: bool = True) -> list[dict]:
              _num("s_chan", "Przeprawa przez La Manche", 10, "Eurotunel lub prom, za jedną przeprawę. 0 = opłata nie jest doliczana "
                   "(trasa i tak jest oznaczona).", "EUR"),
              _num("s_tun", "Płatny tunel alpejski", 10, "Za jeden tunel (Mont Blanc, Fréjus, Tauern…). 0 = nie doliczaj.", "EUR"),
-             _num("s_pln", "Kurs PLN za 1 EUR", 0.05, "Ceny w ofertach są przeliczane na EUR. Zmiana kursu wczytuje oferty od nowa."),
+             _num("s_pln", "Kurs PLN za 1 EUR", 0.05, "Ceny w ofertach są przeliczane na EUR przy wczytaniu (zmiana kursu działa na oferty wczytane później)."),
              _num("s_gbp", "Kurs: EUR za 1 GBP", 0.01), _num("s_chf", "Kurs: EUR za 1 CHF", 0.01),
              _bool("s_est", "Używaj cen szacunkowych", "Włącznik jest osobisty (w Twoim formacie); reguły są wspólne. Oferta bez ceny "
                    "dostaje cenę = stawka × LDM wg reguły dla kraju załadunku lub rozładunku i trafia do wariantów tylko, gdy ta cena "

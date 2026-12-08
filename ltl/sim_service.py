@@ -22,11 +22,11 @@ from .costs import CostParams, profit
 from .duplicates import DupParams
 from .eligibility import ALL_BODIES, DEFAULT_BODIES, FleetProfile, is_ftl
 from .geo import ROAD_FACTOR, Geocoder, haversine_km
-from .ingest import UnreadableFile, clean_edited, parse_sources_report, read_source
+from .ingest import UnreadableFile, append_orders, clean_edited, parse_sources_report, read_source
 from .optimizer import OptimizerParams, Stop, TimeCtx, find_best_combinations
 from .pipeline import analyze_orders
 from .parsers import COLUMNS
-from .pricing import DEFAULT_RULES, RULE_COLUMNS, frame_to_rules, rules_to_frame
+from .pricing import DEFAULT_RULES, DIRECTION_LABELS, RULE_COLUMNS, frame_to_rules, rules_to_frame
 from .ranking import Ranked, crossing_text, rank_by_real_routes, schedule_text
 from .route_edit import evaluate_route, route_for_variant
 from .routing import LRUCache
@@ -130,7 +130,7 @@ class SimService:
         out = {k: values[k] for k in keys}
         return {"format": name, "formats": self.formats(), "values": out,
                 "rules": rules if rules else rules_to_frame(DEFAULT_RULES).to_dict("records"),
-                "rule_columns": list(RULE_COLUMNS), "groups": settings_ui(admin),
+                "rule_columns": list(RULE_COLUMNS), "rule_directions": list(DIRECTION_LABELS.values()), "groups": settings_ui(admin),
                 "import": {k: values[k] for k in ("opt_online", "opt_drop", "opt_history", "origin_country", "origin_postal")}}
 
     def save_settings(self, fmt: str | None, changes: dict, rules: list | None = None, admin: bool = True) -> dict:
@@ -166,7 +166,8 @@ class SimService:
     def example(self) -> str:
         return SAMPLE_TEXT
 
-    def parse(self, fmt: str | None, text: str, files: list[dict], drop_no_price: bool, keep_history: bool) -> dict:
+    def parse(self, fmt: str | None, text: str, files: list[dict], drop_no_price: bool, keep_history: bool,
+              current: list[dict] | None = None) -> dict:
         """Rozpoznaje oferty z wklejonego tekstu i plików (``{"name", "data"}`` z danymi w base64). Zwraca tabelę i raport źródeł."""
         p = self.params(fmt)
         named, errors = [("Wklejony tekst", text or "")], []
@@ -183,7 +184,13 @@ class SimService:
         df, report = parse_sources_report(named, drop_without_price=drop_no_price, pln_per_eur=v["s_pln"],
                                           gbp_eur=v["s_gbp"], chf_eur=v["s_chf"])
         recorded = self.store.record_offers(df) if keep_history and not df.empty else None
-        return {"orders": frame_to_rows(df), "report": report, "errors": errors, "recorded": recorded, "empty": ""}
+        note = ""
+        if current:                              # „Dopisz do wczytanych”: nowe oferty łączymy z bieżącą tabelą (razem z poprawkami)
+            base = clean_edited(rows_to_frame(current))
+            df, stat = append_orders(base, df)
+            note = (f"Dopisano {stat['added']} nowych zleceń do {len(base)} wcześniejszych"
+                    + (f" (pominięto {stat['duplicates']} powtórzeń)" if stat["duplicates"] else "") + f". Razem {len(df)}.")
+        return {"orders": frame_to_rows(df), "report": report, "errors": errors, "recorded": recorded, "empty": "", "note": note}
 
     # ------------------------------------------------------------------ krok 2: kwalifikacja zleceń
     def analyze(self, fmt: str | None, rows: list[dict], online: bool = True, removed: list[str] | None = None) -> dict:

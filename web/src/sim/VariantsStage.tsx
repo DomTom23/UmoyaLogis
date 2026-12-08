@@ -1,0 +1,149 @@
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { AlertTriangle, ArrowRight, RotateCcw, Send, Trash2 } from "lucide-react";
+import { simApi } from "../api";
+import { fmtDec1, fmtInt } from "../format";
+import type { AnalyzeResult, Origin, Ranking, SearchResult, SimStop, SimVariant } from "./types";
+
+const SimMap = lazy(() => import("./SimMap").then((m) => ({ default: m.SimMap })));
+
+const KIND: Record<SimStop["kind"], string> = { L: "▲", U: "▼", S: "●", W: "◆" };
+const eur = (v: number) => `${fmtInt(v)} EUR`;
+
+function Chain({ stops }: { stops: SimStop[] }) {
+  return (
+    <div className="chain" aria-label="Kolejność punktów">
+      {stops.map((s, i) => (
+        <span key={i} className={`stop k-${s.kind}`} title={`${s.country} ${s.postal} ${s.city}`}>
+          <i>{KIND[s.kind]}</i>{s.kind === "S" ? "Start" : s.order_id}<small>{s.country} {s.postal}</small>
+          {i < stops.length - 1 && <ArrowRight size={12} className="arr" />}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function Detail({ v, aid, kind, orders, onBan, onSend }: {
+  v: SimVariant; aid: string; kind: "ltl" | "ftl"; orders: AnalyzeResult["orders"]; onBan: () => void; onSend: () => void;
+}) {
+  const map = useQuery({ queryKey: ["sim-map", aid, kind, v.key], queryFn: () => simApi.variantMap(aid, kind, v.key), staleTime: Infinity });
+  const rows = v.order_ids.map((id) => orders.find((o) => o.id === id)).filter(Boolean) as AnalyzeResult["orders"];
+  return (
+    <div className="card sim-detail">
+      <div className="card-head">
+        <div><h3 className="h3">Wariant #{v.rank}: {v.order_ids.join(" + ")}</h3><p className="small muted">{v.clients.join(", ") || "—"}</p></div>
+        <div className="toolbar">
+          <button className="btn primary" onClick={onSend}><Send size={15} /> Wyślij do Kalkulatora</button>
+          <button className="btn" onClick={onBan} title="Usuwa wariant z rankingu (na jego miejsce wejdzie kolejny)."><Trash2 size={15} /> Usuń wariant</button>
+        </div>
+      </div>
+      <div className="sim-cards sim-pad">
+        <div className="kpi accent"><span>Zysk</span><b className={v.profit > 0 ? "pos" : "neg"}>{eur(v.profit)}</b><em>{eur(v.profit_per_day)} / dzień</em></div>
+        <div className="kpi"><span>Przychód</span><b>{eur(v.revenue)}</b><em>{fmtDec1(v.eur_per_km)} EUR/km</em></div>
+        <div className="kpi"><span>Koszty</span><b>{eur(v.cost)}</b>
+          <em>{[v.fuel != null && `paliwo ${fmtInt(v.fuel)}`, v.tolls != null && `myto ${fmtInt(v.tolls)}`, v.labor != null && `praca ${fmtInt(v.labor)}`].filter(Boolean).join(" · ") || " "}</em></div>
+        <div className="kpi"><span>Dystans</span><b>{fmtInt(v.km)} km</b><em>puste {fmtInt(v.empty_km)} km</em></div>
+        <div className="kpi"><span>Czas</span><b>{fmtDec1(v.days)} dni</b><em>{v.end ? `koniec ${v.end}` : " "}</em></div>
+        <div className="kpi"><span>Naczepa</span><b>{fmtDec1(v.ldm)} LDM</b><em>{fmtDec1(v.weight_t)} t</em></div>
+      </div>
+      <div className="sim-pad"><Chain stops={v.stops} />
+        {v.schedule && v.schedule !== "—" && <div className={`small ${v.feasible ? "muted" : "neg"}`}>Harmonogram: {v.schedule}</div>}
+        {v.crossings && v.crossings !== "—" && <div className="small muted">Przeprawy i tunele: {v.crossings}</div>}
+        {v.estimated_ids.length > 0 && <div className="small muted">Ceny szacunkowe: {v.estimated_ids.join(", ")}</div>}</div>
+      <div className="sim-detail-grid">
+        <div>
+          {map.isLoading && <div className="empty">Ładowanie trasy…</div>}
+          {map.data && <Suspense fallback={<div className="empty">Ładowanie mapy…</div>}><SimMap data={map.data} /></Suspense>}
+          {map.isError && <div className="alert warn">Nie udało się pobrać trasy wariantu.</div>}
+        </div>
+        <div className="table-scroll small-scroll">
+          <table className="mini">
+            <thead><tr><th>Nr</th><th>Zleceniodawca</th><th>Skąd</th><th>Dokąd</th><th className="r">LDM</th><th className="r">Cena</th></tr></thead>
+            <tbody>{rows.map((o) => (
+              <tr key={o.id}><td className="strong">{o.id}</td><td>{o.client || "—"}</td><td>{o.start_country} {o.start_postal}</td><td>{o.end_country} {o.end_postal}</td>
+                <td className="r">{fmtDec1(o.ldm)}</td><td className="r">{o.price_used_eur != null ? fmtInt(o.price_used_eur) : "—"}{o.price_kind === "szacunek" && <span className="badge est">szac.</span>}</td></tr>
+            ))}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function VariantsStage({ kind, ranking, meta, loading, error, analysis, aid, banned, origin, onOrigin, onBan, onRestore, onSend }: {
+  kind: "ltl" | "ftl"; ranking: Ranking | undefined; meta: SearchResult | undefined; loading: boolean; error: string;
+  analysis: AnalyzeResult | undefined; aid: string | null; banned: string[]; origin: Origin; onOrigin: (o: Origin) => void;
+  onBan: (key: string) => void; onRestore: () => void; onSend: (v: SimVariant) => void;
+}) {
+  const [selKey, setSelKey] = useState<string | null>(null);
+  const variants = useMemo(() => ranking?.variants ?? [], [ranking]);
+  const sel = variants.find((v) => v.key === selKey) ?? variants[0];
+  useEffect(() => { if (selKey && !variants.some((v) => v.key === selKey)) setSelKey(null); }, [variants, selKey]);
+  const [country, setCountry] = useState(origin.country), [postal, setPostal] = useState(origin.postal);
+
+  const originBar = kind === "ltl" && (
+    <div className="card sim-origin">
+      <div className="origin-row">
+        <label className="field">Kraj startu<input value={country} maxLength={2} onChange={(e) => setCountry(e.target.value.toUpperCase())} onBlur={() => onOrigin({ country, postal })} placeholder="PL" /></label>
+        <label className="field">Kod pocztowy startu<input value={postal} onChange={(e) => setPostal(e.target.value)} onBlur={() => onOrigin({ country, postal })}
+                                                          onKeyDown={(e) => { if (e.key === "Enter") onOrigin({ country, postal }); }} placeholder="np. 62-800" /></label>
+        <p className="small muted">Start pojazdu jest opcjonalny: dojazd na pierwszy załadunek to puste kilometry w kosztach. Bez kodu liczymy od pierwszego załadunku.</p>
+      </div>
+      {meta?.origin_note && <div className="alert warn"><AlertTriangle size={14} /> {meta.origin_note}</div>}
+    </div>
+  );
+
+  let body;
+  if (error) body = <div className="alert warn">{error}</div>;
+  else if (!aid) body = <div className="card"><div className="empty">Najpierw wczytaj oferty w zakładce „Dane”.</div></div>;
+  else if (loading && !ranking) body = <div className="card"><div className="empty">Szukanie najlepszych doładunków i wyznaczanie tras po drogach…</div></div>;
+  else if (!variants.length) {
+    body = (
+      <div className="card"><div className="empty">
+        {kind === "ftl" && !meta?.ftl_allowed ? "Wyszukiwanie FTL jest wyłączone w ustawieniach („Zestaw i oferty” → „Łącz też oferty FTL”)."
+          : kind === "ftl" && !meta?.n_ftl ? "Wśród ofert nie ma FTL (typ FTL albo więcej niż 11,9 LDM)."
+          : kind === "ftl" ? "Żaden wariant z FTL nie spełnia warunków. Ceny szacunkowe nie dotyczą FTL, więc oferty FTL bez ceny są pomijane. Sprawdź limit odchylenia i daty."
+          : "Nie znaleziono doładunków spełniających warunki. Potrzeba co najmniej 2 ofert z ceną, a ich trasy muszą mieścić się w limicie odchylenia - spróbuj go zwiększyć w ustawieniach."
+            + (meta?.windows ? " Okna czasowe są włączone: warianty muszą mieścić się w terminach z ofert (oferty z datami w przeszłości się nie zmieszczą)." : "")}
+      </div></div>
+    );
+  } else {
+    body = (
+      <>
+        {ranking?.estimated && <div className="alert warn">Silnik tras jest niedostępny - ranking jest szacunkowy (linia prosta × 1,3). Sprawdź ustawienia silnika tras.</div>}
+        {ranking?.truncated && <div className="alert info">Przy tylu ofertach sprawdzono najlepsze kombinacje, a nie wszystkie możliwe (limit czasu obliczeń). Zawęź dane albo zwiększ „Maks. odchylenie”.</div>}
+        <div className="card">
+          <div className="table-scroll">
+            <table className="grid sim-grid ranking">
+              <thead><tr><th>#</th><th>Zlecenia</th><th>Zleceniodawcy</th><th className="r">Zysk</th><th className="r">Zysk/dzień</th><th className="r">Przychód</th><th className="r">Koszty</th>
+                <th className="r">Km</th><th className="r">Puste</th><th className="r">Dni</th><th className="r">LDM</th><th>Harmonogram</th></tr></thead>
+              <tbody>
+                {variants.map((v) => (
+                  <tr key={v.key} className={v.key === sel?.key ? "sel" : ""} onClick={() => setSelKey(v.key)} tabIndex={0} aria-selected={v.key === sel?.key}
+                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelKey(v.key); } }}>
+                    <td className="strong">{v.rank}</td><td className="strong">{v.order_ids.join(" + ")}</td><td>{v.clients.join(", ") || "—"}</td>
+                    <td className={`r strong ${v.profit > 0 ? "pos" : "neg"}`}>{fmtInt(v.profit)}</td><td className="r">{fmtInt(v.profit_per_day)}</td>
+                    <td className="r">{fmtInt(v.revenue)}</td><td className="r">{fmtInt(v.cost)}</td><td className="r">{fmtInt(v.km)}</td><td className="r">{fmtInt(v.empty_km)}</td>
+                    <td className="r">{fmtDec1(v.days)}</td><td className="r">{fmtDec1(v.ldm)}</td><td className={`small ${v.feasible ? "" : "neg"}`}>{v.schedule}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        {sel && aid && analysis && <Detail v={sel} aid={aid} kind={kind} orders={analysis.orders} onBan={() => onBan(sel.key)} onSend={() => onSend(sel)} />}
+      </>
+    );
+  }
+
+  return (
+    <div className="sim-variants">
+      {originBar}
+      {banned.length > 0 && (
+        <div className="alert info">Usunięte warianty: {banned.join("; ")}.{" "}
+          <button className="link-btn" onClick={onRestore}><RotateCcw size={12} /> Przywróć wszystkie</button></div>
+      )}
+      {body}
+    </div>
+  );
+}

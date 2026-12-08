@@ -50,6 +50,15 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   `s_dpre/s_dgeo2/s_dvar/s_dagg` (w `sanitize`); dokładność `s_ncheck` = 10/20/40. Jeden model odpoczynku tygodniowego: `s_wrest` (h) liczy i harmonogram,
   i koszty (`costs.weekly_rest_days`, pełne doby). Sekcja „Techniczne” (silnik tras, adres Valhalli, klucz ORS) tylko dla administratora lub trybu bez kont.
   Kontrolki w ukrytych sekcjach tracą stan w sesji - dlatego pola szczegółowe duplikatów są zawsze rysowane (wyszarzone dla poziomów gotowych).
+- **Symulator w React (w budowie, `/symulator` w aplikacji 8502)** - stopniowe przenoszenie Symulatora ze Streamlita. Przełącznik „Symulator | Kalkulator” w pasku
+  (`App.tsx`, adres `/` albo `/symulator`; SPA fallback API). Logika w `ltl/sim_service.py` (`SimService`: ustawienia, `parse`, `analyze`, `search`, mapa wariantu; analiza
+  trzymana w pamięci serwera pod `analysis_id`, wygasa -> 410) + `ltl/pipeline.analyze_orders` (cała kwalifikacja zleceń bez UI) + endpointy `api/sim.py` (`/api/sim/*`;
+  modele body na poziomie modułu - przy `from __future__ import annotations` FastAPI nie widzi klas lokalnych). Panel ustawień jest **generowany ze schematu**
+  `settings.settings_ui()` (etykiety, podpowiedzi, zakresy z `SPEC`, `when` = pole aktywne warunkowo) - nowe ustawienie dopisz tam i w `SPEC`. Front: `web/src/sim/`
+  (`SimApp` stan i etapy, `useSimSettings` autozapis z szkicem, `SettingsPanel`, `DataStage`, `OrdersStage` z edycją liczb w komórkach, `VariantsStage`, `SimMap`
+  (lazy), `SendDialog` -> nowa trasa w Kalkulatorze). Test: `tests/e2e/test_simulator.py` + `tests/test_api.py` (`sim`). **Jeszcze tylko w Streamlicie**: punkty dodatkowe
+  i własne ładunki, data wyjazdu, edycja kodów bez lokalizacji, historia ofert, zapisane tabele, mapa z szarymi wariantami. Streamlit zostaje do czasu przeniesienia reszty;
+  `calculator.py` ma własną kopię kwalifikacji (docelowo użyje `analyze_orders`).
 - **Widoki tabeli** (`table_views`, `/api/views`): kolumny, filtry, sortowanie, rozmiar strony zapisane per konto (w trybie otwartym per imię),
   jeden widok startowy. **Eksport**: `GET /api/vehicles/{id}/export.xlsx` (`ltl/export.py`: arkusze „Trasy i zlecenia”, „Podsumowanie”,
   „Płatne odcinki”) i CSV bieżącego widoku po stronie przeglądarki.

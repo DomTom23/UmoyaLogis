@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Bell, CalendarDays, HelpCircle, Inbox, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, Truck, User, Users } from "lucide-react";
+import { Bell, CalendarDays, Calculator, HelpCircle, Inbox, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, Truck, User, Users } from "lucide-react";
 import { ApiError, api, setApiUser } from "./api";
 import { AccountsDialog, PasswordDialog } from "./AccountsDialog";
 import { AddDialog } from "./AddDialog";
@@ -19,6 +19,7 @@ import type { PaidSection, RouteSheet, Scope } from "./types";
 const MapTab = lazy(() => import("./MapTab").then((m) => ({ default: m.MapTab })));
 const RouteEditor = lazy(() => import("./RouteEditor").then((m) => ({ default: m.RouteEditor })));
 const CompareDialog = lazy(() => import("./CompareDialog").then((m) => ({ default: m.CompareDialog })));
+const SimApp = lazy(() => import("./sim/SimApp").then((m) => ({ default: m.SimApp })));
 const Loading = () => <div className="empty">Ładowanie widoku…</div>;
 
 function usePersisted<T>(key: string, init: T): [T, (v: T) => void] {
@@ -49,6 +50,14 @@ export default function App() {
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [userMenu, setUserMenu] = useState(false);
+  // dwa moduły w jednej aplikacji: Kalkulator (trasy, adres /) i Symulator (wyszukiwanie doładunków, adres /symulator)
+  const [mode, setMode] = useState<"calc" | "sim">(location.pathname.startsWith("/symulator") ? "sim" : "calc");
+  const goMode = useCallback((m: "calc" | "sim") => { history.pushState({}, "", m === "sim" ? "/symulator" : "/"); setMode(m); }, []);
+  useEffect(() => {
+    const onPop = () => setMode(location.pathname.startsWith("/symulator") ? "sim" : "calc");
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   const toast = useCallback((level: Toast["level"], text: string) => {
     const id = Date.now() + Math.random();
@@ -63,7 +72,7 @@ export default function App() {
   const config = useQuery({ queryKey: ["config", fmt], queryFn: () => api.config(fmt || undefined), enabled: authed });
   const effFmt = config.data?.format ?? fmt;
   const needName = scope === "personal" && !account && !user.trim();
-  const vehicles = useQuery({ queryKey: ["vehicles", scope, user], queryFn: () => api.vehicles(scope), enabled: authed && !needName,
+  const vehicles = useQuery({ queryKey: ["vehicles", scope, user], queryFn: () => api.vehicles(scope), enabled: authed && !needName && mode === "calc",
     refetchInterval: 15000 });
   const vehicleList = vehicles.data ?? [];
   const vid = vehicleList.find((v) => v.id === vehicleId)?.id ?? vehicleList[0]?.id ?? null;
@@ -71,7 +80,7 @@ export default function App() {
   const fleet = useQuery({
     queryKey: ["fleet", vid, scope, user, effFmt, selStr],
     queryFn: () => api.fleet(vid!, scope, effFmt, selStr),
-    enabled: authed && !needName && vid !== null && !!config.data,
+    enabled: authed && !needName && vid !== null && !!config.data && mode === "calc",
     // poprzednie dane zostają na ekranie tylko przy odświeżeniu tego samego auta i trybu (nie pokazujemy tras z innego trybu/auta)
     placeholderData: (prev, prevQuery) => (prevQuery && prevQuery.queryKey[1] === vid && prevQuery.queryKey[2] === scope && prevQuery.queryKey[3] === user ? prev : undefined),
     refetchInterval: 8000,                                    // zmiany innych osób (praca grupowa) pojawiają się same
@@ -80,7 +89,7 @@ export default function App() {
   const rows = useMemo(() => buildRows(routes), [routes]);
   const vehicle = vehicleList.find((v) => v.id === vid);
 
-  useEffect(() => { document.title = "Kalkulator - Symulator tras LTL"; }, []);
+  useEffect(() => { document.title = `${mode === "sim" ? "Symulator" : "Kalkulator"} - Symulator tras LTL`; }, [mode]);
   // konto ma własny format ustawień: po zalogowaniu (zmianie konta) przełączamy się na niego
   useEffect(() => { if (account) setFmt(account.format_name); }, [account?.username]);   // eslint-disable-line react-hooks/exhaustive-deps
   // strona /login otwarta przez zalogowanego (np. z linku w Symulatorze): wróć od razu pod adres z ?next=
@@ -206,14 +215,20 @@ export default function App() {
     <div className="shell">
       <header className="topbar">
         <div className="top-left">
-          <a className="back-link" href={calcUrl} title="Wróć do Symulatora (wyszukiwanie doładunków)"><ArrowLeft size={16} /> Symulator</a>
-          <div className="top-title"><Search size={16} /> <b>Trasy/Zlecenia</b></div>
+          <nav className="seg modes" aria-label="Moduły">
+            <button className={mode === "sim" ? "on" : ""} aria-current={mode === "sim" ? "page" : undefined} onClick={() => goMode("sim")}
+                    title="Symulator: wyszukiwanie doładunków z ofert giełdowych"><Calculator size={15} /> Symulator</button>
+            <button className={mode === "calc" ? "on" : ""} aria-current={mode === "calc" ? "page" : undefined} onClick={() => goMode("calc")}
+                    title="Kalkulator: układanie tras, warianty, koszty i marża"><Search size={15} /> Kalkulator</button>
+          </nav>
         </div>
         <div className="top-right">
-          <div className="seg" title="Praca osobista widoczna jest tylko dla Ciebie (po imieniu); grupowa - dla całej firmy.">
-            <button className={scope === "personal" ? "on" : ""} onClick={() => setScope("personal")}>Osobista</button>
-            <button className={scope === "group" ? "on" : ""} onClick={() => setScope("group")}>Grupowa</button>
-          </div>
+          {mode === "calc" && (
+            <div className="seg" title="Praca osobista widoczna jest tylko dla Ciebie (po imieniu); grupowa - dla całej firmy.">
+              <button className={scope === "personal" ? "on" : ""} onClick={() => setScope("personal")}>Osobista</button>
+              <button className={scope === "group" ? "on" : ""} onClick={() => setScope("group")}>Grupowa</button>
+            </div>
+          )}
           {account ? (
             <div className="pop-wrap">
               <button className="user-chip" onClick={() => setUserMenu(!userMenu)} title="Konto">
@@ -239,6 +254,11 @@ export default function App() {
         </div>
       </header>
 
+      {mode === "sim" ? (
+        <Suspense fallback={<main className="page"><Loading /></main>}>
+          <SimApp fmt={effFmt} toast={toast} onFormatChange={setFmt} streamlitUrl={calcUrl} />
+        </Suspense>
+      ) : (
       <main className="page">
         <nav className="crumbs"><a>Pulpit</a> <span>/</span> Trasy/Zlecenia</nav>
         <div className="page-head">
@@ -298,6 +318,7 @@ export default function App() {
             </>
           )}
       </main>
+      )}
 
       {drawer && config.data && (
         <RouteDrawer route={drawer} config={config.data} fmt={effFmt} scope={scope} canPersonal={!!account || !!user.trim()}
