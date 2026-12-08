@@ -356,3 +356,4 @@ table.sim-grid { table-layout: auto; width: 100%; min-width: 1080px; }
 .field .sim-check input[type=checkbox], .sim-check input[type=checkbox] { width: auto; flex: none; margin: 0; }
 .sim-grid td { padding-top: 7px; padding-bottom: 7px; } .sim-grid .dates input { font-size: 12px; }
 @media (max-width: 640px) { .sim-tabbar .tabs { flex: 1 1 100%; } .ws-status { margin-bottom: 6px; } }
+.rules .mini tr.incomplete td { background: #fff7ed; }

@@ -137,8 +137,10 @@ class SimService:
     def _values(self, fmt: str) -> tuple[dict, list | None]:
         """Wartości ustawień formatu (z wspólnymi) i reguły cen szacunkowych."""
         glob = load_global(self.store)
-        vals = runtime.format_values(self.store.get_format(fmt), glob)
-        vals["s_bodies"] = [b for b in vals["s_bodies"] if b in ALL_BODIES] if vals.get("s_bodies") else list(DEFAULT_BODIES)
+        raw = self.store.get_format(fmt) or {}
+        vals = runtime.format_values(raw, glob)
+        # nadwozia: format bez tego ustawienia dostaje domyślne, ale świadomie pusta lista zostaje pusta (brak ograniczenia)
+        vals["s_bodies"] = [b for b in vals["s_bodies"] if b in ALL_BODIES] if "s_bodies" in raw else list(DEFAULT_BODIES)
         return vals, glob.get(RULES_KEY)
 
     def params(self, fmt: str | None) -> SimParams:
@@ -167,9 +169,9 @@ class SimService:
         self.store.save_format(name, {k: merged[k] for k in FORMAT_KEYS})
         glob = load_global(self.store)
         new_glob = global_part(sanitize({**glob, **{k: v for k, v in changes.items() if k in GLOBAL_KEYS}}, DEFAULT_BODIES, ALL_BODIES))
-        if rules is not None:
-            valid = frame_to_rules(pd.DataFrame(rules, columns=list(rules_to_frame(DEFAULT_RULES).columns)))
-            new_glob[RULES_KEY] = rules_to_frame(valid).to_dict("records")
+        if rules is not None:           # zapisujemy też niekompletne wiersze (edytor ich nie gubi); do obliczeń `build_params` pomija je
+            rec = pd.DataFrame(rules, columns=list(rules_to_frame(DEFAULT_RULES).columns))
+            new_glob[RULES_KEY] = rec.astype(object).where(rec.notna(), None).to_dict("records")
         elif glob.get(RULES_KEY) is not None:
             new_glob[RULES_KEY] = glob[RULES_KEY]
         if new_glob != global_part(sanitize(glob)):

@@ -16,6 +16,7 @@ import type { Fx, ParseResult, PointRow, SimOrder, SimVariant } from "./types";
 type Stage = "dane" | "zlecenia" | "ltl" | "ftl";
 type Notify = (level: "ok" | "warn" | "err", text: string) => void;
 
+const NO_POINTS: PointRow[] = [];
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const FX_LABEL: Record<keyof Fx, string> = { pln: "PLN", gbp: "GBP", chf: "CHF" };
 
@@ -40,7 +41,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
   const stage: Stage = chosen ?? (base.length ? "zlecenia" : "dane");
   const removed = ws?.removed ?? [];
   const banned = ws?.banned ?? [];
-  const points = ws?.points ?? [];
+  const points = ws?.points ?? NO_POINTS;
 
   // kwalifikacja zleceń: od nowa po zmianie danych, usunięciach albo ustawień wpływających na wyniki
   const analysis = useQuery({
@@ -82,7 +83,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
     work.update({ base: orders, removed: [], banned: [], ...extra });
     go("zlecenia");
   };
-  const submit = async (text: string, files: Upload[], append: boolean) => {
+  const submit = async (text: string, files: Upload[], append: boolean): Promise<boolean> => {
     setParsing(true);
     try {
       await sim.flushNow();                                           // ustawienia (np. kurs walut) muszą być już na serwerze
@@ -95,8 +96,10 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
           work.update({ base: res.orders, sources: [...ws.sources, ...res.sources], reparsable: ws.reparsable && res.reparsable, fx: ws.fx ?? fx });
           go("zlecenia");
         } else loadOrders(res.orders, { sources: res.sources, reparsable: res.reparsable, fx });
+        return true;
       }
     } catch (e) { toast("err", msg(e)); } finally { setParsing(false); }
+    return false;                                                  // nic nie wczytano: tekst i pliki zostają w polach
   };
   const reparse = async () => {
     if (!ws) return;

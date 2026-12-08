@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Download, Info, MapPin, Plus, RefreshCw, RotateCcw, Save, X } from "lucide-react";
 import { simApi } from "../api";
 import { fmtInt, plural } from "../format";
@@ -84,7 +84,7 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
   onEdit: (id: string, field: string, value: number | string | null) => void; onRemove: (id: string) => void; onRestore: () => void;
   onAdd: (o: Partial<SimOrder>) => void; onSaveTable: (name: string, overwrite: boolean) => Promise<void>; onRetryGeo: () => void; notify: Notify;
 }) {
-  const [q, setQ0] = useState("");
+  const [q, setQ] = useState("");
   const [show, setShow] = useState<"all" | "used" | "excluded">("all");
   const [noPrice, setNoPrice] = useState(false);
   const [clients, setClients] = useState<string[]>([]);
@@ -96,7 +96,7 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
   const [overwrite, setOverwrite] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "id", desc: false });
   const [limit, setLimit] = useState(PAGE);
-  const setQ = (v: string) => { setQ0(v); setLimit(PAGE); };
+  useEffect(() => setLimit(PAGE), [q, show, noPrice, clients, fromCodes, toCodes]);
   const orders = useMemo(() => result?.orders ?? [], [result]);
   const allClients = useMemo(() => [...new Set(orders.map((o) => o.client).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pl")), [orders]);
   const rows = useMemo(() => {

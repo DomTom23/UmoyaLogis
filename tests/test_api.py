@@ -577,3 +577,24 @@ def test_sim_accounts_isolation_limits_and_hostile_input(sim_client, monkeypatch
 def test_security_headers_on_api_responses(client):
     r = client[0].get("/api/session")
     assert r.headers["x-content-type-options"] == "nosniff" and r.headers["x-frame-options"] == "SAMEORIGIN" and r.headers["referrer-policy"] == "same-origin"
+
+
+def test_sim_bodies_default_and_explicit_empty(sim_client):
+    from ltl.eligibility import DEFAULT_BODIES
+    c = sim_client[0]
+    assert c.get("/api/sim/settings").json()["values"]["s_bodies"] == list(DEFAULT_BODIES)     # format bez ustawienia: domyślne nadwozia
+    assert c.put("/api/sim/settings", json={"values": {"s_bodies": []}}).json()["values"]["s_bodies"] == []   # świadomie puste zostaje puste
+    assert c.get("/api/sim/settings").json()["values"]["s_bodies"] == []
+
+
+def test_sim_incomplete_rule_rows_are_kept_in_editor_but_ignored_in_calculations(sim_client):
+    from ltl.sim_service import build_params
+    c, store, _ = sim_client
+    rules = c.get("/api/sim/settings").json()["rules"]
+    cols = c.get("/api/sim/settings").json()["rule_columns"]
+    empty = {cols[0]: True, cols[1]: "", cols[2]: "z kraju", cols[3]: "", cols[4]: 0, cols[5]: 0, cols[6]: ""}
+    saved = c.put("/api/sim/settings", json={"rules": rules + [empty]}).json()["rules"]
+    assert len(saved) == len(rules) + 1                                        # nowy, jeszcze pusty wiersz nie znika z edytora
+    from ltl.sim_service import SimService
+    p = SimService(store).params(None)
+    assert len(p.rules) == len([r for r in rules if r[cols[3]] and r[cols[4]]])        # a obliczenia go pomijają

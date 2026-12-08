@@ -14,7 +14,7 @@ const toBase64 = (f: File) => new Promise<string>((resolve, reject) => {
 export function DataStage({ settings, busy, hasData, report, onChangeImport, onSubmit, onExample, onClear }: {
   settings: SimSettings; busy: boolean; hasData: boolean; report: ParseResult | null;
   onChangeImport: (changes: Record<string, unknown>) => void;
-  onSubmit: (text: string, files: Upload[], append: boolean) => void;
+  onSubmit: (text: string, files: Upload[], append: boolean) => Promise<boolean>;
   onExample: () => Promise<string>; onClear: () => void;
 }) {
   const [text, setText] = useState("");
@@ -25,8 +25,7 @@ export function DataStage({ settings, busy, hasData, report, onChangeImport, onS
 
   const submit = async (append: boolean) => {
     const uploads = await Promise.all(files.map(async (f) => ({ name: f.name, data: await toBase64(f) })));
-    onSubmit(text, uploads, append);
-    setText(""); setFiles([]); if (input.current) input.current.value = "";
+    if (await onSubmit(text, uploads, append)) { setText(""); setFiles([]); if (input.current) input.current.value = ""; }
   };
 
   return (

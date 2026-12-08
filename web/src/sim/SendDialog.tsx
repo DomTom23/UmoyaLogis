@@ -24,6 +24,10 @@ export function SendDialog({ variant, fmt, onClose, onDone }: {
     if (vid === null) return;
     setBusy(true); setError("");
     try {
+      const pool = await api.pool(fmt);                       // pulę wyszukiwania mogła zmienić inna karta tego samego formatu
+      const have = new Set(pool.orders.map((o) => o.id));
+      const missing = variant.order_ids.filter((i) => !have.has(i));
+      if (missing.length) throw new Error(`Zleceń ${missing.join(", ")} nie ma już w puli wyszukiwania (dane zmieniono w innej karcie). Przelicz wyniki i spróbuj ponownie.`);
       const created = await api.createRoute(vid, scope);
       await api.addOrders(created.variant_id, 1, variant.order_ids, [], fmt, scope);
       const v = vehicles.data?.find((x) => x.id === vid);

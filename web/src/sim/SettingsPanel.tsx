@@ -81,6 +81,7 @@ function Field({ f, values, onChange }: { f: SimField; values: Values; onChange:
   return null;
 }
 
+const ruleOk = (r: Rule, country: string, rate: string) => String(r[country] ?? "").trim() !== "" && Number(r[rate]) > 0;
 const cellNum = (v: Rule[string]): string | number => (typeof v === "number" || typeof v === "string" ? v : "");
 
 /** Tabela reguł cen szacunkowych (stawka EUR/LDM i minimum dla kraju załadunku / rozładunku, z wyjątkami tras). */
@@ -96,7 +97,7 @@ function RulesEditor({ settings, onRules }: { settings: SimSettings; onRules: (r
           <thead><tr><th>Akt.</th><th>Reguła</th><th>Kierunek</th><th>Kraj</th><th>EUR/LDM</th><th>Min. EUR</th><th>Wyjątki</th><th /></tr></thead>
           <tbody>
             {rules.map((r, i) => (
-              <tr key={i}>
+              <tr key={i} className={ruleOk(r, c3, c4) ? "" : "incomplete"} title={ruleOk(r, c3, c4) ? undefined : "Wiersz pominięty w obliczeniach: uzupełnij kraj i stawkę EUR/LDM."}>
                 <td><input type="checkbox" checked={Boolean(r[c0])} onChange={(e) => set(i, c0, e.target.checked)} aria-label="Aktywna" /></td>
                 <td><input value={String(r[c1] ?? "")} onChange={(e) => set(i, c1, e.target.value)} aria-label="Nazwa reguły" /></td>
                 <td><select value={String(r[c2] ?? "")} onChange={(e) => set(i, c2, e.target.value)} aria-label="Kierunek">
