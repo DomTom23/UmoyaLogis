@@ -1,4 +1,4 @@
-"""Konta użytkowników i sesje logowania - wspólne dla Kalkulatora (Streamlit) i Workspace (React/API).
+"""Konta użytkowników i sesje logowania - wspólne dla Symulatora (Streamlit) i Kalkulatora (React/API).
 
 * Hasła: scrypt z solą (biblioteka standardowa), porównanie w stałym czasie.
 * Sesja: losowy token w ciasteczku ``ltl_session`` (w bazie tylko jego skrót SHA-256). Ciasteczka nie rozróżniają portów, więc

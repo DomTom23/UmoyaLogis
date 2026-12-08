@@ -1,4 +1,4 @@
-"""Symulator Tras LTL - strona „Kalkulator” (wyszukiwanie doładunków). Uruchamia ją app.py (streamlit run app.py)."""
+"""Symulator Tras LTL - strona „Symulator” (wyszukiwanie doładunków). Uruchamia ją app.py (streamlit run app.py)."""
 from __future__ import annotations
 
 import dataclasses
@@ -219,7 +219,7 @@ with st.sidebar:
 
     # 1. koszty i ceny: WSPÓLNE dla wszystkich kont i formatów (dotyczą firmy, nie osoby)
     with st.expander("💶 Koszty i ceny (wspólne dla wszystkich)", expanded=True):
-        st.caption("Te ustawienia są jedne dla całej firmy: zmiana działa u wszystkich kont, we wszystkich formatach i w Workspace.")
+        st.caption("Te ustawienia są jedne dla całej firmy: zmiana działa u wszystkich kont, we wszystkich formatach i w Kalkulatorze.")
         fuel_price = st.number_input("Cena paliwa (EUR/l)", 0.5, 4.0, step=0.01, key="s_fuel")
         consumption = st.number_input("Spalanie (l/100 km)", 10.0, 60.0, step=0.5, key="s_cons")
         toll = st.number_input("Średnie myto (EUR/km)", 0.0, 1.0, step=0.01, key="s_toll")
@@ -400,7 +400,7 @@ with st.sidebar:
     provider = {"V": "valhalla", "O": "ors"}.get(str(provider_label)[:1], "none")
     if provider != "valhalla":
         valhalla_url = VALHALLA_URL
-    st.session_state["route_url_cur"] = valhalla_url      # Workspace (osobna strona) liczy trasy tym samym serwerem
+    st.session_state["route_url_cur"] = valhalla_url      # Kalkulator (osobna strona) liczy trasy tym samym serwerem
 
 _autosave_settings()
 
@@ -420,7 +420,7 @@ hero_slot = st.empty()          # nagłówek ze wskaźnikami; dopisujemy je na k
 with hero_slot:
     hero(HERO_TITLE, HERO_SUB)
 
-account_bar(("🧰 Otwórz Workspace", workspace_url()))
+account_bar(("🧰 Otwórz Kalkulator", workspace_url()))
 
 # etapy pracy: zakładki (wszystkie są zawsze „narysowane”, więc wpisane dane nie giną przy przełączaniu)
 tab_data, tab_orders, tab_start, tab_variants, tab_ftl = st.tabs(STAGES, key=STAGE_KEY, on_change="rerun")
@@ -706,7 +706,7 @@ def _no_data_tabs(reason: str, tabs: tuple = ()) -> None:
             empty_state("📥", reason)
 
 
-# ------------------------------------------------------------ współpraca z Workspace (osobna aplikacja)
+# ------------------------------------------------------------ współpraca z Kalkulatorem (osobna aplikacja)
 # ------------------------------------------------ usuwanie zleceń i wariantów z wyszukiwania (do końca danej analizy)
 def _removed_state(aid) -> dict:
     """Co użytkownik usunął z wyszukiwania w bieżącej analizie: numery zleceń i warianty (zestaw zleceń). Nowa analiza = czysta lista."""
@@ -743,7 +743,7 @@ def _stop_early() -> None:
 
 
 def _save_pool(df: pd.DataFrame) -> None:
-    """Zlecenia z bieżącego wyszukiwania zapisujemy w bazie (pod nazwą formatu konta) - Workspace dodaje z nich zlecenia do tras.
+    """Zlecenia z bieżącego wyszukiwania zapisujemy w bazie (pod nazwą formatu konta) - Kalkulator dodaje z nich zlecenia do tras.
     Zapis tylko po zmianie zestawu zleceń lub cen."""
     sig = (st.session_state.get("fmt_active"), tuple(df["id"]), tuple(df["price_eur"].round(2)))
     if st.session_state.get("ws_pool_sig") != sig:
@@ -1392,7 +1392,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                    f"({ev['days']:.1f} dnia × {day_cost:,.0f} EUR; {handling_h:g} h na każdy załadunek i rozładunek). Naczepa: maks. {v.peak_ldm:.1f} LDM, "
                    f"{v.peak_weight_t:.1f} t.")
 
-        with st.expander("🧰 Wyślij ten wariant do Workspace (trasa auta do dalszej edycji)"):
+        with st.expander("🧰 Wyślij ten wariant do Kalkulatora (trasa auta do dalszej edycji)"):
             send_variant_ui(_store(), v, orders_opt, key=str(abs(hash((vkey, kind))) % 10 ** 8))
         if route.notes:
             st.info("Trasę wyznaczono po uproszczeniu zapytania (" + "; ".join(route.notes) + ") - sprawdź przebieg na mapie.")

@@ -62,8 +62,8 @@ export function AddDialog({ routes, fmt, defaultRouteId, onClose, onSubmit }: Pr
         {tab === "pool" ? (
           <>
             <input className="search" placeholder="Szukaj (nr, zleceniodawca, kod, miasto)" value={q} onChange={(e) => setQ(e.target.value)} />
-            {pool && pool.length === 0 && <p className="muted small">Brak zleceń. Wczytaj oferty i wyszukaj doładunki w Kalkulatorze - lista pojawi się tu sama{savedAt ? "" : "."}</p>}
-            {savedAt && <p className="small muted">Pula z wyszukiwania w Kalkulatorze: {savedAt.replace("T", " ")}</p>}
+            {pool && pool.length === 0 && <p className="muted small">Brak zleceń. Wczytaj oferty i wyszukaj doładunki w Symulatorze - lista pojawi się tu sama{savedAt ? "" : "."}</p>}
+            {savedAt && <p className="small muted">Pula z wyszukiwania w Symulatorze: {savedAt.replace("T", " ")}</p>}
             <div className="pool-list">
               {list.map((o) => {
                 const used = inRoute.has(o.id);

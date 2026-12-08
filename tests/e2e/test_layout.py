@@ -1,4 +1,4 @@
-"""Układ Workspace: brak poziomego przewijania strony i ucinania tekstu w typowych szerokościach okna (telefon, tablet, laptop)."""
+"""Układ Kalkulatora: brak poziomego przewijania strony i ucinania tekstu w typowych szerokościach okna (telefon, tablet, laptop)."""
 
 OVERFLOW_JS = """() => {
   const vw = window.innerWidth, bad = [];

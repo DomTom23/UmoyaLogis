@@ -1,4 +1,4 @@
-"""Usługa Workspace dla API (React): lista tras auta z tabelą w układzie arkusza, edycje z kontrolą wersji, dane mapy.
+"""Usługa Kalkulatora dla API (React): lista tras auta z tabelą w układzie arkusza, edycje z kontrolą wersji, dane mapy.
 
 Bez zależności od Streamlita i FastAPI - tylko ``ltl``. Interfejs HTTP to ``api/app.py``."""
 from __future__ import annotations

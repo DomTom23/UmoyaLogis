@@ -122,7 +122,7 @@ def empty_state(icon: str, message: str) -> None:
 
 
 def workspace_url() -> str:
-    """Adres Workspace w React (port 8502 na tym samym serwerze co Kalkulator). Można wymusić zmienną WORKSPACE_URL."""
+    """Adres Kalkulatora w React (port 8502 na tym samym serwerze co Symulator). Można wymusić zmienną WORKSPACE_URL."""
     import os
     env = os.environ.get("WORKSPACE_URL", "").strip()
     if env:
@@ -136,7 +136,7 @@ def workspace_url() -> str:
 
 
 def current_app_url() -> str:
-    """Adres tej aplikacji w przeglądarce (do powrotu po zalogowaniu w Workspace)."""
+    """Adres tej aplikacji w przeglądarce (do powrotu po zalogowaniu w Kalkulatorze)."""
     try:
         host = str(st.context.headers.get("Host", "")) or "localhost:8501"
         proto = str(st.context.headers.get("X-Forwarded-Proto", "")) or "http"
@@ -146,8 +146,8 @@ def current_app_url() -> str:
 
 
 def account_bar(workspace_link: tuple[str, str] | None = None) -> None:
-    """Jeden rząd nad stroną: nazwa zalogowanego konta, wylogowanie (obsługuje API na porcie Workspace) i opcjonalny link
-    ``(etykieta, adres)`` do nowego Workspace."""
+    """Jeden rząd nad stroną: nazwa zalogowanego konta, wylogowanie (obsługuje API na porcie Kalkulatora) i opcjonalny link
+    ``(etykieta, adres)`` do nowego Kalkulatora."""
     from urllib.parse import quote
     acct = st.session_state.get("account")
     if not acct and not workspace_link:
@@ -158,7 +158,7 @@ def account_bar(workspace_link: tuple[str, str] | None = None) -> None:
         c2.link_button("Wyloguj", f"{workspace_url()}/api/logout?next={quote(current_app_url(), safe='')}", width="stretch")
     if workspace_link:
         c3.link_button(workspace_link[0], workspace_link[1], width="stretch",
-                       help="Workspace: lista tras z tabelą kosztów i marży (osobna aplikacja na porcie 8502 tego serwera).")
+                       help="Kalkulator: lista tras z tabelą kosztów i marży (osobna aplikacja na porcie 8502 tego serwera).")
 
 
 def go_to(stage_index: int) -> None:

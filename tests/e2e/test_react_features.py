@@ -1,4 +1,4 @@
-"""Workspace w React: kolejność punktów, punkty dodatkowe, dane zlecenia, punkty pośrednie na mapie, konflikt dwóch osób."""
+"""Kalkulator w React: kolejność punktów, punkty dodatkowe, dane zlecenia, punkty pośrednie na mapie, konflikt dwóch osób."""
 from tests.e2e.conftest import poll
 
 

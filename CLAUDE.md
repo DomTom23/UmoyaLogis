@@ -1,7 +1,7 @@
 # Symulator tras LTL (UmoyaLogis)
 
 Aplikacja Streamlit dla firmy transportowej: wczytuje oferty z giełd (Timocom, Trans.eu), szuka opłacalnych doładunków
-LTL (naczepa 13,6 LDM / 24 t), liczy trasy po drogach dla ciężarówek (Valhalla), a w osobnym **Workspace** pozwala układać
+LTL (naczepa 13,6 LDM / 24 t), liczy trasy po drogach dla ciężarówek (Valhalla), a w osobnym module **Kalkulator** pozwala układać
 trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są po polsku; zmienne i komentarze w kodzie też.
 
 ## Uruchamianie i testy
@@ -17,7 +17,10 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   `APP_PASSWORD` (opcjonalne wspólne hasło), `ORS_API_KEY`.
 - Test w przeglądarce: Playwright z Chromium; do trasowania bez serwera użyj atrapy `tests/fake_valhalla.py`.
 
-## Workspace w React (jedyny Workspace - starego panelu w Streamlicie już nie ma)
+## Kalkulator w React (jedyny Kalkulator - starego panelu w Streamlicie już nie ma)
+- **Nazwy modułów (użytkownik widzi)**: **Symulator** = Streamlit, port 8501 (`app.py`, `calculator.py`; wyszukiwanie doładunków) i **Kalkulator** = React + API,
+  port 8502 (`web/`, `api/`; układanie tras i warianty; dawniej „Workspace”). Nazwy w kodzie zostają dawne (`calculator.py`, `ltl/workspace.py`, `WorkspaceService`,
+  `workspace_url`, `WORKSPACE_PORT/URL`) - nie zmieniaj ich razem z tekstami interfejsu.
 - `api/app.py` - FastAPI (port 8502), używa `ltl/ws_service.py` (usługa bez frameworka) i `ltl/ws_eval.py` (wyliczenia wspólne
   ze Streamlitem). Tożsamość: nagłówek `X-User` (kodowany), zakres `scope=group|personal`; wersjonowanie: `version` w body, błąd 409.
 - `web/` - React + TypeScript (Vite), tabela `@tanstack/react-table` (drzewo trasa → zlecenia, filtry pod nagłówkami, edycja
@@ -28,7 +31,7 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   (<140 px) mają filtr bez ikon; sortuje klik w nagłówek. Nowe okna: zawsze `Esc` w `App.tsx` + test `test_layout.py`.
 - Uruchomienie dev: `uvicorn api.app:app --port 8502` oraz `cd web && npm ci && npm run dev` (proxy `/api` na 8502).
   Build: `cd web && npm run build` (API serwi `web/dist`). Testy API: `tests/test_api.py` (TestClient, bez serwera).
-- Pula zleceń z Kalkulatora trafia do bazy (`Store.save_pool`, klucz = nazwa formatu), skąd czyta ją API (`/api/pool`).
+- Pula zleceń z Symulatora trafia do bazy (`Store.save_pool`, klucz = nazwa formatu), skąd czyta ją API (`/api/pool`).
 - Docker: jeden kontener, dwa procesy (`scripts/start.sh`): Streamlit 8501 + uvicorn 8502 (wspólna baza SQLite).
 - **Konta i logowanie** (`ltl/accounts.py`, tabele `users`/`sessions`): hasła scrypt, sesja w ciasteczku `ltl_session` (host-only, więc
   wspólne dla portów 8501 i 8502). Tryby: `open` (brak kont i APP_PASSWORD), `setup` (brak kont, APP_PASSWORD = hasło do założenia
@@ -42,7 +45,7 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   `DELETE /api/users/{id}/pending`. Rola konta z rejestracji zawsze `user`; niezatwierdzone konto nie loguje się (osobny komunikat).
 - **Ustawienia** (`ltl/settings.py`, panel boczny `calculator.py`): osobiste per format (`FORMAT_KEYS`, autozapis w `settings_formats`) i **wspólne dla
   wszystkich kont i formatów** (`GLOBAL_KEYS`: koszty pojazdu, przeprawy, kursy PLN/GBP/CHF + reguły cen szacunkowych; baza `meta.global_settings`,
-  `Store.save_global_settings`, sesje wykrywają zmianę po `global_settings_rev`; pierwszy raz przejmują wartości formatu „Domyślny”). Workspace bierze je
+  `Store.save_global_settings`, sesje wykrywają zmianę po `global_settings_rev`; pierwszy raz przejmują wartości formatu „Domyślny”). Kalkulator bierze je
   przez `runtime.format_values(format, load_global(store))`. Duplikaty: poziom `s_dlevel` (Łagodny / Standard / Mocny / Własny, `DUP_PRESETS`) ustawia
   `s_dpre/s_dgeo2/s_dvar/s_dagg` (w `sanitize`); dokładność `s_ncheck` = 10/20/40. Jeden model odpoczynku tygodniowego: `s_wrest` (h) liczy i harmonogram,
   i koszty (`costs.weekly_rest_days`, pełne doby). Sekcja „Techniczne” (silnik tras, adres Valhalli, klucz ORS) tylko dla administratora lub trybu bez kont.
@@ -52,12 +55,12 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   „Płatne odcinki”) i CSV bieżącego widoku po stronie przeglądarki.
 - Zmiany wariantu w React idą kolejką z wersją zwracaną przez poprzednią zmianę (`mutate` w `App.tsx`) - nie obchodź jej, bo dwie szybkie
   zmiany tej samej osoby skończą się fałszywym konfliktem 409.
-- **Zakładka „Zlecenia z wyszukiwania”** (`OffersTab.tsx`): cała pula z Kalkulatora (`/api/pool`, tylko oferty spełniające warunki) z filtrami
+- **Zakładka „Zlecenia z wyszukiwania”** (`OffersTab.tsx`): cała pula z Symulatora (`/api/pool`, tylko oferty spełniające warunki) z filtrami
   i sortowaniem; „Dodaj” jedno kliknięcie do wybranej trasy (przez kolejkę `mutate`) albo do nowej. **Porównanie wariantów**
   (`CompareDialog.tsx`, `GET /api/routes/{id}/compare` = arkusze wszystkich wariantów trasy): tabela z najlepszym/najsłabszym w wierszu,
   zalety i wady, wykresy; otwierane z menu trasy i z panelu szczegółów.
 - **Edytor przebiegu trasy** (`RouteEditor.tsx`, okno z mapą jednej trasy; otwierany z menu trasy, z panelu „Przebieg trasy” i z zakładki Mapa):
-  jak w Kalkulatorze - przeciągnięcie fragmentu linii na inną drogę dodaje punkt pośredni (`/vias`), po czym trasa i koszty przeliczają się
+  jak w Symulatorze - przeciągnięcie fragmentu linii na inną drogę dodaje punkt pośredni (`/vias`), po czym trasa i koszty przeliczają się
   od razu; punkty przesuwa się przeciągnięciem, usuwa dwuklikiem/PPM; „Przelicz trasę ponownie” (`POST /variants/{id}/recalc`) czyści
   pamięć podręczną tras (np. po chwilowej awarii Valhalli). Zakładka Mapa to tylko podgląd wszystkich tras.
 - **Punkt startowy trasy** (`plan["start"]` = kraj/kod/miejscowość/współrzędne, `PUT /api/variants/{id}/start`, panel „Przebieg trasy” w szufladzie):
@@ -75,16 +78,16 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   online spoza kraju są odrzucane, cache jest czyszczony przy wczytaniu (`cache_report`), `set_manual` rzuca `ValueError`, a
   `ws_eval.heal_coordinates` liczy od nowa zapisane w planie punkty spoza kraju (Dortmund na Antarktydzie). Źródło `"baza"` = dokładne.
   Skrypt budujący nie podmienia bazy, gdy kody kontrolne (`postal.CHECKPOINTS`) odbiegają od właściwych miejsc.
-- Funkcje Workspace w React (API): kolejność punktów (`PUT /stops`), punkty dodatkowe (`/waypoints`), punkty pośrednie na mapie
+- Funkcje Kalkulatora w React (API): kolejność punktów (`PUT /stops`), punkty dodatkowe (`/waypoints`), punkty pośrednie na mapie
   (`/vias`: add_via/move_via/remove_via/reset), dane zlecenia (`PATCH /orders/{id}/data`), kopiowanie (`/copy`), czyszczenie (`/clear`).
 
 ## Struktura
 - `app.py` - tylko router: logowanie kontami (`ltl.accounts`), CSS i jedna strona (`st.navigation` z ukrytym menu). Nie dodawaj tu logiki.
-- `calculator.py` - strona **Kalkulator** (wyszukiwanie doładunków, etapy 1-4 w zakładkach; etap 4 „Warianty i trasa" to ranking + mapa
+- `calculator.py` - strona **Symulator** (wyszukiwanie doładunków, etapy 1-4 w zakładkach; etap 4 „Warianty i trasa" to ranking + mapa
   w jednej zakładce: wybrany wariant niebieski, pozostałe z tabeli szare i podpisane numerem `#` - `mapview.ghost_routes`).
   Szare trasy mają jasny obrys (widać je, gdy jadą prawie tą samą drogą co wybrana), a podpis `#` stoi tam, gdzie odbiegają od niej.
   **Usuwanie**: `st.session_state["removed"]` (per `analysis["id"]`: `orders`, `variants` = zestaw zleceń `a+b+c`) - usunięte zlecenia
-  wylatują z `orders` przed `_classify` (znikają też z puli Workspace), usunięte warianty są odfiltrowywane po `_search` (szukamy o tyle
+  wylatują z `orders` przed `_classify` (znikają też z puli Kalkulatora), usunięte warianty są odfiltrowywane po `_search` (szukamy o tyle
   więcej kandydatów, ile usunięto); sekcja „Usunięte z wyszukiwania" cofa zmiany. Callbacki `_remove_cb/_restore_cb` dostają `aid` przez `args`.
 - **FTL** (`eligibility.is_ftl`): typ „FTL" z oferty albo LDM > `FTL_MIN_LDM` (11,9) - niezależnie od typu z oferty. „Łącz też oferty FTL" (`s_ftl`)
   wyłączone = takie oferty są wykluczone (`exclusion` „FTL"). FTL bez ceny **nie dostaje ceny szacunkowej** (`pricing.apply_price_rules`).
@@ -93,11 +96,11 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   Ranking: LTL (zakładka 4, bez FTL) i **osobna zakładka 5 „Warianty FTL"** (warianty z co najmniej jednym FTL, `OptimizerParams.allow_single`
   dopuszcza wariant z jednym zleceniem); oba rysuje `render_ranking(tab, kind, ...)` w `calculator.py` (klucze widgetów z sufiksem `kind`, stan
   `ranked` / `ranked_ftl`). Własne ładunki z punktów dodatkowych nie są dzielone na FTL/LTL.
-- Workspace to osobna aplikacja: `api/app.py` + `web/` (patrz wyżej). Streamlit zostaje tylko z Kalkulatorem i linkami do niej.
+- Kalkulator to osobna aplikacja: `api/app.py` + `web/` (patrz wyżej). Streamlit zostaje tylko z Symulatorem i linkami do niej.
 - `ltl/` - cała logika bez zależności od interfejsu (to ma tak zostać): `optimizer`, `duplicates`, `pipeline`, `routing`,
   `route_edit`, `costs`, `schedule`, `geo`, `ingest`/`parsers`, `storage` (SQLite), `workspace` (model planu),
   `route_sheet` (tabela w układzie arkusza), `runtime` (koszty z formatu ustawień), `export`, `accounts`, `resources`.
-- `ltl/ui.py`, `ltl/send_ui.py` (wysyłanie wariantu do Workspace) - warstwa Streamlit. `ltl/map_component/` - komponent mapy Leaflet.
+- `ltl/ui.py`, `ltl/send_ui.py` (wysyłanie wariantu do Kalkulatora) - warstwa Streamlit. `ltl/map_component/` - komponent mapy Leaflet.
 - Dane: SQLite (`vehicles`, `routes`, `variants`, `settings_formats`, historia ofert…). Plany zapisuje się z kontrolą
   wersji (`save_variant(..., expected_version)`, `PlanConflict`) - nie obchodź jej.
 
@@ -116,7 +119,7 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
 
 ## Pułapki Streamlita (naprawdę nam się zdarzyły)
 - Jeśli kiedyś wrócą strony wielostronicowe: Streamlit usuwa stan kontrolek, których bieżąca strona nie rysuje (przed startem skryptu),
-  więc wartości trzeba zapamiętywać w zwykłym kluczu sesji (kiedyś robił to moduł `keepstate`, usunięty razem ze starym Workspace).
+  więc wartości trzeba zapamiętywać w zwykłym kluczu sesji (kiedyś robił to moduł `keepstate`, usunięty razem ze starym panelem Workspace).
 - Po `st.stop()` nie wolno dotykać `st.session_state` (rzuca ponownie `StopException`).
 - Pól w `st.form` nie ma w stanie sesji do czasu wysłania formularza. Przycisków i `data_editor` nie można ustawiać przez
   `session_state`.

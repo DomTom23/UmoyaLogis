@@ -1,4 +1,4 @@
-"""Zasoby wspólne dla stron aplikacji (Kalkulator i Workspace): baza, geokoder i pamięć podręczna tras.
+"""Zasoby wspólne dla stron aplikacji (Symulator i Kalkulator): baza, geokoder i pamięć podręczna tras.
 
 ``st.cache_resource`` daje jedną instancję na proces, więc obie strony korzystają z tych samych obiektów."""
 from __future__ import annotations

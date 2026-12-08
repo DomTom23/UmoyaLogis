@@ -1,6 +1,6 @@
-"""Kalkulator: wysyłanie wybranego wariantu do Workspace (jako nowa trasa auta albo nowy wariant istniejącej trasy).
+"""Symulator: wysyłanie wybranego wariantu do Kalkulatora (jako nowa trasa auta albo nowy wariant istniejącej trasy).
 
-Workspace to osobna aplikacja (React, port 8502); tu tylko zapisujemy dane do wspólnej bazy i linkujemy do niej."""
+Kalkulator to osobna aplikacja (React, port 8502); tu tylko zapisujemy dane do wspólnej bazy i linkujemy do niej."""
 from __future__ import annotations
 
 import pandas as pd
@@ -15,7 +15,7 @@ MODES = {"👤 Praca osobista": "personal", "👥 Praca grupowa": "group"}
 
 def _identity() -> tuple[str, str]:
     """(nazwa do podpisu i dyspozytora, klucz właściciela planów osobistych). Z kontem: nazwa i login; bez kont - puste
-    (praca osobista wymaga konta albo imienia wpisanego w Workspace)."""
+    (praca osobista wymaga konta albo imienia wpisanego w Kalkulatorze)."""
     acct = st.session_state.get("account")
     return (acct["display_name"], acct["username"].casefold()) if acct else ("", "")
 
@@ -28,8 +28,8 @@ def _vehicle_label(v, overview: dict) -> str:
 def send_variant_ui(store: Store, variant, orders: pd.DataFrame, key: str) -> None:
     vehicles = store.vehicles()
     if vehicles.empty:
-        st.caption("Aby wysłać wariant do Workspace, dodaj najpierw pojazdy w Workspace (przycisk „Pojazdy”).")
-        st.link_button("🧰 Otwórz Workspace", workspace_url())
+        st.caption("Aby wysłać wariant do Kalkulatora, dodaj najpierw pojazdy w Kalkulatorze (przycisk „Pojazdy”).")
+        st.link_button("🧰 Otwórz Kalkulator", workspace_url())
         return
     user, owner_key = _identity()
     modes = {k: v for k, v in MODES.items() if v == "group" or user}
@@ -63,9 +63,9 @@ def send_variant_ui(store: Store, variant, orders: pd.DataFrame, key: str) -> No
             return
         st.session_state[done_key] = ("success", f"Wysłano wariant do auta {names[vid].split(' · ')[0]}.")
 
-    st.button("🧰 Wyślij do Workspace", key=f"send_btn_{key}", on_click=do_send, type="primary")
+    st.button("🧰 Wyślij do Kalkulatora", key=f"send_btn_{key}", on_click=do_send, type="primary")
     if done_key in st.session_state:
         level, msg = st.session_state[done_key]
         getattr(st, level)(msg)
         if level == "success":
-            st.link_button("🧰 Otwórz Workspace", workspace_url())
+            st.link_button("🧰 Otwórz Kalkulator", workspace_url())

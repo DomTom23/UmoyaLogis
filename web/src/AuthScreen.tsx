@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "./api";
 import type { SessionInfo } from "./types";
 
-/** Adres powrotu po zalogowaniu (np. Kalkulator na innym porcie): tylko ta sama nazwa hosta albo ścieżka względna. */
+/** Adres powrotu po zalogowaniu (np. Symulator na innym porcie): tylko ta sama nazwa hosta albo ścieżka względna. */
 export function nextUrl(): string | null {
   const n = new URLSearchParams(location.search).get("next");
   if (!n) return null;

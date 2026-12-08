@@ -80,10 +80,10 @@ export default function App() {
   const rows = useMemo(() => buildRows(routes), [routes]);
   const vehicle = vehicleList.find((v) => v.id === vid);
 
-  useEffect(() => { document.title = "Trasy/Zlecenia - Symulator tras LTL"; }, []);
+  useEffect(() => { document.title = "Kalkulator - Symulator tras LTL"; }, []);
   // konto ma własny format ustawień: po zalogowaniu (zmianie konta) przełączamy się na niego
   useEffect(() => { if (account) setFmt(account.format_name); }, [account?.username]);   // eslint-disable-line react-hooks/exhaustive-deps
-  // strona /login otwarta przez zalogowanego (np. z linku w Kalkulatorze): wróć od razu pod adres z ?next=
+  // strona /login otwarta przez zalogowanego (np. z linku w Symulatorze): wróć od razu pod adres z ?next=
   useEffect(() => { if (authed && location.pathname === "/login") location.href = nextUrl() ?? "/"; }, [authed]);
 
   /** Wykonuje zmianę; konflikt wersji (ktoś zapisał wcześniej) = ostrzeżenie i odświeżenie. */
@@ -167,7 +167,7 @@ export default function App() {
   if (session.data && !authed) return <AuthScreen session={session.data} onDone={() => qc.invalidateQueries({ queryKey: ["session"] })} />;
 
   const drawer = routes.find((r) => r.route_id === drawerRoute);
-  // Kalkulator to osobna aplikacja (Streamlit, port 8501 - ten sam serwer); format ustawień przekazujemy w adresie
+  // Symulator to osobna aplikacja (Streamlit, port 8501 - ten sam serwer); format ustawień przekazujemy w adresie
   const calcBase = config.data?.calculator_url || `${location.protocol}//${location.hostname}:8501`;
   const calcUrl = `${calcBase.replace(/\/$/, "")}/?f=${encodeURIComponent(effFmt || "")}`;
 
@@ -206,7 +206,7 @@ export default function App() {
     <div className="shell">
       <header className="topbar">
         <div className="top-left">
-          <a className="back-link" href={calcUrl} title="Wróć do Kalkulatora (wyszukiwanie doładunków)"><ArrowLeft size={16} /> Kalkulator</a>
+          <a className="back-link" href={calcUrl} title="Wróć do Symulatora (wyszukiwanie doładunków)"><ArrowLeft size={16} /> Symulator</a>
           <div className="top-title"><Search size={16} /> <b>Trasy/Zlecenia</b></div>
         </div>
         <div className="top-right">
@@ -234,7 +234,7 @@ export default function App() {
           <select className="sel" value={effFmt} onChange={(e) => setFmt(e.target.value)} title="Format ustawień (koszty i silnik tras)">
             {(config.data?.formats ?? []).map((f) => <option key={f}>{f}</option>)}
           </select>
-          <button className="icon-btn outline" title="Koszty: paliwo, spalanie, myto i dzień pracy bierzemy z formatu ustawień Kalkulatora"><HelpCircle size={16} /></button>
+          <button className="icon-btn outline" title="Koszty: paliwo, spalanie, myto i dzień pracy bierzemy z formatu ustawień Symulatora"><HelpCircle size={16} /></button>
           <button className="icon-btn outline"><Bell size={16} /></button>
         </div>
       </header>

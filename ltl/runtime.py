@@ -1,7 +1,7 @@
 """Parametry obliczeń (koszty, harmonogram, silnik tras) budowane z ustawień zapisanych w formacie.
 
-Używa ich strona Workspace, która nie ma własnego panelu ustawień: koszty i silnik tras bierze z wybranego formatu
-ustawień (te same wartości, które Kalkulator zapisuje na bieżąco, gdy użytkownik je zmienia)."""
+Używa ich strona Kalkulatora, która nie ma własnego panelu ustawień: koszty i silnik tras bierze z wybranego formatu
+ustawień (te same wartości, które Symulator zapisuje na bieżąco, gdy użytkownik je zmienia)."""
 from __future__ import annotations
 
 import os

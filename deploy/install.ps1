@@ -99,6 +99,6 @@ Write-Host "Zadanie '$task' ustawione (kopie w $InstallDir\data\backups)."
 
 Step "Gotowe"
 $ip = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq "Up" } | Select-Object -First 1).IPv4Address.IPAddress
-Write-Host "Kalkulator na tym komputerze:  http://localhost:$Port      Workspace: http://localhost:$WorkspacePort" -ForegroundColor Green
-if ($ip) { Write-Host "Z innych komputerow w biurze:  Kalkulator http://${ip}:$Port   Workspace http://${ip}:$WorkspacePort   (nadaj serwerowi staly adres IP w routerze)" -ForegroundColor Green }
+Write-Host "Symulator na tym komputerze:  http://localhost:$Port      Kalkulator: http://localhost:$WorkspacePort" -ForegroundColor Green
+if ($ip) { Write-Host "Z innych komputerow w biurze:  Symulator http://${ip}:$Port   Kalkulator http://${ip}:$WorkspacePort   (nadaj serwerowi staly adres IP w routerze)" -ForegroundColor Green }
 Write-Host "Logi: docker compose logs -f app   |   Aktualizacja: ponownie uruchom ten skrypt"

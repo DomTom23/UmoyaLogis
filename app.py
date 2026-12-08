@@ -1,6 +1,6 @@
 """Symulator Tras LTL - aplikacja Streamlit.  Uruchomienie: streamlit run app.py
 
-To jest Kalkulator (calculator.py - wyszukiwanie doładunków). Workspace (auta, trasy, warianty) to osobna aplikacja
+To jest Symulator (calculator.py - wyszukiwanie doładunków). Kalkulator (auta, trasy, warianty) to osobna aplikacja
 w React z API (api/app.py, katalog web/), uruchamiana na porcie 8502; logowanie kontami jest wspólne."""
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from ltl.ui import current_app_url, inject_css, workspace_url
 st.set_page_config(page_title="Symulator Tras LTL", page_icon="🚛", layout="wide")
 inject_css()
 
-# logowanie: konta użytkowników (wspólne z Workspace - ciasteczko sesji obejmuje oba porty tego samego serwera)
+# logowanie: konta użytkowników (wspólne z Kalkulatorem - ciasteczko sesji obejmuje oba porty tego samego serwera)
 _acc = Accounts(resources.store())
 _mode = _acc.mode()
 _user = _acc.user_for_token(st.context.cookies.get(COOKIE)) if _mode == "login" else None
@@ -31,6 +31,6 @@ if _mode == "setup" or (_mode == "login" and _user is None):
     st.stop()
 st.session_state["account"] = _user          # None w trybie otwartym (brak kont i APP_PASSWORD)
 
-# jedna strona (Kalkulator); Workspace to osobna aplikacja (React, port 8502), do której prowadzi link w nagłówku
-page = st.navigation([st.Page("calculator.py", title="Kalkulator", icon="🧮", url_path="kalkulator", default=True)], position="hidden")
+# jedna strona (Symulator); Kalkulator to osobna aplikacja (React, port 8502), do której prowadzi link w nagłówku
+page = st.navigation([st.Page("calculator.py", title="Symulator", icon="🚛", url_path="symulator", default=True)], position="hidden")
 page.run()

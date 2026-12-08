@@ -1788,7 +1788,7 @@ def test_extra_pay_counts_only_for_cancelled_orders():
     assert v.revenue == 1300                                                       # wariant (koszty, zysk) liczy ten sam przychód
 
 
-# ---------------------------------------------------------------- Kalkulator (jedyna strona Streamlita)
+# ---------------------------------------------------------------- Symulator (jedyna strona Streamlita)
 def test_calculator_page_loads_and_saves_pool_for_workspace(tmp_path, monkeypatch):
     from pathlib import Path
     from streamlit.testing.v1 import AppTest
@@ -1805,9 +1805,9 @@ def test_calculator_page_loads_and_saves_pool_for_workspace(tmp_path, monkeypatc
     next(b for b in at.button if "Szukaj" in (b.label or "")).click()
     at.run()
     assert not at.exception, [e.value for e in at.exception]
-    pool, _ = Store().get_pool("Domyślny")                                   # zlecenia z wyszukiwania dla Workspace (React) w bazie
+    pool, _ = Store().get_pool("Domyślny")                                   # zlecenia z wyszukiwania dla Kalkulatora (React) w bazie
     assert len(pool) >= 2 and {"id", "start_postal", "price_eur"} <= set(pool[0])
-    assert not any("Workspace" == t.label for t in at.tabs)                  # Workspace nie jest już częścią Streamlita
+    assert not any("Kalkulator" == t.label for t in at.tabs)                  # Kalkulator nie jest już częścią Streamlita
 
 
 def test_valhalla_retries_with_wider_snapping_when_start_cannot_be_routed(monkeypatch):
@@ -1934,7 +1934,7 @@ def test_ghost_routes_are_grey_labeled_and_light():
 
 def test_calculator_removing_variants_and_orders_recomputes_ranking(tmp_path, monkeypatch):
     """Usuwanie z wyszukiwania: wariant (zestaw zleceń) ginie z rankingu, usunięte zlecenie znika ze wszystkich wariantów
-    i z puli dla Workspace; „Przywróć wszystko" wraca do pełnej listy."""
+    i z puli dla Kalkulatora; „Przywróć wszystko" wraca do pełnej listy."""
     from pathlib import Path
     from streamlit.testing.v1 import AppTest
     from ltl.storage import Store
@@ -1957,7 +1957,7 @@ def test_calculator_removing_variants_and_orders_recomputes_ranking(tmp_path, mo
     assert not at.exception, [e.value for e in at.exception]
     assert at.session_state["removed"]["variants"] == [start[0]] and start[0] not in sets() and not at.session_state["removed"]["orders"]
     assert len(sets()) >= len(start) - 1
-    # 2) usuń zlecenie z kolejnego pierwszego wariantu: nie ma go w żadnym wariancie ani w puli dla Workspace
+    # 2) usuń zlecenie z kolejnego pierwszego wariantu: nie ma go w żadnym wariancie ani w puli dla Kalkulatora
     victim = at.session_state["ranked"]["ranked"][0].variant.order_ids[0]
     at.multiselect[next(i for i, m in enumerate(at.multiselect) if (m.label or "") == "Zlecenia do usunięcia")].select(victim)
     at.run()
@@ -2055,7 +2055,7 @@ def test_calculator_ftl_has_own_ranking_and_switch_really_disables_it(tmp_path, 
     assert sets("ranked") == ltl
     from ltl.storage import Store
     pool_ids = {o["id"] for o in Store().get_pool("Domyślny")[0]}
-    assert not ({"T1", "T2", "T6"} & pool_ids)                           # nie trafiają też do puli dla Workspace
+    assert not ({"T1", "T2", "T6"} & pool_ids)                           # nie trafiają też do puli dla Kalkulatora
 
 
 def test_optimizer_single_order_variants_only_when_allowed():
@@ -2195,7 +2195,7 @@ def test_timocom_uklad_pionowy_jedno_pole_na_linie():
 
 
 def test_ustawienia_wspolne_dla_wszystkich_formatow(tmp_path):
-    """Koszty, kursy walut i reguły cen są jedne dla wszystkich kont i formatów (także w Workspace)."""
+    """Koszty, kursy walut i reguły cen są jedne dla wszystkich kont i formatów (także w Kalkulatorze)."""
     from ltl import runtime
     from ltl import settings as cfg
     from ltl.storage import Store

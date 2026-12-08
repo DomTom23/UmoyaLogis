@@ -1,7 +1,7 @@
-"""API Workspace (FastAPI) dla frontendu React. Uruchomienie: ``uvicorn api.app:app --port 8502``.
+"""API Kalkulatora (FastAPI) dla frontendu React. Uruchomienie: ``uvicorn api.app:app --port 8502``.
 
-Dane i obliczenia pochodzą z modułów ``ltl`` (ta sama baza SQLite co Kalkulator). Logowanie: konta użytkowników (``ltl.accounts``),
-sesja w ciasteczku ``ltl_session`` wspólnym z Kalkulatorem. Bez kont i bez APP_PASSWORD aplikacja działa otwarcie, a tożsamość
+Dane i obliczenia pochodzą z modułów ``ltl`` (ta sama baza SQLite co Symulator). Logowanie: konta użytkowników (``ltl.accounts``),
+sesja w ciasteczku ``ltl_session`` wspólnym z Symulatorem. Bez kont i bez APP_PASSWORD aplikacja działa otwarcie, a tożsamość
 (tryb osobisty) to imię z nagłówka ``X-User``."""
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from ltl.accounts import COOKIE, SESSION_DAYS, Accounts, AuthError, owner_of
 from ltl.storage import InvalidName, NameExists, PlanConflict, Store
 from ltl.ws_service import WorkspaceService, jsonable
 
-app = FastAPI(title="Symulator tras LTL - Workspace API")
+app = FastAPI(title="Symulator tras LTL - Kalkulator API")
 app.add_middleware(GZipMiddleware, minimum_size=1024)      # JSON tras i pliki JS/CSS idą skompresowane (kilka razy mniej danych)
 _service: WorkspaceService | None = None
 
@@ -171,7 +171,7 @@ def reject_pending(user_id: int, _: dict | None = Depends(admin)):
 
 
 def _safe_next(request: Request, nxt: str) -> str:
-    """Adres powrotu po wylogowaniu/logowaniu: tylko ta sama nazwa hosta (np. Kalkulator na innym porcie) albo ścieżka względna."""
+    """Adres powrotu po wylogowaniu/logowaniu: tylko ta sama nazwa hosta (np. Symulator na innym porcie) albo ścieżka względna."""
     if not nxt:
         return "/"
     u = urlparse(nxt)
@@ -694,7 +694,7 @@ def copy_variant(variant_id: int, b: CopyBody, request: Request, scope: Scope = 
     return {"route_id": rid, "variant_id": var}
 
 
-# ------------------------------------------------------------------ pula zleceń z Kalkulatora (dodawanie do tras)
+# ------------------------------------------------------------------ pula zleceń z Symulatora (dodawanie do tras)
 @app.get("/api/pool", dependencies=[Depends(auth)])
 def pool(fmt: str | None = None):
     svc = service()

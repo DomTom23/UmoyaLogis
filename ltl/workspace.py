@@ -1,4 +1,4 @@
-"""Workspace: ręcznie układane i edytowane plany tras (warianty) dla konkretnych pojazdów.
+"""Kalkulator: ręcznie układane i edytowane plany tras (warianty) dla konkretnych pojazdów.
 
 Plan to zapis stanu pracy: zlecenia (z możliwością poprawiania danych), kolejność punktów trasy
 (załadunki L, rozładunki U i dodatkowe punkty W) oraz punkty pośrednie na mapie (vias).

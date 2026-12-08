@@ -43,7 +43,7 @@ function DragVia({ drag, onDrop, onCancel }: { drag: { leg: number; lat: number;
 
 const KIND = (k: string) => (k === "L" ? "załadunek" : k === "U" ? "rozładunek" : k === "S" ? "start" : "punkt dodatkowy");
 
-/** Edytor przebiegu trasy (jak w Kalkulatorze): przeciągnij fragment niebieskiej linii na inną drogę, a trasa i koszty przeliczą się same. */
+/** Edytor przebiegu trasy (jak w Symulatorze): przeciągnij fragment niebieskiej linii na inną drogę, a trasa i koszty przeliczą się same. */
 export function RouteEditor({ route, fmt, onVia, onRecalc, onClose }: {
   route: RouteSheet; fmt: string; onVia: (ev: ViaEvent) => Promise<unknown>; onRecalc: () => Promise<unknown>; onClose: () => void;
 }) {

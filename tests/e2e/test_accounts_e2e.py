@@ -21,7 +21,7 @@ def test_setup_admin_login_shared_between_streamlit_and_react(make_stack, browse
     p.wait_for_selector("text=Nieprawidłowe hasło serwera")
     p.get_by_label("Hasło serwera", exact=False).fill("serwer-1")
     p.get_by_role("button", name="Utwórz konto").click()
-    p.wait_for_url(s.st_url + "/**", timeout=60000)                          # po założeniu konta powrót do Kalkulatora, od razu zalogowany
+    p.wait_for_url(s.st_url + "/**", timeout=60000)                          # po założeniu konta powrót do Symulatora, od razu zalogowany
     p.wait_for_selector("text=Zalogowano: Andrzej Oleksy", timeout=60000)
     r = ctx.new_page()                                                       # to samo ciasteczko w React
     r.goto(s.api_url + "/")
@@ -29,7 +29,7 @@ def test_setup_admin_login_shared_between_streamlit_and_react(make_stack, browse
     r.get_by_title("Konto").click()
     r.get_by_role("button", name="Wyloguj").click()
     r.wait_for_selector("input[placeholder=Login]")
-    p.goto(s.st_url)                                                         # wylogowanie w React wylogowuje też Kalkulator
+    p.goto(s.st_url)                                                         # wylogowanie w React wylogowuje też Symulator
     p.get_by_role("link", name="Zaloguj się").wait_for(timeout=60000)
     with p.expect_popup() as pop:
         p.get_by_role("link", name="Zaloguj się").click()

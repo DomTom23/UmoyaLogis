@@ -1,4 +1,4 @@
-"""Testy API Workspace (FastAPI): lista tras z tabelą arkusza, edycje z kontrolą wersji, trasy i warianty."""
+"""Testy API Kalkulatora (FastAPI): lista tras z tabelą arkusza, edycje z kontrolą wersji, trasy i warianty."""
 import pytest
 
 pytest.importorskip("fastapi")

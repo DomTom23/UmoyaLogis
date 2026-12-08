@@ -125,30 +125,30 @@ wczytuje i usuwa się w kroku 1 („Zapisane tabele zleceń”), rankingi ogląd
   przeszły przez filtr duplikatów. Uwaga: osobne ładunki z tej samej okolicy do tej samej okolicy też się wtedy nie połączą.
 * Stratne warianty (zysk ≤ 0) są ukrywane.
 
-## Interfejs: Kalkulator (Streamlit) i Workspace (React)
+## Interfejs: Symulator (Streamlit) i Kalkulator (React)
 
 Aplikacja ma dwie części, które łączą przyciski w nagłówkach (i wspólne logowanie kontami):
 
-* **🧮 Kalkulator** (Streamlit, port 8501) - wyszukiwanie doładunków. Pięć zakładek: **1 · Dane**, **2 · Zlecenia**, **3 · Start i punkty**,
+* **🧮 Symulator** (Streamlit, port 8501) - wyszukiwanie doładunków. Pięć zakładek: **1 · Dane**, **2 · Zlecenia**, **3 · Start i punkty**,
   **4 · Warianty i trasa** (ranking i mapa w jednym miejscu: trasa wybranego wariantu jest niebieska, pozostałe szare i podpisane numerem z tabeli)
   oraz **5 · Warianty FTL** (osobny ranking wariantów ze zleceniem FTL: typ FTL albo ponad 11,9 LDM; FTL nie dostaje cen szacunkowych). Po „Szukaj doładunków” widok sam przechodzi do zakładki Zlecenia, a przyciski „Dalej →” prowadzą do
   kolejnych etapów. Panel „Ustawienia” (koszty, szukanie, terminy, trasy) zapisuje się automatycznie w formacie ustawień konta.
   Wygląd ustawia `.streamlit/config.toml` oraz `ltl/ui.py`. Wymaga Streamlit ≥ 1.67.
-* **🧰 Workspace** (React + API, port 8502, katalog `web/` i `api/`) - jedyny panel do układania tras. Lista „Trasy/Zlecenia”:
+* **🧰 Kalkulator** (React + API, port 8502, katalog `web/` i `api/`) - jedyny panel do układania tras. Lista „Trasy/Zlecenia”:
   tabela tras z rozwijanymi zleceniami (kolumny jak w arkuszu firmy: frachty, anulowanie, dodatkowe wynagrodzenie, płatności z listami
   rozwijanymi, km, stawki, marża zlecenia i trasy, koszty, prom/tunel), filtry pod nagłówkami, sortowanie, wybór kolumn, edycja w
   komórkach, warianty tras (⭐ = aktywny), płatne odcinki, szczegóły trasy (podsumowanie kosztów, kolejność punktów, punkty dodatkowe,
   dane zleceń, ustawienia, kopiowanie i czyszczenie), mapa z punktami pośrednimi (klik w linię, przeciągnięcie, prawy przycisk),
   kalendarz, **zapisane widoki tabeli** (per konto, z widokiem startowym), **eksport** do Excela (wszystkie trasy auta + podsumowanie
   + płatne odcinki) i CSV (bieżący widok), pojazdy (przycisk „Pojazdy”), praca **osobista** (widoczna tylko dla konta) i **grupowa**.
-  Koszty i silnik tras bierze z formatu ustawień konta (zmieniasz je w Kalkulatorze). Zlecenia do dodawania pochodzą z ostatniego
-  wyszukiwania w Kalkulatorze (pula w bazie) albo wpisujesz je ręcznie. Wariant z zakładki „4 · Warianty i trasa” Kalkulatora wysyłasz do Workspace
+  Koszty i silnik tras bierze z formatu ustawień konta (zmieniasz je w Symulatorze). Zlecenia do dodawania pochodzą z ostatniego
+  wyszukiwania w Symulatorze (pula w bazie) albo wpisujesz je ręcznie. Wariant z zakładki „4 · Warianty i trasa” Symulatora wysyłasz do Kalkulatora
   jako nową trasę auta albo nowy wariant istniejącej trasy.
 
 Trasy mają numery `TR-RRRR/MM-NNNN`, ich zlecenia `...-01`, `...-02`. Zmiany zapisują się od razu i przeliczają trasę, koszty,
 harmonogram i zysk. Wszystko trafia do bazy SQLite (`vehicles`, `routes`, `variants`, ...; kopia zapasowa obejmuje je razem z resztą).
 Gdy dwie osoby edytują ten sam wariant, druga dostaje ostrzeżenie i najnowszą wersję zamiast po cichu nadpisanych danych.
-Uruchomienie lokalne Workspace: `cd web && npm ci && npm run build`, potem `uvicorn api.app:app --port 8502`.
+Uruchomienie lokalne Kalkulatora: `cd web && npm ci && npm run build`, potem `uvicorn api.app:app --port 8502`.
 
 ## Ustalanie położenia kodów pocztowych
 

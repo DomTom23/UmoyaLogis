@@ -730,7 +730,7 @@ class Store:
                         o["updated_at"], o["updated_by"] = row[1], row[2]
         return out
 
-    # ------------------------------------------------------------ pula zleceń z wyszukiwania (dla Workspace)
+    # ------------------------------------------------------------ pula zleceń z wyszukiwania (dla Kalkulatora)
     POOL_FIELDS = ("id", "client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city",
                    "start_lat", "start_lon", "end_lat", "end_lon", "load_date", "unload_date", "load_from", "load_to",
                    "unload_from", "unload_to", "weight_t", "ldm", "price_eur", "price_used_eur", "distance_km", "distance_est_km",
@@ -738,8 +738,8 @@ class Store:
                    "load_type", "description", "note")
 
     def save_pool(self, owner: str, orders: pd.DataFrame) -> int:
-        """Zapamiętuje zlecenia z ostatniego wyszukiwania danego użytkownika (formatu) - Workspace dodaje z nich zlecenia do tras.
-        Kalkulator (Streamlit) i Workspace (API) to osobne procesy/sesje, więc pula leży w bazie."""
+        """Zapamiętuje zlecenia z ostatniego wyszukiwania danego użytkownika (formatu) - Kalkulator dodaje z nich zlecenia do tras.
+        Symulator (Streamlit) i Kalkulator (API) to osobne procesy/sesje, więc pula leży w bazie."""
         cols = [c for c in self.POOL_FIELDS if c in orders.columns]
         recs = json.loads(orders[cols].to_json(orient="records", date_format="iso", force_ascii=False))
         with self._conn() as c:

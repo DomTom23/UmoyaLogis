@@ -1,4 +1,4 @@
-"""Workspace w React: lista tras, filtry, edycja w komórkach, listy rozwijane, warianty, szuflada, mapa, kalendarz, widoki, eksport."""
+"""Kalkulator w React: lista tras, filtry, edycja w komórkach, listy rozwijane, warianty, szuflada, mapa, kalendarz, widoki, eksport."""
 import io
 
 from tests.e2e.conftest import poll

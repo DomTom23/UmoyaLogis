@@ -28,7 +28,7 @@ const SORTERS: Record<SortKey, (o: PoolOrder) => string | number | null> = {
   load: (o) => day(o.load_date) || null, ldm: (o) => o.ldm, weight: (o) => o.weight_t, price: priceOf, km: kmOf, ekm: ekmOf,
 };
 
-/** Lista wszystkich zleceń z ostatniego wyszukiwania w Kalkulatorze: filtry, sortowanie i dodanie do trasy jednym kliknięciem. */
+/** Lista wszystkich zleceń z ostatniego wyszukiwania w Symulatorze: filtry, sortowanie i dodanie do trasy jednym kliknięciem. */
 export function OffersTab({ routes, fmt, busy, onAdd }: {
   routes: RouteSheet[]; fmt: string; busy: boolean;
   /** target: numer trasy albo "new"; zwraca numer nowo utworzonej trasy (gdy target = "new") */
@@ -130,7 +130,7 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
       </div>
       {pool.isLoading && <div className="empty">Wczytywanie…</div>}
       {pool.isSuccess && orders.length === 0 && (
-        <div className="empty">Brak zleceń z wyszukiwania. Wczytaj oferty i wyszukaj doładunki w Kalkulatorze - lista pojawi się tu sama.</div>
+        <div className="empty">Brak zleceń z wyszukiwania. Wczytaj oferty i wyszukaj doładunki w Symulatorze - lista pojawi się tu sama.</div>
       )}
       {orders.length > 0 && (
         <div className="table-scroll">

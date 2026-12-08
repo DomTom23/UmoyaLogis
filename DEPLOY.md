@@ -42,8 +42,8 @@ Sprawdź: `docker compose ps` (stan `healthy`) i otwórz `http://localhost:8501`
 
 **Konta użytkowników.** Przy pierwszym wejściu aplikacja poprosi o założenie konta administratora (kliknij „Utwórz konto
 administratora”; potrzebne jest hasło z `APP_PASSWORD` w pliku `.env`). Potem administrator dodaje kolejne osoby w
-Workspace (adres `:8502`): menu użytkownika w prawym górnym rogu → „Konta użytkowników”. Logowanie jest wspólne dla
-Kalkulatora (port 8501) i Workspace (port 8502), bo ciasteczko sesji obowiązuje na całym serwerze. Każde konto ma własny
+Kalkulator (adres `:8502`): menu użytkownika w prawym górnym rogu → „Konta użytkowników”. Logowanie jest wspólne dla
+Symulatora (port 8501) i Kalkulatora (port 8502), bo ciasteczko sesji obowiązuje na całym serwerze. Każde konto ma własny
 format ustawień (zapisuje się w nim paliwo, koszty itd.), a jego nazwa jest podpisem zmian i dyspozytorem dodawanych
 zleceń. **Lokalna baza kodów pocztowych.** Położenie kodów (do tras i map) bierzemy z lokalnej bazy SQLite zbudowanej z danych GeoNames
 (CC-BY 4.0) dla krajów z map: PL, DE, FR, BE, NL, LU, IT, AT, CZ, CH, ES, GB, DK, SK, HU. Baza ma pierwszeństwo przed usługami online,

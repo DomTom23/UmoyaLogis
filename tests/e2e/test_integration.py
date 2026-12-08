@@ -1,4 +1,4 @@
-"""Kalkulator (Streamlit) + Workspace (React) na wspólnej bazie: pula zleceń, wspólne dane, wysyłka wariantu, przyciski przełączania."""
+"""Symulator (Streamlit) + Kalkulator (React) na wspólnej bazie: pula zleceń, wspólne dane, wysyłka wariantu, przyciski przełączania."""
 from tests.e2e.conftest import poll
 
 
@@ -16,7 +16,7 @@ def test_calculator_pool_react_streamlit_workspace_and_back_buttons(make_stack, 
     st.wait_for_selector("text=Sprawdź zlecenia", timeout=120000)
     pool = poll(lambda: s.api("/api/pool")["orders"], timeout=120)
     assert pool and len(pool) >= 2                                         # pula z wyszukiwania zapisana w bazie
-    assert st.get_by_role("link", name="Otwórz Workspace").get_attribute("href") == s.api_url
+    assert st.get_by_role("link", name="Otwórz Kalkulator").get_attribute("href") == s.api_url
     rx = ctx.new_page()
     rx.add_init_script("localStorage.setItem('ltl_vehicle','2')")           # WX 222 - bez tras
     rx.goto(s.api_url + "/")
@@ -28,14 +28,14 @@ def test_calculator_pool_react_streamlit_workspace_and_back_buttons(make_stack, 
     rx.locator(".pool-item").nth(1).locator("input").check()
     rx.get_by_role("button", name="Dodaj wybrane").click()
     assert poll(lambda: len(s.fleet(2)) == 1 and len(s.fleet(2)[0]["children"]) == 2)
-    # wysłanie wariantu z Kalkulatora widoczne w Workspace (nowa trasa auta WX 111)
+    # wysłanie wariantu z Symulatora widoczne w Kalkulatorze (nowa trasa auta WX 111)
     st.get_by_role("tab", name="4 · Warianty i trasa").first.click()
-    st.get_by_text("Wyślij ten wariant do Workspace").first.click()
-    st.get_by_role("button", name="Wyślij do Workspace").click()                # domyślnie auto WX 111 (2 trasy -> 3)
+    st.get_by_text("Wyślij ten wariant do Kalkulatora").first.click()
+    st.get_by_role("button", name="Wyślij do Kalkulatora").click()                # domyślnie auto WX 111 (2 trasy -> 3)
     assert poll(lambda: len(s.fleet(1)) == 3, timeout=30)
-    # przycisk powrotu do Kalkulatora w React prowadzi pod adres Streamlita (z formatem ustawień)
+    # przycisk powrotu do Symulatora w React prowadzi pod adres Streamlita (z formatem ustawień)
     rx.reload()
-    rx.get_by_role("link", name="Kalkulator").click()
+    rx.get_by_role("link", name="Symulator").click()
     rx.wait_for_url(s.st_url + "/**")
     assert "f=" in rx.url
     ctx.close()
