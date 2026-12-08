@@ -20,6 +20,7 @@ def test_simulator_flow_settings_orders_variants_and_send(make_stack, page):
     page.wait_for_selector(".sim-settings")
     assert page.title().startswith("Symulator")
     # ustawienia wspólne (koszty) zapisują się same i są widoczne dla każdego formatu
+    page.get_by_role("button", name="Koszty i ceny").click()                           # grupa jest domyślnie zwinięta
     page.get_by_label("Cena paliwa").fill("2.35")
     assert poll(lambda: s.api("/api/sim/settings")["values"]["s_fuel"] == 2.35)
     page.get_by_role("button", name="Szukanie doładunków").click()                    # zwinięcie / rozwinięcie grupy

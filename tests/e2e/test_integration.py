@@ -35,7 +35,7 @@ def test_calculator_pool_react_streamlit_workspace_and_back_buttons(make_stack, 
     assert poll(lambda: len(s.fleet(1)) == 3, timeout=30)
     # przycisk powrotu do Symulatora w React prowadzi pod adres Streamlita (z formatem ustawień)
     rx.reload()
-    rx.get_by_role("button", name="Symulator").click()                           # Symulator w React; stąd link do pełnego (Streamlit)
+    rx.get_by_role("button", name="Symulator", exact=True).click()                           # Symulator w React; stąd link do pełnego (Streamlit)
     rx.get_by_role("link", name="Pełny Symulator (Streamlit)").click()
     rx.wait_for_url(s.st_url + "/**")
     assert "f=" in rx.url
