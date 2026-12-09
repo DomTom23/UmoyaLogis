@@ -22,7 +22,7 @@ from .schedule import ScheduleParams, from_h
 from .variant_detail import stop_table
 from .settings import DEFAULT_FORMAT, load_global
 from .storage import PlanConflict, Store
-from .ws_eval import Eval, calendar_days, evaluate_plan, make_route_fn
+from .ws_eval import Eval, calendar_days, end_point, evaluate_plan, make_route_fn
 
 _GEOCODERS: dict[bool, Geocoder] = {}
 _GEO_LOCK = threading.Lock()
@@ -118,22 +118,36 @@ class WorkspaceService:
         import copy as _c
         return ws.normalize_plan(_c.deepcopy(vrow["data"]))
 
+    def _vehicle_place(self, ctx: WsCtx, vehicle: dict) -> str:
+        return rsh.place_label(vehicle.get("start_country", ""), vehicle.get("start_postal", ""),
+                               vehicle.get("start_city", ""), ctx.place) if vehicle.get("start_country") else "—"
+
     def prev_end(self, ctx: WsCtx, vehicle: dict, routes: list[dict], route: dict, selected: dict | None = None) -> dict:
-        prev = None
+        """Gdzie i kiedy skończyła się poprzednia trasa auta: {"place", "date", "start"}; ``start`` = punkt (kraj, kod, miejscowość, współrzędne),
+        z którego jedzie ta trasa, gdy nie ma własnego startu. Bierze najbliższą poprzednią trasę, która ma zlecenia; bez niej - miejsce
+        startu pojazdu (``start`` puste: trasa liczy się od bazy)."""
+        before = []
         for r in routes:
             if r["id"] == route["id"]:
                 break
-            prev = r
-        if prev:
-            vid = (selected or {}).get(prev["id"]) or prev["active_variant_id"]
+            before.append(r)
+        for r in reversed(before):
+            vid = (selected or {}).get(r["id"]) or r["active_variant_id"]
             row = self.store.get_variant(vid) if vid else None
-            if row:
-                end = rsh.end_of(self._plan(row), ctx.place)
-                if end["place"] != "—":
-                    return end
-        place = rsh.place_label(vehicle.get("start_country", ""), vehicle.get("start_postal", ""),
-                                vehicle.get("start_city", ""), ctx.place) if vehicle.get("start_country") else "—"
-        return {"place": place, "date": None}
+            if not row:
+                continue
+            plan = self._plan(row)
+            end = rsh.end_of(plan, ctx.place)
+            if end["place"] != "—":
+                return {**end, "start": end_point(plan, ctx.geocode)}
+        return {"place": self._vehicle_place(ctx, vehicle), "date": None, "start": None}
+
+    def _chain(self, ctx: WsCtx, vehicle: dict, routes: list[dict] | None, route: dict | None, plan: dict,
+               selected: dict | None = None) -> dict | None:
+        """Start z końca poprzedniej trasy (do ``evaluate_plan``); None, gdy wariant ma własny start albo wymusza bazę auta albo nie ma poprzedniej trasy."""
+        if plan.get("start") or plan.get("start_base") or not routes or not route:
+            return None
+        return self.prev_end(ctx, vehicle, routes, route, selected)["start"]
 
     def variant_sheet(self, ctx: WsCtx, vehicle: dict, routes: list[dict], route: dict, vrow: dict,
                       prev: dict | None = None, selected: dict | None = None) -> dict:
@@ -142,7 +156,9 @@ class WorkspaceService:
         # w kluczu wszystko, od czego zależy arkusz poza planem i ustawieniami: poprzednia trasa oraz dane pojazdu (limity naczepy -> ostrzeżenia
         # o przeładowaniu, miejsce startu -> km dojazdu); bez tego po edycji auta arkusz zostawał stary do restartu
         veh_sig = tuple(vehicle.get(k) for k in ("max_ldm", "max_weight_t", "start_country", "start_postal", "start_city"))
-        key = (vrow["id"], vrow["version"], ctx.sig, prev["place"], str(prev["date"]), veh_sig)
+        st = prev.get("start") or {}
+        chain_sig = tuple(st.get(k) if k not in ("lat", "lon") or st.get(k) is None else round(st[k], 5) for k in ("country", "postal", "lat", "lon"))
+        key = (vrow["id"], vrow["version"], ctx.sig, prev["place"], str(prev["date"]), veh_sig, chain_sig)
         with self._lock:
             hit = self._sheet_cache.get(key)
         if hit is None:
@@ -162,7 +178,8 @@ class WorkspaceService:
 
     def _build_sheet(self, ctx: WsCtx, vehicle: dict, route: dict, vrow: dict, plan: dict, prev: dict) -> dict:
         e: Eval | None
-        e, why, problems = (evaluate_plan(ctx, plan, vehicle) if plan["orders"] else (None, "empty", []))
+        chain = None if (plan.get("start") or plan.get("start_base")) else prev.get("start")     # start = koniec poprzedniej trasy auta
+        e, why, problems = (evaluate_plan(ctx, plan, vehicle, chain) if plan["orders"] else (None, "empty", []))
         error = ""
         if plan["orders"]:
             rsh.warm_places([plan], ctx.place)
@@ -171,8 +188,9 @@ class WorkspaceService:
             depart = datetime.fromisoformat(plan["start_at"]).date()
         elif e is not None:
             depart = from_h(e.sch.start_h).date()
+        shown_prev = {"place": self._vehicle_place(ctx, vehicle), "date": prev.get("date")} if plan.get("start_base") else prev
         route_row, order_rows, end = rsh.build_sheet(route["code"], plan, e.ev if e else None, e.route.km if e else None,
-                                                     calendar_days(e), prev, ctx.place, depart)
+                                                     calendar_days(e), shown_prev, ctx.place, depart)
         info = None
         cost = None
         sched = None
@@ -199,7 +217,7 @@ class WorkspaceService:
             "updated_at": vrow["updated_at"], "note": plan.get("note", ""), "start_at": plan.get("start_at"),
             "row": route_row, "children": children, "evaluated": e is not None, "why": why, "problems": problems,
             "route_info": info, "cost": cost, "schedule": sched, "crossings": crossings,
-            "paid_sections": plan.get("paid_sections", []), "end": end,
+            "paid_sections": plan.get("paid_sections", []), "end": end, "end_point": end_point(plan, ctx.geocode) if plan["orders"] else None,
             "orders": [{k: od.get(k) for k in ("id",) + self.ORDER_DATA_FIELDS} for od in plan["orders"]],
             "limits": {"max_ldm": vehicle["max_ldm"], "max_weight_t": vehicle["max_weight_t"]},
         })
@@ -218,13 +236,15 @@ class WorkspaceService:
             sheet = self.variant_sheet(ctx, vehicle, routes, r, vrow, prev=prev, selected=selected)
             out.append(sheet)
             if sheet["children"]:
-                prev = {"place": sheet["end"]["place"], "date": date.fromisoformat(sheet["end"]["date"]) if sheet["end"]["date"] else None}
+                prev = {"place": sheet["end"]["place"], "date": date.fromisoformat(sheet["end"]["date"]) if sheet["end"]["date"] else None,
+                        "start": sheet.get("end_point")}
         return out
 
     # ------------------------------------------------------------ mapa
-    def map_data(self, ctx: WsCtx, vehicle: dict, vrow: dict) -> dict:
+    def map_data(self, ctx: WsCtx, vehicle: dict, vrow: dict, routes: list[dict] | None = None, route: dict | None = None) -> dict:
         plan = self._plan(vrow)
-        e, why, _ = evaluate_plan(ctx, plan, vehicle) if plan["orders"] else (None, "empty", [])
+        chain = self._chain(ctx, vehicle, routes, route, plan)
+        e, why, _ = evaluate_plan(ctx, plan, vehicle, chain) if plan["orders"] else (None, "empty", [])
         if e is None:
             return {"stops": [], "legs": [], "vias": [], "why": why}
         stops = [{"kind": s.kind, "order_id": s.order_id, "lat": s.lat, "lon": s.lon, "country": s.country, "postal": s.postal,
@@ -327,30 +347,13 @@ class WorkspaceService:
         with self._lock:
             self._sheet_cache.clear()
 
-    def _prev_end_point(self, routes: list[dict], route: dict, selected: dict | None = None) -> dict | None:
-        """Kraj, kod i miejscowość ostatniego rozładunku poprzedniej trasy auta (propozycja punktu startowej następnej)."""
-        prev = None
-        for r in routes:
-            if r["id"] == route["id"]:
-                break
-            prev = r
-        vid = ((selected or {}).get(prev["id"]) or prev["active_variant_id"]) if prev else None
-        row = self.store.get_variant(vid) if vid else None
-        if not row:
-            return None
-        plan = self._plan(row)
-        by_id = {o["id"]: o for o in plan["orders"]}
-        for s in reversed(plan["stops"]):
-            if s["kind"] == "U" and s["order_id"] in by_id:
-                o = by_id[s["order_id"]]
-                return {"country": o["end_country"], "postal": o["end_postal"], "city": o["end_city"]}
-        return None
-
-    def set_start(self, ctx: WsCtx, variant_id: int, version: int, start: dict | None, start_at: str | None, user: str) -> int:
-        """Punkt startowy trasy i data wyjazdu z niego. ``start`` = {country, postal, city} albo None (wraca start pojazdu);
+    def set_start(self, ctx: WsCtx, variant_id: int, version: int, start: dict | None, start_at: str | None, user: str,
+                  base: bool = False) -> int:
+        """Punkt startowy trasy i data wyjazdu z niego. ``start`` = {country, postal, city} albo None (start automatyczny: koniec poprzedniej
+        trasy auta, a bez niej miejsce startu pojazdu); ``base`` = wymuś start z bazy (miejsca startu pojazdu) mimo poprzedniej trasy;
         ``start_at`` = data i godzina wyjazdu (puste = automatycznie, tak by zdążyć na pierwszy załadunek)."""
         new = None
-        if start:
+        if start and not base:
             country, postal = str(start.get("country", "")).strip().upper(), str(start.get("postal", "")).strip()
             if len(country) != 2 or not postal:
                 raise ValueError("Podaj dwuliterowy kod kraju i kod pocztowy punktu startowego.")
@@ -360,8 +363,9 @@ class WorkspaceService:
             datetime.fromisoformat(start_at)                      # zła data = ValueError (400)
 
         def mutate(plan: dict) -> None:
-            if new != plan.get("start"):
+            if new != plan.get("start") or bool(plan.get("start_base")) != bool(base):
                 plan["start"] = new
+                plan["start_base"] = bool(base)
                 plan["vias"] = [v for v in plan["vias"] if int(v["leg"]) != 0]   # punkty pośrednie pierwszego odcinka dotyczyły starej drogi
             plan["start_at"] = start_at or None
         return self.edit_variant(variant_id, version, mutate, user)
@@ -369,7 +373,9 @@ class WorkspaceService:
     def stops_data(self, ctx: WsCtx, vehicle: dict, vrow: dict, routes: list[dict] | None = None, route: dict | None = None) -> dict:
         """Punkty trasy w kolejności planu (z harmonogramem, gdy trasę da się policzyć) - do widoku „Kolejność punktów”."""
         plan = self._plan(vrow)
-        e, why, problems = evaluate_plan(ctx, plan, vehicle) if (plan["orders"] or plan["stops"]) else (None, "empty", [])
+        prev = self.prev_end(ctx, vehicle, routes, route)["start"] if routes and route else None      # koniec poprzedniej trasy auta
+        chain = None if (plan.get("start") or plan.get("start_base")) else prev
+        e, why, problems = evaluate_plan(ctx, plan, vehicle, chain) if (plan["orders"] or plan["stops"]) else (None, "empty", [])
         table = None
         if e is not None:
             try:
@@ -388,12 +394,13 @@ class WorkspaceService:
                          "date": (o or {}).get("load_date" if st_["kind"] == "L" else "unload_date"), "info": info})
         s0 = e.v.stops[0] if e is not None and e.v.stops and e.v.stops[0].kind == "S" else None
         custom = plan.get("start")
-        start = {"custom": bool(custom), "start_at": plan.get("start_at"),
+        source = "own" if custom else ("vehicle" if (plan.get("start_base") or not prev) else "prev")     # skąd bierze się start trasy
+        start = {"custom": bool(custom), "source": source, "base": bool(plan.get("start_base")), "start_at": plan.get("start_at"),
                  "auto_depart": from_h(e.sch.start_h).isoformat(timespec="minutes") if e is not None else None,
                  "country": (s0.country if s0 else (custom or {}).get("country", "")), "postal": s0.postal if s0 else "",
                  "city": s0.city if s0 else "", "place": f"{s0.country} {s0.postal} {s0.city}".strip() if s0 else "",
                  "vehicle": f"{vehicle.get('start_country', '')} {vehicle.get('start_postal', '')} {vehicle.get('start_city', '')}".strip(),
-                 "prev_end": self._prev_end_point(routes, route) if routes and route else None}
+                 "prev_end": {k: prev[k] for k in ("country", "postal", "city")} if prev else None}
         return jsonable({"stops": rows, "problems": problems, "evaluated": e is not None, "why": why, "start": start})
 
     def apply_stops(self, variant_id: int, version: int, order: list[int], remove: list[int], notes: dict, user: str) -> int:
@@ -416,7 +423,8 @@ class WorkspaceService:
         lat, lon = ctx.geocode(country, postal.strip())
         return self.edit_variant(variant_id, version, lambda p: ws.add_waypoint(p, country, postal, city, lat, lon, note, position), user)
 
-    def edit_vias(self, ctx: WsCtx, vehicle: dict, variant_id: int, version: int, event: dict, user: str) -> int:
+    def edit_vias(self, ctx: WsCtx, vehicle: dict, variant_id: int, version: int, event: dict, user: str,
+                  routes: list[dict] | None = None, route: dict | None = None) -> int:
         """Punkty pośrednie trasy (przeciąganie na mapie): add_via {leg, lat, lon} | move_via {id, lat, lon} | remove_via {id} | reset."""
         row = self.store.get_variant(variant_id)
         if row is None:
@@ -424,7 +432,8 @@ class WorkspaceService:
         if row["version"] != version:
             raise PlanConflict(row)
         plan = self._plan(row)
-        e, why, _ = evaluate_plan(ctx, plan, vehicle) if plan["orders"] else (None, "empty", [])
+        chain = self._chain(ctx, vehicle, routes, route, plan)
+        e, why, _ = evaluate_plan(ctx, plan, vehicle, chain) if plan["orders"] else (None, "empty", [])
         if e is None:
             raise ValueError("Trasy nie da się jeszcze policzyć - punkty pośrednie wymagają trasy.")
 

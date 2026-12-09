@@ -88,7 +88,7 @@ def clean_order(row: dict) -> dict:
 def normalize_plan(plan: dict) -> dict:
     """Uzupełnia plan zapisany w starszej wersji (brakujące pola zleceń i planu) - bez zmiany jego treści."""
     for k, default in (("name", ""), ("note", ""), ("orders", []), ("stops", []), ("vias", []), ("start_at", None),
-                       ("paid_sections", []), ("start", None)):
+                       ("paid_sections", []), ("start", None), ("start_base", False)):
         plan.setdefault(k, default)
     plan["orders"] = [clean_order(o) for o in plan["orders"]]
     return plan
@@ -388,12 +388,17 @@ def vehicle_start(vehicle: dict, geocode) -> Stop | None:
                 city=vehicle.get("start_city", "") or "", lat=float(lat), lon=float(lon))
 
 
-def plan_start(plan: dict, vehicle: dict, geocode) -> Stop | None:
-    """Punkt startowy trasy: własny punkt wariantu (``plan["start"]``), a bez niego miejsce startu pojazdu z rejestru."""
+def plan_start(plan: dict, vehicle: dict, geocode, chain: dict | None = None) -> Stop | None:
+    """Punkt startowy trasy: własny punkt wariantu (``plan["start"]``); bez niego - koniec poprzedniej trasy auta (``chain`` = kraj, kod, miejscowość
+    i współrzędne ostatniego rozładunku), bo tam auto faktycznie stoi; bez poprzedniej trasy albo gdy wariant wymusza bazę (``start_base``) -
+    miejsce startu pojazdu z rejestru."""
     s = plan.get("start")
     if s and s.get("country") and s.get("postal") and s.get("lat") is not None and s.get("lon") is not None:
         return Stop(order_id="START", kind="S", country=s["country"], postal=s["postal"], city=s.get("city", "") or "",
                     lat=float(s["lat"]), lon=float(s["lon"]))
+    if chain and not plan.get("start_base") and chain.get("lat") is not None and chain.get("lon") is not None:
+        return Stop(order_id="START", kind="S", country=chain["country"], postal=chain["postal"], city=chain.get("city", "") or "",
+                    lat=float(chain["lat"]), lon=float(chain["lon"]))
     return vehicle_start(vehicle, geocode)
 
 

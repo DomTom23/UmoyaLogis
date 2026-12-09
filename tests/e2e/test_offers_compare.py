@@ -88,5 +88,25 @@ def test_edit_route_start_point_and_departure(make_stack, page):
     box.get_by_role("button", name="Zapisz punkt startowy").click()
     assert poll(lambda: s.fleet()[0]["row"]["Start/Załadunek"] == "03.12.2026" and "Berlin" in s.fleet()[0]["row"]["Skąd"])
     page.wait_for_selector(".start-box:has-text('własny punkt startowy')")
-    box.get_by_role("button", name="Wróć do startu pojazdu").click()
+    box.get_by_role("button", name="Wróć do startu automatycznego").click()
     assert poll(lambda: "Kalisz" in s.fleet()[0]["row"]["Skąd"] or "62-800" in s.fleet()[0]["row"]["Skąd"])
+
+
+def test_second_route_starts_from_previous_end_and_can_start_from_base(make_stack, page):
+    """Druga trasa auta startuje z końca pierwszej (tak jest liczona); przycisk „Start z bazy auta” wymusza bazę i da się go cofnąć."""
+    s = make_stack()
+    page.goto(s.api_url + "/")
+    page.wait_for_selector("tr.row-route")
+    first, second = s.fleet()[0], s.fleet()[1]
+    assert second["row"]["Skąd"] == first["row"]["Dokąd"]                    # „Skąd” = koniec poprzedniej trasy, a koszty liczą się od tego samego miejsca
+    km_chain = second["row"]["Km"]
+    page.locator("tr.row-route").nth(1).get_by_title("Szczegóły trasy").click()                        # druga trasa auta
+    page.get_by_role("button", name="Przebieg trasy").click()
+    page.wait_for_selector(".start-box:has-text('z końca poprzedniej trasy auta')")
+    page.locator(".start-box").get_by_role("button", name="Start z bazy auta").click()
+    assert poll(lambda: "Kalisz" in s.fleet()[1]["row"]["Skąd"] or "62-800" in s.fleet()[1]["row"]["Skąd"])
+    assert s.fleet()[1]["row"]["Km"] > km_chain + 500                          # dojazd z Kalisza do Bristolu wrócił do kosztów
+    page.wait_for_selector(".start-box:has-text('ze startu pojazdu')")
+    page.locator(".start-box").get_by_role("button", name="Start z końca poprzedniej trasy").click()
+    assert poll(lambda: s.fleet()[1]["row"]["Km"] == km_chain and s.fleet()[1]["row"]["Skąd"] == first["row"]["Dokąd"])
+    page.wait_for_selector(".start-box:has-text('z końca poprzedniej trasy auta')")

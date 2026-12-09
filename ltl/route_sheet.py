@@ -77,8 +77,8 @@ def _order_km(o: dict) -> float | None:
     return float(haversine_km(*pts)) * ROAD_FACTOR if None not in pts else None
 
 
-def end_of(plan: dict, namer: Callable[[str, str], str] | None = None) -> dict:
-    """Koniec trasy: miejsce i data ostatniego rozładunku (wg kolejności punktów, a bez niej - ostatniego zlecenia)."""
+def last_order(plan: dict) -> dict | None:
+    """Zlecenie ostatniego rozładunku (wg kolejności punktów, a bez niej - ostatnie zlecenie planu)."""
     orders = plan["orders"]
     last = None
     for s in reversed(plan.get("stops", [])):
@@ -86,7 +86,12 @@ def end_of(plan: dict, namer: Callable[[str, str], str] | None = None) -> dict:
             last = next((x for x in orders if x["id"] == s["order_id"]), None)
             if last:
                 break
-    last = last or (orders[-1] if orders else None)
+    return last or (orders[-1] if orders else None)
+
+
+def end_of(plan: dict, namer: Callable[[str, str], str] | None = None) -> dict:
+    """Koniec trasy: miejsce i data ostatniego rozładunku (wg kolejności punktów, a bez niej - ostatniego zlecenia)."""
+    last = last_order(plan)
     if not last:
         return {"place": "—", "date": None}
     return {"place": place_label(last["end_country"], last["end_postal"], last["end_city"], namer),

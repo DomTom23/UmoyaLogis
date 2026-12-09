@@ -54,14 +54,15 @@ def heal_coordinates(plan: dict, geocode) -> None:
         st["lat"], st["lon"] = geocode(st["country"], st["postal"])
 
 
-def evaluate_plan(ctx, plan: dict, vehicle: dict):
-    """(Eval | None, powód braku, lista problemów). Trasy są w pamięci podręcznej, więc ponowne wyznaczanie
+def evaluate_plan(ctx, plan: dict, vehicle: dict, chain: dict | None = None):
+    """(Eval | None, powód braku, lista problemów). ``chain`` = koniec poprzedniej trasy auta (start tej, gdy nie ma własnego).
+    Trasy są w pamięci podręcznej, więc ponowne wyznaczanie
     następuje tylko po zmianie punktów. Płatne odcinki z planu (prom/pociąg/…) zwiększają koszty i obniżają zysk."""
     heal_coordinates(plan, ctx.geocode)
     problems = ws.validate(plan, vehicle["max_ldm"], vehicle["max_weight_t"]) if (plan["orders"] or plan["stops"]) else []
     if not plan["orders"] and not plan["stops"]:
         return None, "empty", problems
-    start = ws.plan_start(plan, vehicle, ctx.geocode)
+    start = ws.plan_start(plan, vehicle, ctx.geocode, chain)
     v = ws.to_variant(plan, start, ctx.cost)
     if v is None:
         return None, "few", problems
@@ -95,6 +96,19 @@ def make_route_fn(rcfg: RouteConfig, cache):
         cache[sig] = (time.time(), res)
         return res
     return get_route
+
+
+def end_point(plan: dict, geocode) -> dict | None:
+    """Kraj, kod, miejscowość i współrzędne ostatniego rozładunku planu (współrzędne spoza kraju są liczone od nowa) - start następnej trasy auta."""
+    last = rsh.last_order(plan)
+    if not last:
+        return None
+    heal_coordinates(plan, geocode)
+    last = rsh.last_order(plan)
+    if last.get("end_lat") is None or last.get("end_lon") is None or not last.get("end_country"):
+        return None
+    return {"country": last["end_country"], "postal": last["end_postal"], "city": last.get("end_city") or "",
+            "lat": float(last["end_lat"]), "lon": float(last["end_lon"])}
 
 
 def calendar_days(e: Eval | None) -> int | None:

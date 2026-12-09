@@ -723,3 +723,58 @@ def test_vehicle_capacity_change_refreshes_cached_sheet_warnings(client):
     c.put(f"/api/vehicles/{vid}", json={"name": v["name"], "start_country": v["start_country"], "start_postal": v["start_postal"],
                                         "start_city": v["start_city"], "max_ldm": 13.6, "max_weight_t": 24.0})
     assert c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]["problems"] == []
+
+
+def test_next_route_starts_where_previous_ended_unless_own_or_base_start(client):
+    """Kolejna trasa auta liczy się od końca poprzedniej (tam auto stoi), nie od bazy; własny start i „start z bazy” to świadome wyjątki."""
+    import pandas as pd
+    from ltl.geo import haversine_km
+    c, store, vid = client
+    store.save_pool("Domyślny", pd.DataFrame([{"id": "P1", "client": "N", "start_country": "FR", "start_postal": "75001", "end_country": "FR",
+                                              "end_postal": "69001", "start_lat": 48.86, "start_lon": 2.35, "end_lat": 45.76, "end_lon": 4.84,
+                                              "ldm": 3.0, "weight_t": 4.0, "price_eur": 700.0}]))
+    c.post(f"/api/vehicles/{vid}/routes?scope=group")                                      # trasa 2: pusta (jej nie liczymy jako poprzedniej)
+    third = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    assert c.post(f"/api/variants/{third['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["P1"]}).status_code == 200
+    leg = float(haversine_km(48.86, 2.35, 45.76, 4.84)) * 1.2                              # Paryż -> Lyon
+    to_paris = float(haversine_km(52.5, 13.4, 48.86, 2.35)) * 1.2                          # baza auta (atrapa geokodera) -> Paryż
+
+    def sheet():
+        return c.get(f"/api/variants/{third['variant_id']}").json()
+
+    first = sheet()
+    assert abs(first["row"]["Km"] - leg) < 3 and first["row"]["Skąd"].startswith("FR")                # od końca trasy 1, mimo pustej trasy 2
+    stops = c.get(f"/api/variants/{third['variant_id']}/stops").json()["start"]
+    assert stops["source"] == "prev" and stops["prev_end"]["country"] == "FR" and stops["base"] is False
+    m = c.get(f"/api/variants/{third['variant_id']}/map").json()["stops"][0]
+    assert m["kind"] == "S" and abs(m["lat"] - 48.86) < 0.01                                       # mapa startuje tam samo co koszty
+    assert c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][-1]["row"]["Km"] == first["row"]["Km"]   # lista tras = arkusz pojedynczy
+    # start z bazy auta: dojazd z bazy wraca do kosztów, „Skąd” pokazuje bazę
+    ver = sheet()["version"]
+    assert c.put(f"/api/variants/{third['variant_id']}/start", json={"version": ver, "base": True}).status_code == 200
+    based = sheet()
+    assert abs(based["row"]["Km"] - (leg + to_paris)) < 3 and based["row"]["Skąd"] == "PL · Kalisz"
+    st = c.get(f"/api/variants/{third['variant_id']}/stops").json()["start"]
+    assert st["source"] == "vehicle" and st["base"] is True
+    # zapis samej daty wyjazdu zachowuje wybór bazy; powrót do startu automatycznego wraca do końca poprzedniej trasy
+    assert c.put(f"/api/variants/{third['variant_id']}/start", json={"version": based["version"], "base": True, "start_at": "2026-12-20T06:00"}).status_code == 200
+    assert c.get(f"/api/variants/{third['variant_id']}/stops").json()["start"]["base"] is True
+    ver = sheet()["version"]
+    assert c.put(f"/api/variants/{third['variant_id']}/start", json={"version": ver}).status_code == 200
+    back = sheet()
+    assert abs(back["row"]["Km"] - leg) < 3 and c.get(f"/api/variants/{third['variant_id']}/stops").json()["start"]["source"] == "prev"
+    # własny punkt startowy wygrywa z końcem poprzedniej trasy
+    assert c.put(f"/api/variants/{third['variant_id']}/start", json={"version": back["version"], "country": "DE", "postal": "10115", "city": "Berlin"}).status_code == 200
+    own = sheet()
+    assert own["row"]["Skąd"] == "DE · Berlin" and own["row"]["Km"] > leg + 500
+    assert c.get(f"/api/variants/{third['variant_id']}/stops").json()["start"]["source"] == "own"
+    # zmiana końca trasy 1 zmienia start (i koszt) trasy 3 - arkusz w pamięci podręcznej nie może zostać stary
+    ver = sheet()["version"]
+    assert c.put(f"/api/variants/{third['variant_id']}/start", json={"version": ver}).status_code == 200          # start automatyczny
+    before = sheet()["row"]["Km"]
+    r1 = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    assert c.patch(f"/api/variants/{r1['variant_id']}/orders/T1/data",
+                   json={"version": r1["version"], "fields": {"end_country": "DE", "end_postal": "10115"}}).status_code == 200   # atrapa: (52,5; 13,4)
+    assert sheet()["row"]["Km"] > before + 500
+    # pierwsza trasa nie ma poprzedniej: zawsze start pojazdu
+    assert c.get(f"/api/variants/{r1['variant_id']}/stops").json()["start"]["source"] == "vehicle"

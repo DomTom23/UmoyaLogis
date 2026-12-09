@@ -56,7 +56,7 @@ export interface StopRow {
   info: Record<string, string | number | null>;
 }
 export interface StartInfo {
-  custom: boolean; start_at: string | null; auto_depart: string | null; country: string; postal: string; city: string; place: string;
+  custom: boolean; source: "own" | "prev" | "vehicle"; base: boolean; start_at: string | null; auto_depart: string | null; country: string; postal: string; city: string; place: string;
   vehicle: string; prev_end: { country: string; postal: string; city: string } | null;
 }
 export interface StopsData { stops: StopRow[]; problems: string[]; evaluated: boolean; why: string; start: StartInfo }

@@ -93,10 +93,14 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   jak w Symulatorze - przeciągnięcie fragmentu linii na inną drogę dodaje punkt pośredni (`/vias`), po czym trasa i koszty przeliczają się
   od razu; punkty przesuwa się przeciągnięciem, usuwa dwuklikiem/PPM; „Przelicz trasę ponownie” (`POST /variants/{id}/recalc`) czyści
   pamięć podręczną tras (np. po chwilowej awarii Valhalli). Zakładka Mapa to tylko podgląd wszystkich tras.
-- **Punkt startowy trasy** (`plan["start"]` = kraj/kod/miejscowość/współrzędne, `PUT /api/variants/{id}/start`, panel „Przebieg trasy” w szufladzie):
-  własny start wariantu albo - bez niego - start pojazdu (`workspace.plan_start`). Data wyjazdu z punktu startowego = `plan["start_at"]` =
-  początek trasy; puste = automatycznie (harmonogram). W tabeli „Start/Załadunek” trasy to ta data (`build_sheet(depart=...)`), „Skąd” - własny start,
-  a bez niego koniec poprzedniej trasy. Zmiana startu czyści punkty pośrednie pierwszego odcinka.
+- **Punkt startowy trasy** (`plan["start"]` = kraj/kod/miejscowość/współrzędne, `plan["start_base"]`, `PUT /api/variants/{id}/start`, panel „Przebieg trasy” w szufladzie):
+  kolejność źródeł startu (`workspace.plan_start`): **własny start wariantu** -> **koniec poprzedniej trasy auta** (tam auto stoi; najbliższa poprzednia trasa ze zleceniami,
+  `WorkspaceService.prev_end(...)["start"]`, współrzędne z `ws_eval.end_point`) -> **start pojazdu z rejestru** (pierwsza trasa albo `start_base` = „Start z bazy auta”, gdy auto wraca do bazy).
+  Ten sam start liczą arkusz (`_build_sheet`), mapa, szuflada (`stops_data`, `start.source` = own/prev/vehicle) i edycja przebiegu (`edit_vias`); klucz pamięci arkuszy zawiera
+  start z poprzedniej trasy, więc zmiana jej końca przelicza następne. Dawniej kolejna trasa miała w „Skąd” koniec poprzedniej, ale km i koszty liczono od bazy (dojazd z bazy
+  zawyżał koszt); punkty pośrednie pierwszego odcinka zapisane w starych planach dotyczą teraz drogi od końca poprzedniej trasy - w razie dziwnego objazdu użyj „Usuń wszystkie punkty pośrednie” w edytorze przebiegu.
+  Data wyjazdu z punktu startowego = `plan["start_at"]` = początek trasy; puste = automatycznie (harmonogram). W tabeli „Start/Załadunek” trasy to ta data
+  (`build_sheet(depart=...)`). Zmiana startu czyści punkty pośrednie pierwszego odcinka.
 - **Linia przerywana na mapie** = odcinek, którego Valhalla nie wyznaczyła (`straight_legs`); powód widać nad mapą w edytorze i w panelu trasy
   (`map_data.error`). `routing._post_snap` po HTTP 400 (typowo 442 „No path could be found" - punkt na wiejskiej drodze z limitem dla
   ciężarówek) próbuje: radius 2 km -> przyciągnięcie do dróg min. tertiary (5 km) -> to samo bez wymiarów/wagi pojazdu; użyta uproszczona

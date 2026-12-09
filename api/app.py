@@ -557,8 +557,8 @@ def compare_variants(route_id: int, request: Request, fmt: str | None = None):
 @app.get("/api/variants/{variant_id}/map", dependencies=[Depends(auth)])
 def variant_map(variant_id: int, request: Request, fmt: str | None = None):
     svc = service()
-    vrow, _route, _routes, vehicle = _context(variant_id, request)
-    return svc.map_data(svc.ctx(fmt), vehicle, vrow)
+    vrow, route, routes, vehicle = _context(variant_id, request)
+    return svc.map_data(svc.ctx(fmt), vehicle, vrow, routes, route)
 
 
 class OrderEdits(BaseModel):
@@ -627,10 +627,11 @@ def recalc(variant_id: int, request: Request):
 
 class StartBody(BaseModel):
     version: int
-    country: str | None = None            # brak kraju i kodu = start pojazdu z rejestru
+    country: str | None = None            # brak kraju i kodu = start automatyczny (koniec poprzedniej trasy auta, a bez niej start pojazdu)
     postal: str | None = None
     city: str = ""
     start_at: str | None = None           # data i godzina wyjazdu z punktu startowego (puste = automatycznie)
+    base: bool = False                    # start z bazy auta (miejsce startu pojazdu) mimo poprzedniej trasy
     format: str | None = None
 
 
@@ -639,7 +640,7 @@ def set_start(variant_id: int, b: StartBody, request: Request, scope: Scope = De
     _guard_variant(variant_id, request)
     svc = service()
     start = {"country": b.country, "postal": b.postal, "city": b.city} if (b.country or b.postal) else None
-    return {"version": svc.set_start(svc.ctx(b.format), variant_id, b.version, start, b.start_at, scope.user or "—")}
+    return {"version": svc.set_start(svc.ctx(b.format), variant_id, b.version, start, b.start_at, scope.user or "—", b.base)}
 
 
 class WaypointBody(BaseModel):
@@ -676,9 +677,9 @@ def edit_vias(variant_id: int, b: ViaBody, request: Request, scope: Scope = Depe
     if b.action not in ("add_via", "move_via", "remove_via", "reset"):
         raise HTTPException(422, "action: add_via, move_via, remove_via albo reset")
     svc = service()
-    vrow, _route, _routes, vehicle = _context(variant_id, request)
+    vrow, route, routes, vehicle = _context(variant_id, request)
     event = {k: v for k, v in b.model_dump().items() if k not in ("version", "format") and v is not None}
-    return {"version": svc.edit_vias(svc.ctx(b.format), vehicle, variant_id, b.version, event, scope.user or "—")}
+    return {"version": svc.edit_vias(svc.ctx(b.format), vehicle, variant_id, b.version, event, scope.user or "—", routes, route)}
 
 
 class OrderData(BaseModel):

@@ -7,7 +7,7 @@ import type { RouteSheet, StopRow } from "./types";
 export interface StopActions {
   /** ``prev`` = kolejność przed zmianą (daje „Cofnij”). */
   onStops: (order: number[], remove: number[], notes: Record<string, string>, prev?: number[]) => void;
-  onStart: (b: { country?: string; postal?: string; city?: string; start_at: string | null }) => void;
+  onStart: (b: { country?: string; postal?: string; city?: string; start_at: string | null; base?: boolean }) => void;
   onWaypoint: (w: { country: string; postal: string; city: string; note: string; position: number | null }) => void;
 }
 
@@ -58,7 +58,9 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
       <div className="start-box">
         <h3><Flag size={15} /> Punkt startowy i wyjazd</h3>
         <p className="small muted">Trasa zaczyna się w punkcie startowym - to jedyna data, jaką dla niego podajesz: data i godzina wyjazdu
-          jest początkiem trasy. {start?.custom ? "Ten wariant ma własny punkt startowy." : `Bez własnego punktu trasa startuje ze startu pojazdu (${start?.vehicle || "—"}).`}</p>
+          jest początkiem trasy. {start?.source === "own" ? "Ten wariant ma własny punkt startowy."
+            : start?.source === "prev" ? `Bez własnego punktu trasa startuje z końca poprzedniej trasy auta (${start.place || "—"}), bo tam auto stoi.`
+            : `Bez własnego punktu trasa startuje ze startu pojazdu (${start?.vehicle || "—"}).`}</p>
         <div className="form-grid">
           <label className="field">Kraj<input maxLength={2} value={sp.country} onChange={(e) => setSp({ ...sp, country: e.target.value })} /></label>
           <label className="field">Kod pocztowy<input value={sp.postal} onChange={(e) => setSp({ ...sp, postal: e.target.value })} /></label>
@@ -70,11 +72,14 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
         <div className="row-actions" style={{ justifyContent: "flex-start", flexWrap: "wrap" }}>
           <button className="btn-sm primary" disabled={sp.country.length !== 2 || !sp.postal.trim()}
                   onClick={() => actions.onStart({ country: sp.country, postal: sp.postal, city: sp.city, start_at: sp.at || null })}>Zapisz punkt startowy</button>
-          {start?.prev_end && <button className="btn-sm" title="Trasa zaczyna się tam, gdzie skończyła się poprzednia"
-                  onClick={() => setSp({ ...sp, country: start.prev_end!.country, postal: start.prev_end!.postal, city: start.prev_end!.city })}>
-            Użyj końca poprzedniej trasy ({start.prev_end.country} {start.prev_end.postal})</button>}
-          {start?.custom && <button className="btn-sm" onClick={() => actions.onStart({ start_at: sp.at || null })}>Wróć do startu pojazdu</button>}
-          {!start?.custom && <button className="btn-sm" disabled={!sp.at && !start?.start_at} onClick={() => actions.onStart({ start_at: sp.at || null })}>Zapisz tylko datę wyjazdu</button>}
+          {start?.source === "own" && <button className="btn-sm" title="Bez własnego punktu trasa startuje tam, gdzie auto stoi"
+                  onClick={() => actions.onStart({ start_at: sp.at || null })}>Wróć do startu automatycznego ({start.prev_end ? "koniec poprzedniej trasy" : "start pojazdu"})</button>}
+          {start?.base && <button className="btn-sm" title="Trasa zaczyna się tam, gdzie skończyła się poprzednia"
+                  onClick={() => actions.onStart({ start_at: sp.at || null })}>Start z końca poprzedniej trasy ({start.prev_end?.country} {start.prev_end?.postal})</button>}
+          {start?.prev_end && !start.base && <button className="btn-sm" title="Auto wraca do bazy przed tą trasą: dojazd z miejsca startu pojazdu liczy się do kosztów"
+                  onClick={() => actions.onStart({ start_at: sp.at || null, base: true })}>Start z bazy auta ({start.vehicle || "—"})</button>}
+          {start?.source !== "own" && <button className="btn-sm" disabled={!sp.at && !start?.start_at}
+                  onClick={() => actions.onStart({ start_at: sp.at || null, base: start?.base })}>Zapisz tylko datę wyjazdu</button>}
         </div>
       </div>
       <h3>Punkty trasy</h3>
