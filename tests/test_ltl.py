@@ -1179,12 +1179,79 @@ def test_idle_days_waiting_for_windows_cost_money():
     assert charged < free and abs((free - charged) - idle_cost) < 1e-6              # różnica to dokładnie koszt dni czekania
 
 
+def test_idle_days_are_charged_only_when_time_windows_are_on():
+    """Bez okien czasowych dni czekania nie wchodzą do kosztów (tak mówi ustawienie), z oknami - tak; dni na trasie nie są nigdy mniejsze od zapłaconych."""
+    import datetime as _dt
+    import math as _m
+    from ltl.optimizer import TimeCtx
+    from ltl.route_edit import evaluate_route, route_for_variant
+    from ltl.routing import TruckProfile
+    from ltl.schedule import ScheduleParams, order_windows
+    rows = [("A", 52.5, 13.4, 48.9, 2.35, 6.0, 10, 1500), ("B", 52.4, 16.9, 45.7, 4.8, 6.0, 10, 1500)]
+    df = _orders(rows)
+    df["load_date"] = _dt.date(2026, 11, 2)
+    df["unload_date"] = _dt.date(2026, 11, 6)
+    df["load_from"], df["load_to"] = pd.Timestamp("2026-11-02 06:00"), pd.Timestamp("2026-11-02 18:00")
+    df["unload_from"], df["unload_to"] = pd.Timestamp("2026-11-12 06:00"), pd.Timestamp("2026-11-20 18:00")
+    base = ScheduleParams(charge_idle_days=True)
+    v, _ = find_best_combinations(df, CostParams(), OptimizerParams(max_detour_km=800), time_ctx=TimeCtx(base, order_windows(df, base)))
+    r = route_for_variant(v[0], [], TruckProfile(), "none", "", "", 65.0)
+    out = {}
+    for enabled in (True, False):
+        p = ScheduleParams(enabled=enabled, charge_idle_days=True)
+        out[enabled] = evaluate_route(v[0], r, CostParams(), TimeCtx(p, order_windows(df, p)))
+    on, off = out[True], out[False]
+    assert on["idle_days"] >= 1 and on["idle_cost"] == on["idle_days"] * 300.0                  # okna włączone: czekanie kosztuje
+    assert off["idle_days"] == 0 and off["idle_cost"] == 0 and off["route_days"] == off["days"]   # okna wyłączone: dni liczone prosto
+    assert abs((off["profit"] - on["profit"]) - on["idle_cost"]) < 1e-6
+    cal = _m.ceil(on["schedule"].total_h / 24.0 - 1e-9)
+    assert on["route_days"] == max(on["days"], cal) == on["days"] + on["idle_days"]                # dni zapłacone + dni czekania
+    assert off["schedule"].total_h > 0 and off["route_days"] >= off["days"]
+
+
+def test_route_days_never_below_paid_days_when_schedule_is_shorter():
+    """Harmonogram z odpoczynkiem 11 h po 9 h pracy mieści 4 doby pracy w 3 dobach kalendarzowych - arkusz nie może pokazać mniej dni niż zapłacono."""
+    from ltl.optimizer import TimeCtx
+    from ltl.route_edit import evaluate_route, route_for_variant
+    from ltl.routing import TruckProfile
+    from ltl.schedule import ScheduleParams, order_windows
+    rows = [("A", 52.52, 13.40, 48.86, 2.35, 6.0, 10, 1500), ("B", 51.34, 12.37, 48.27, 2.70, 5.0, 8, 1200)]
+    df = _orders(rows)
+    p = ScheduleParams(enabled=True)
+    v, _ = find_best_combinations(df, CostParams(), OptimizerParams(max_detour_km=800), time_ctx=TimeCtx(p, order_windows(df, p)))
+    r = route_for_variant(v[0], [], TruckProfile(), "none", "", "", 65.0)
+    ev = evaluate_route(v[0], r, CostParams(), TimeCtx(p, order_windows(df, p)))
+    assert ev["route_days"] >= ev["days"] and ev["schedule"].total_h > 0
+
+
 # ----------------------------------------------------------------- workspace
 def _wo(i, ldm=4.0, w=5.0, price=500.0, sp="62-800", ep="75001", lat=52.0, lon=17.0):
     return {"id": i, "client": "K", "start_country": "pl", "start_postal": sp, "start_city": "A",
             "end_country": "fr", "end_postal": ep, "end_city": "B", "start_lat": lat, "start_lon": lon,
             "end_lat": 48.85, "end_lon": 2.35, "ldm": ldm, "weight_t": w, "price_eur": price,
             "load_date": "2026-12-01", "unload_date": "2026-12-03"}
+
+
+def test_add_orders_keeps_given_stop_sequence_and_ignores_invalid_ones():
+    from ltl import workspace as ws
+    stops = lambda p: [(x["kind"], x["order_id"]) for x in p["stops"]]
+    p = ws.new_plan()
+    ws.add_orders(p, [_wo("A"), _wo("B")])
+    assert stops(p) == [("L", "A"), ("U", "A"), ("L", "B"), ("U", "B")]                       # domyślnie: zlecenia jedno po drugim
+    p = ws.new_plan()
+    ws.add_orders(p, [_wo("A"), _wo("B")], [("L", "A"), ("L", "B"), ("U", "B"), ("U", "A")])    # kolejność wariantu z Symulatora
+    assert stops(p) == [("L", "A"), ("L", "B"), ("U", "B"), ("U", "A")]
+    p = ws.new_plan()
+    ws.add_orders(p, [_wo("X")])
+    ws.add_orders(p, [_wo("A"), _wo("B")], [("L", "A"), ("L", "B"), ("U", "A"), ("U", "B"), ("L", "X")])   # obce numery pomijamy
+    assert stops(p) == [("L", "X"), ("U", "X"), ("L", "A"), ("L", "B"), ("U", "A"), ("U", "B")]
+    for bad in ([("U", "A"), ("L", "A"), ("L", "B"), ("U", "B")],          # rozładunek przed załadunkiem
+                [("L", "A"), ("L", "B"), ("U", "B")],                       # brak rozładunku A
+                [("L", "A"), ("L", "A"), ("U", "A"), ("U", "B"), ("L", "B")],  # powtórzony załadunek
+                [("W", "A"), ("L", "B"), ("U", "B")]):                      # obcy rodzaj przystanku
+        p = ws.new_plan()
+        ws.add_orders(p, [_wo("A"), _wo("B")], bad)
+        assert stops(p) == [("L", "A"), ("U", "A"), ("L", "B"), ("U", "B")], bad
 
 
 def test_workspace_plan_edit_and_validate():

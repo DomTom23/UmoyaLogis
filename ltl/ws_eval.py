@@ -98,5 +98,8 @@ def make_route_fn(rcfg: RouteConfig, cache):
 
 
 def calendar_days(e: Eval | None) -> int | None:
-    import math
-    return int(math.ceil(e.sch.total_h / 24.0 - 1e-9)) if e is not None and e.sch.total_h > 0 else None
+    """Dni trasy do arkusza: dni na trasie z ``evaluate_route`` (nie mniej niż dni zapłacone w kosztach)."""
+    if e is None:
+        return None
+    days = e.ev.get("route_days")
+    return int(days) if days else None

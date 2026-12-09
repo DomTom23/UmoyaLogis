@@ -48,6 +48,8 @@ def test_simulator_flow_settings_orders_variants_and_send(make_stack, page):
     page.wait_for_selector("text=Usunięte z wyszukiwania", state="detached")
 
     # ranking wariantów po drogach (atrapa Valhalli), mapa i wysyłka do Kalkulatora
+    searches: list = []
+    page.on("response", lambda r: searches.append(r) if r.url.endswith("/api/sim/search") and r.request.method == "POST" else None)
     page.get_by_role("tab", name="3 · Warianty").click()
     page.wait_for_selector(".ranking tbody tr", timeout=60000)
     page.locator(".ranking tbody tr").first.click()
@@ -57,6 +59,10 @@ def test_simulator_flow_settings_orders_variants_and_send(make_stack, page):
     page.get_by_role("button", name="Wyślij do Kalkulatora").click()
     page.get_by_role("dialog").get_by_role("button", name="Wyślij").click()
     assert poll(lambda: len(s.fleet()) == n_routes + 1, timeout=30)
+    # kolejność przystanków z wariantu Symulatora (np. załadunek A, B, rozładunek B, A) zostaje w Kalkulatorze
+    want = [(x["kind"], x["order_id"]) for x in searches[-1].json()["ltl"]["variants"][0]["stops"] if x["kind"] in ("L", "U")]
+    got = s.api(f"/api/variants/{s.fleet()[-1]['variant_id']}/stops")["stops"]
+    assert [(x["kind"], x["order_id"]) for x in got if x["kind"] in ("L", "U")] == want
     page.get_by_role("button", name="Kalkulator", exact=True).click()                                # przełączenie modułu bez przeładowania
     page.wait_for_selector("tr.row-route")
     assert page.url.rstrip("/") == s.api_url

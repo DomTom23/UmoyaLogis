@@ -107,8 +107,10 @@ def _pair(oid: str) -> list[dict]:
     return [{"kind": "L", "order_id": oid}, {"kind": "U", "order_id": oid}]
 
 
-def add_orders(plan: dict, rows: list[dict]) -> list[str]:
-    """Dodaje zlecenia (L i U na końcu trasy). Zwraca numery faktycznie dodanych (duplikaty numerów pomija)."""
+def add_orders(plan: dict, rows: list[dict], sequence: list | None = None) -> list[str]:
+    """Dodaje zlecenia (L i U na końcu trasy). Zwraca numery faktycznie dodanych (duplikaty numerów pomija).
+    ``sequence`` = kolejność ich przystanków [(rodzaj, numer)…], np. z wariantu Symulatora (L A, L B, U B, U A): bez niej każde
+    zlecenie jedzie osobno (załadunek, rozładunek), co przy łączeniu ładunków wydłuża trasę. Niekompletna lub błędna kolejność jest pomijana."""
     have = set(order_ids(plan))
     added = []
     for row in rows:
@@ -119,7 +121,28 @@ def add_orders(plan: dict, rows: list[dict]) -> list[str]:
         plan["stops"] += _pair(o["id"])
         have.add(o["id"])
         added.append(o["id"])
+    if sequence and added:
+        _apply_sequence(plan, set(added), sequence)
     return added
+
+
+def _apply_sequence(plan: dict, ids: set[str], sequence: list) -> bool:
+    """Układa dopiero co dodane przystanki zleceń ``ids`` (leżą na końcu planu) w podanej kolejności; każde zlecenie musi mieć
+    dokładnie jeden załadunek przed rozładunkiem. Zwraca, czy kolejność zastosowano."""
+    seq = [(str(k).upper(), str(i)) for k, i in sequence if str(k).upper() in ("L", "U") and str(i) in ids]
+    pos: dict[str, dict[str, int]] = {i: {} for i in ids}
+    for n, (k, i) in enumerate(seq):
+        if k in pos[i]:
+            return False                                       # powtórzony załadunek lub rozładunek
+        pos[i][k] = n
+    if any(set(p) != {"L", "U"} or p["L"] > p["U"] for p in pos.values()):
+        return False
+    tail = [s for s in plan["stops"] if s.get("order_id") in ids and s.get("kind") in ("L", "U")]
+    if len(tail) != 2 * len(ids) or plan["stops"][-len(tail):] != tail:       # przystanki zleceń muszą leżeć na końcu planu
+        return False
+    plan["stops"] = plan["stops"][:-len(tail)] + [{"kind": k, "order_id": i} for k, i in seq]
+    plan["vias"] = []
+    return True
 
 
 def remove_order(plan: dict, oid: str) -> None:

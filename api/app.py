@@ -736,6 +736,7 @@ class AddOrders(BaseModel):
     order_ids: list[str] = []
     manual: list[dict] = []
     format: str | None = None
+    stops: list[dict] = []             # kolejność przystanków dodawanych zleceń (np. z wariantu Symulatora): {"kind": "L"|"U", "order_id"}
 
 
 @app.post("/api/variants/{variant_id}/orders", dependencies=[Depends(auth)])
@@ -761,7 +762,7 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
                     m[f"{side}_lat"], m[f"{side}_lon"] = ctx.geocode(m[f"{side}_country"].upper(), m[f"{side}_postal"])
             m.setdefault("dispatcher", scope.user)
             manual.append(m)
-        ws.add_orders(plan, rows + manual)
+        ws.add_orders(plan, rows + manual, [(x.get("kind"), x.get("order_id")) for x in b.stops])
     return {"version": svc.edit_variant(variant_id, b.version, mutate, scope.user or "—")}
 
 

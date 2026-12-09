@@ -109,8 +109,12 @@ def evaluate_route(variant: Variant, route: RouteResult, cost: CostParams, sched
         specs = specs_for_stops(variant.stops, sched.windows, hp)
         sch = c["schedule"] = simulate([leg.km / hp.speed_kmh for leg in route.legs], specs, hp)
         c["idle_days"] = c["idle_cost"] = 0.0
-        if hp.charge_idle_days and sch.total_h > 0:      # dni kalendarzowe ponad dni pracy (czekanie na okna, odpoczynki)
-            c["idle_days"] = max(0.0, math.ceil(sch.total_h / 24.0 - 1e-9) - c["days"])
+        cal = math.ceil(sch.total_h / 24.0 - 1e-9) if sch.total_h > 0 else 0       # dni kalendarzowe wg harmonogramu
+        # dni, przez które pojazd jest na trasie: dni pracy z kosztów, a przy oknach czasowych także kalendarzowe (czekanie, odpoczynki);
+        # nigdy mniej niż dni zapłacone (harmonogram z odpoczynkiem 11 h bywa krótszy niż doby pracy po 9 h)
+        c["route_days"] = max(c["days"], cal) if hp.enabled else c["days"]
+        if hp.enabled and hp.charge_idle_days and cal:   # dni kalendarzowe ponad dni pracy (czekanie na okna); bez okien liczymy prosto
+            c["idle_days"] = max(0.0, cal - c["days"])
             c["idle_cost"] = c["idle_days"] * cost.day_cost_eur
             c["total"] += c["idle_cost"]
             c["profit"] -= c["idle_cost"]

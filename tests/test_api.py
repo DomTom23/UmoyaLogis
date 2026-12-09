@@ -678,3 +678,48 @@ def test_remove_returns_order_for_undo_and_reorder_route(client):
     assert c.post(f"/api/routes/{b['route_id']}/reorder", json={"index": 99}).status_code == 200      # poza zakresem = na koniec
     assert [x["route_id"] for x in c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]] == [a["route_id"], b["route_id"]]
     assert c.post(f"/api/routes/{b['route_id']}/reorder", json={"index": -1}).status_code == 422
+
+
+def test_send_variant_keeps_stop_sequence_and_sheet_days_match_paid_days(client):
+    """Wariant z Symulatora (załadunek A, B, rozładunek B, A) trafia do Kalkulatora w tej samej kolejności; „Dni trasy” nie są mniejsze niż dni w kosztach."""
+    import math
+
+    import pandas as pd
+    from ltl.costs import CostParams, operating_cost
+    c, store, vid = client
+    rows = [{"id": i, "client": "N", "start_country": "DE", "start_postal": "20095", "end_country": "FR", "end_postal": "75001",
+             "start_lat": 53.5, "start_lon": 10.0 + d, "end_lat": 48.8, "end_lon": 2.3 + d, "ldm": 3.0, "weight_t": 4.0, "price_eur": 800.0}
+            for i, d in (("Z1", 0.0), ("Z2", 0.3))]
+    store.save_pool("Domyślny", pd.DataFrame(rows))
+    new = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    stops = [{"kind": "L", "order_id": "Z1"}, {"kind": "L", "order_id": "Z2"}, {"kind": "U", "order_id": "Z2"}, {"kind": "U", "order_id": "Z1"}]
+    r = c.post(f"/api/variants/{new['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["Z1", "Z2"], "stops": stops})
+    assert r.status_code == 200
+    got = c.get(f"/api/variants/{new['variant_id']}/stops").json()["stops"]
+    assert [(s["kind"], s["order_id"]) for s in got] == [(s["kind"], s["order_id"]) for s in stops]
+    sheet = c.get(f"/api/variants/{new['variant_id']}").json()["row"]
+    paid_days = operating_cost(sheet["Km"], 4, CostParams())["days"]
+    assert sheet["Dni trasy"] >= paid_days
+    assert abs(sheet["Koszt dzienny (€)"] - sheet["Koszt razem (€)"] / sheet["Dni trasy"]) < 0.02      # koszt dzienny = koszt / dni pokazane w arkuszu
+    # bez kolejności zlecenia jadą po kolei
+    other = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    c.post(f"/api/variants/{other['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["Z1", "Z2"]})
+    got = c.get(f"/api/variants/{other['variant_id']}/stops").json()["stops"]
+    assert [(s["kind"], s["order_id"]) for s in got] == [("L", "Z1"), ("U", "Z1"), ("L", "Z2"), ("U", "Z2")]
+
+
+def test_vehicle_capacity_change_refreshes_cached_sheet_warnings(client):
+    """Arkusz trasy jest w pamięci podręcznej; zmiana pojemności auta (LDM, tonaż) musi od razu zmienić ostrzeżenia o przeładowaniu."""
+    c, store, vid = client
+    first = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    assert first["problems"] == []                                      # 5 LDM / 8 t na raz, limit 13,6 LDM / 24 t
+    v = next(x for x in c.get("/api/vehicles?scope=group").json() if x["id"] == vid)
+    r = c.put(f"/api/vehicles/{vid}", json={"name": v["name"], "start_country": v["start_country"], "start_postal": v["start_postal"],
+                                            "start_city": v["start_city"], "max_ldm": 4.0, "max_weight_t": 6.0})
+    assert r.status_code == 200
+    now = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    assert any("LDM" in p for p in now["problems"]) and any(" t" in p for p in now["problems"])
+    assert now["limits"] == {"max_ldm": 4.0, "max_weight_t": 6.0}
+    c.put(f"/api/vehicles/{vid}", json={"name": v["name"], "start_country": v["start_country"], "start_postal": v["start_postal"],
+                                        "start_city": v["start_city"], "max_ldm": 13.6, "max_weight_t": 24.0})
+    assert c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]["problems"] == []

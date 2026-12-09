@@ -29,7 +29,9 @@ export function SendDialog({ variant, fmt, onClose, onDone }: {
       const missing = variant.order_ids.filter((i) => !have.has(i));
       if (missing.length) throw new Error(`Zleceń ${missing.join(", ")} nie ma już w puli wyszukiwania (dane zmieniono w innej karcie). Przelicz wyniki i spróbuj ponownie.`);
       const created = await api.createRoute(vid, scope);
-      await api.addOrders(created.variant_id, 1, variant.order_ids, [], fmt, scope);
+      // zachowujemy kolejność przystanków z wariantu (np. załadunek A, B, rozładunek B, A) - bez niej każde zlecenie jechałoby osobno
+      const stops = variant.stops.filter((s) => s.kind === "L" || s.kind === "U").map((s) => ({ kind: s.kind, order_id: s.order_id }));
+      await api.addOrders(created.variant_id, 1, variant.order_ids, [], fmt, scope, stops);
       const v = vehicles.data?.find((x) => x.id === vid);
       onDone(`Wysłano wariant ${variant.order_ids.join(" + ")} do Kalkulatora: nowa trasa auta ${v?.name ?? ""}.`);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); setBusy(false); }

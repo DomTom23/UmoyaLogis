@@ -111,6 +111,14 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
 - Funkcje Kalkulatora w React (API): kolejność punktów (`PUT /stops`), punkty dodatkowe (`/waypoints`), punkty pośrednie na mapie
   (`/vias`: add_via/move_via/remove_via/reset), dane zlecenia (`PATCH /orders/{id}/data`), kopiowanie (`/copy`), czyszczenie (`/clear`).
 
+- **Spójność obliczeń (audyt)**: `route_edit.evaluate_route` zwraca `route_days` = dni na trasie (dni pracy z kosztów, przy oknach czasowych nie mniej niż dni kalendarzowe
+  z harmonogramu); to ono jest „Dni trasy” w arkuszu (`ws_eval.calendar_days`) i podstawą „Koszt dzienny” - arkusz nigdy nie pokazuje mniej dni, niż zapłacono w kosztach
+  (harmonogram z odpoczynkiem 11 h po 9 h pracy mieści 4 doby pracy w 3 kalendarzowych). **Dni czekania (`idle_*`) liczą się tylko przy włączonych oknach czasowych** (`s_win`);
+  bez okien harmonogram jest tylko pokazywany, a dni liczone prosto - tak samo jak w optymalizatorze i `ranking.py`. Pamięć podręczna arkuszy (`WorkspaceService.variant_sheet`)
+  ma w kluczu pojemność i start pojazdu - nowe dane, od których zależy arkusz, dopisuj do klucza. **Wysyłka z Symulatora** (`SendDialog`) przekazuje kolejność przystanków wariantu
+  (`stops` w `POST /api/variants/{id}/orders` -> `workspace.add_orders(sequence=...)`), bez niej zlecenia jadą jedno po drugim (L A, U A, L B, U B), co przy łączeniu ładunków
+  wydłuża trasę o setki km. Test: `tests/test_api.py` (`send_variant_keeps_stop_sequence...`, `vehicle_capacity_change...`), `tests/test_ltl.py` (`idle_days_are_charged_only...`).
+
 ## Struktura
 - `app.py` - tylko router: logowanie kontami (`ltl.accounts`), CSS i jedna strona (`st.navigation` z ukrytym menu). Nie dodawaj tu logiki.
 - `calculator.py` - strona **Symulator** (wyszukiwanie doładunków, etapy 1-4 w zakładkach; etap 4 „Warianty i trasa" to ranking + mapa

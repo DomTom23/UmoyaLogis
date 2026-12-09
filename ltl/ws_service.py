@@ -139,7 +139,10 @@ class WorkspaceService:
                       prev: dict | None = None, selected: dict | None = None) -> dict:
         plan = self._plan(vrow)
         prev = prev or self.prev_end(ctx, vehicle, routes, route, selected)
-        key = (vrow["id"], vrow["version"], ctx.sig, prev["place"], str(prev["date"]))
+        # w kluczu wszystko, od czego zależy arkusz poza planem i ustawieniami: poprzednia trasa oraz dane pojazdu (limity naczepy -> ostrzeżenia
+        # o przeładowaniu, miejsce startu -> km dojazdu); bez tego po edycji auta arkusz zostawał stary do restartu
+        veh_sig = tuple(vehicle.get(k) for k in ("max_ldm", "max_weight_t", "start_country", "start_postal", "start_city"))
+        key = (vrow["id"], vrow["version"], ctx.sig, prev["place"], str(prev["date"]), veh_sig)
         with self._lock:
             hit = self._sheet_cache.get(key)
         if hit is None:
