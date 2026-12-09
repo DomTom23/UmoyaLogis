@@ -30,7 +30,7 @@ from .ordertable import filter_orders
 from .ownpoints import build_extra_points
 from .pipeline import analyze_orders
 from .parsers import COLUMNS, FX_COLUMNS, reprice_foreign
-from .pricing import DEFAULT_RULES, DIRECTION_LABELS, RULE_COLUMNS, frame_to_rules, rules_to_frame
+from .pricing import DEFAULT_RULES, DIRECTION_LABELS, RULE_COLUMNS, ShortRule, frame_to_rules, rules_to_frame
 from .ranking import Ranked, crossing_text, rank_by_real_routes, schedule_text
 from .route_edit import evaluate_route, route_for_variant
 from .routing import LRUCache
@@ -59,6 +59,7 @@ class SimParams:
     fleet: FleetProfile
     dup: DupParams
     rules: tuple
+    short: ShortRule
     use_est: bool
     est_ratio: float
     opt: OptimizerParams
@@ -85,7 +86,7 @@ def build_params(values: dict, rules_records: list | None, valhalla_url: str | N
     opt = OptimizerParams(max_detour_km=values["s_detour"], top_n=max(values["s_ncheck"], values["s_topn"]),
                           hard_cap_orders=values["s_maxord"], max_load_date_gap_days=int(values["s_gap"]) or None,
                           dup_radius_km=dup.var_radius_km if dup.enabled else 0.0)
-    return SimParams(values, cost, fleet, dup, frame_to_rules(frame), bool(values["s_est"]), float(values["s_estratio"]), opt,
+    return SimParams(values, cost, fleet, dup, frame_to_rules(frame), runtime.short_rule(values), bool(values["s_est"]), float(values["s_estratio"]), opt,
                      runtime.route_config(values, valhalla_url), int(values["s_ncheck"]), int(values["s_topn"]))
 
 
@@ -295,7 +296,7 @@ class SimService:
             return {"analysis_id": None, "orders": [], "summary": {"total": 0, "used": 0, "excluded": 0, "reasons": [], "estimated": 0,
                                                                     "unlocated": []}}
         geocoder = Geocoder(online=online)
-        orders, use, geo_stats = analyze_orders(df, p.rules, p.use_est, p.fleet, p.dup, p.cost, p.est_ratio, geocoder)
+        orders, use, geo_stats = analyze_orders(df, p.rules, p.use_est, p.fleet, p.dup, p.cost, p.est_ratio, geocoder, short=p.short)
         opt_orders = orders[use].assign(price_eur=orders.loc[use, "price_used_eur"])
         if not opt_orders.empty:
             self.store.save_pool(name, opt_orders)               # Kalkulator dodaje stąd zlecenia do tras
@@ -324,6 +325,7 @@ class SimService:
         summary = {"total": len(orders), "used": int(use.sum()), "excluded": int((~use).sum()),
                    "reasons": sorted(({"reason": k, "count": n} for k, n in reasons.items()), key=lambda x: -x["count"]),
                    "estimated": int((orders["price_kind"] == "szacunek").sum()), "unlocated": unlocated,
+                   "est_rules": [{"rule": r or "—", "count": int(n)} for r, n in orders.loc[orders["price_kind"] == "szacunek", "price_rule"].value_counts().items()],
                    "geo_missing": int(geo_stats.get("missing", 0)), "repriced": len(repriced), "fx_legacy": fx_legacy}
         return {"analysis_id": aid, "orders": frame_to_rows(orders.drop(columns=["start_geo", "end_geo"], errors="ignore")),
                 "summary": summary, "repriced": frame_to_rows(pd.DataFrame(repriced)) if repriced else []}
@@ -421,9 +423,12 @@ class SimService:
         by_id = orders.set_index("id")
         clients = list(dict.fromkeys(str(by_id.at[i, "client"]) for i in v.order_ids if i in by_id.index and by_id.at[i, "client"]))
         est = [i for i in v.order_ids if i in by_id.index and by_id.at[i, "price_kind"] == "szacunek"]
+        est_detail = [{"id": i, "price": by_id.at[i, "price_used_eur"], "rule": by_id.at[i, "price_rule"] if "price_rule" in by_id.columns else "",
+                       "note": by_id.at[i, "price_note"]} for i in est]
         sch = ev.get("schedule")
         return jsonable({
             "rank": rank, "key": "+".join(sorted(v.order_ids)), "order_ids": list(v.order_ids), "clients": clients, "estimated_ids": est,
+            "estimated": est_detail, "estimated_revenue": sum(float(e["price"]) for e in est_detail),
             "profit": ev["profit"], "profit_per_day": ev["profit"] / max(ev["days"], 1), "revenue": ev["revenue"], "cost": ev["total"],
             "km": ev["total_km"], "empty_km": ev["empty_km"], "days": ev["days"], "ldm": v.peak_ldm, "weight_t": v.peak_weight_t,
             "eur_per_km": ev["revenue"] / ev["total_km"] if ev["total_km"] else 0.0,

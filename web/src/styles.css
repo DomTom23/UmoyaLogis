@@ -297,7 +297,11 @@ table.sim-grid { table-layout: auto; width: 100%; min-width: 1080px; }
 .sim-grid .cell-num { width: 64px; text-align: right; border: 1px solid transparent; border-radius: 4px; padding: 3px 5px; background: transparent; }
 .sim-grid .cell-num:hover { border-color: var(--line); background: #fff; } .sim-grid .cell-num:focus { border-color: var(--blue); outline: 0; background: #fff; }
 .sim-grid .why { display: inline-block; max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #92400e; vertical-align: bottom; }
-.badge.est { background: #fef3c7; color: #92400e; margin-left: 5px; } .badge.ftl { background: #ede9fe; color: #5b21b6; margin-left: 6px; }
+.badge.est { background: #fef3c7; color: #92400e; margin-left: 5px; border: 1px solid #f6c85f; }
+.est-cell { background: #fffbeb; box-shadow: inset 3px 0 0 #f59e0b; } .est-price { font-style: italic; color: #92400e; font-weight: 600; } .est-note { font-size: 11px; color: #92400e; line-height: 1.25; margin-top: 2px; text-align: right; }
+.alert.est { background: #fffbeb; color: #78350f; border: 1px solid #f6c85f; border-left: 4px solid #f59e0b; } .est-rules { margin: 6px 0 0 18px; padding: 0; } .est-rules li { margin: 2px 0; }
+.est-fracht { display: inline-block; background: #fffbeb; border-radius: 4px; padding: 1px 5px; box-shadow: inset 3px 0 0 #f59e0b; }
+.kpi.est { border-color: #f6c85f; background: #fffbeb; } .badge.ftl { background: #ede9fe; color: #5b21b6; margin-left: 6px; }
 .ranking tbody tr { cursor: pointer; } .ranking tbody tr:hover td { background: #f6f9fd; } .ranking tbody tr.sel td { background: var(--blue-soft); }
 .ranking tbody tr:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 .origin-row { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; padding: 12px 16px; }

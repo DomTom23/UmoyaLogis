@@ -146,6 +146,7 @@ def build_sheet(code: str, plan: dict, ev: dict | None, km: float | None, calend
             "Dodatkowe wynagrodzenie (€)": o.get("extra_pay_eur") or 0.0, "Łącznie (€)": line,
             "Dyspozytor": o.get("dispatcher") or None, "Płatność status": o.get("pay_status") or PAY_STATUSES[0],
             "Termin płatności": term_label(o.get("pay_term_days")), "Płatność do": due,
+            "price_estimated": bool(o.get("price_estimated")), "price_note": o.get("price_note", ""), "price_rule": o.get("price_rule", ""),
             "Km": round(k) if k else None, "Stawka €/km": _ratio(line, k), "LDM": o["ldm"] or None,
             "€/LDM": _ratio(line, o["ldm"]), "Waga (t)": o["weight_t"] or None,
             "Marża €/km": _ratio(margin, k), "Marża łącznie (€)": round(margin, 2) if margin is not None else None,

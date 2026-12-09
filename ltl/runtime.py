@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from .costs import CostParams, weekly_rest_days
+from .pricing import ShortRule
 from .routing import VALHALLA_URL, RouteOptions, TruckProfile
 from .schedule import ScheduleParams
 from .settings import PROVIDERS, global_part, sanitize
@@ -28,6 +29,15 @@ def cost_params(s: Mapping) -> CostParams:
                       fuel_price_eur=s["s_fuel"], toll_eur_per_km=s["s_toll"], channel_crossing_eur=s["s_chan"],
                       alpine_tunnel_eur=s["s_tun"], handling_h_per_stop=s["s_hand"], waypoint_stop_h=s["s_wph"],
                       weekly_rest_days=weekly_rest_days(s["s_wrest"]))
+
+
+def short_rule(s: Mapping) -> ShortRule:
+    """Reguła osobnego szacowania cen krótkich tras z ustawień; progi LDM są uporządkowane (od <= próg <= do), żeby błędne wartości nie dały dziur w przedziałach."""
+    lo = float(s["s_sh_from"])
+    hi = max(float(s["s_sh_to"]), lo)
+    split = min(max(float(s["s_sh_split"]), lo), hi)
+    return ShortRule(enabled=bool(s["s_sh_on"]), max_km=float(s["s_sh_km"]), ldm_from=lo, ldm_split=split, ldm_to=hi,
+                     price_low=float(s["s_sh_p1"]), price_high=float(s["s_sh_p2"]))
 
 
 def schedule_params(s: Mapping, cost: CostParams, start_at=None) -> ScheduleParams:

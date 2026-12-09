@@ -28,6 +28,8 @@ SPEC: dict[str, tuple] = {
     "s_ftl": (True, "bool"),
     "s_dup": (True, "bool"), "s_dpre": (3, "num", 2, 5), "s_dgeo2": (10.0, "num", 0.0, 50.0), "s_dvar": (50.0, "num", 0.0, 100.0), "s_dagg": (True, "bool"),      # s_dgeo2 zastąpiło s_dgeo (3 km)
     "s_est": (True, "bool"), "s_avoidch": (True, "bool"),
+    "s_sh_on": (True, "bool"), "s_sh_km": (300.0, "num", 0.0, 1000.0), "s_sh_from": (1.0, "num", 0.0, 13.6), "s_sh_split": (4.0, "num", 0.1, 13.6),
+    "s_sh_to": (11.9, "num", 0.1, 13.6), "s_sh_p1": (300.0, "num", 0.0, 5000.0), "s_sh_p2": (500.0, "num", 0.0, 5000.0),         # osobne szacowanie krótkich tras
     "s_estratio": (2.0, "num", 0.0, 10.0), "s_gbp": (1.16, "num", 0.5, 2.0), "s_chf": (1.07, "num", 0.5, 2.0),            # EUR za 1 GBP / 1 CHF (PLN: s_pln = PLN za 1 EUR)
     "s_dlevel": ("Standard", "text"),
     "s_transeu_url": ("", "url"),                                                    # szablon adresu wyszukiwania na Trans.eu (opcjonalny, tylko http/https)                                                # poziom wykrywania duplikatów (DUP_PRESETS) albo „Własny”
@@ -38,7 +40,8 @@ SPEC: dict[str, tuple] = {
     "origin_country": ("PL", "text"), "origin_postal": ("", "text"),
 }
 # Ustawienia wspólne dla wszystkich kont i formatów (koszty pojazdu, kursy walut; do tego reguły cen szacunkowych: RULES_KEY)
-GLOBAL_KEYS = ("s_fuel", "s_cons", "s_toll", "s_day", "s_chan", "s_tun", "s_pln", "s_gbp", "s_chf", "s_estratio", "s_transeu_url")
+SHORT_KEYS = ("s_sh_on", "s_sh_km", "s_sh_from", "s_sh_split", "s_sh_to", "s_sh_p1", "s_sh_p2")      # osobne szacowanie cen krótkich tras (wspólne jak reguły krajów)
+GLOBAL_KEYS = ("s_fuel", "s_cons", "s_toll", "s_day", "s_chan", "s_tun", "s_pln", "s_gbp", "s_chf", "s_estratio", "s_transeu_url") + SHORT_KEYS
 FORMAT_KEYS_EXCLUDED = GLOBAL_KEYS
 
 # poziomy wykrywania duplikatów -> (wspólne początkowe znaki kodu, promień punktu na mapie km, zapora w wariancie km, ostre wykrywanie)
@@ -178,11 +181,20 @@ def settings_ui(admin: bool = True) -> list[dict]:
                   "Cena szacunkowa jest używana tylko, gdy nie przekracza tylu razy kosztów samego zlecenia (dystans, paliwo, myto, "
                   "dni pracy). 2,0 = koszt musi stanowić ponad 50% przychodu; droższy szacunek jest odrzucany jak brak ceny. "
                   "Nie dotyczy cen z ofert. 0 = bez limitu."),
+             _bool("s_sh_on", "Osobne szacowanie krótkich tras", "Ładunek LTL bez ceny na trasie do podanej odległości dostaje stałą cenę zależną od LDM "
+                   "(poniżej) zamiast stawki za LDM wg kraju. Dalsze trasy są szacowane regułami krajów jak dotąd. Dystans bierzemy z oferty, a gdy go nie ma - "
+                   "szacujemy z położenia kodów pocztowych. Ładunek poniżej dolnej granicy LDM i FTL nie podpadają pod tę regułę."),
+             _num("s_sh_km", "Krótka trasa: do", 10, "Włącznie. Powyżej tej odległości obowiązują reguły krajów.", "km", {"key": "s_sh_on", "truthy": True}),
+             _num("s_sh_from", "Od ilu LDM", 0.1, "Ładunek mniejszy nie jest szacowany tą regułą (włącznie z tą wartością).", "LDM", {"key": "s_sh_on", "truthy": True}),
+             _num("s_sh_p1", "Cena do progu LDM", 10, "Od dolnej granicy LDM do progu poniżej.", "EUR", {"key": "s_sh_on", "truthy": True}),
+             _num("s_sh_split", "Próg wyższej ceny od", 0.1, "Od tylu LDM obowiązuje wyższa cena (domyślnie 4: przedział 1-3,9 LDM i 4-11,9 LDM).", "LDM", {"key": "s_sh_on", "truthy": True}),
+             _num("s_sh_to", "Do ilu LDM", 0.1, "Włącznie; większe ładunki to FTL (bez cen szacunkowych).", "LDM", {"key": "s_sh_on", "truthy": True}),
+             _num("s_sh_p2", "Cena od progu LDM", 10, "Od progu do górnej granicy LDM.", "EUR", {"key": "s_sh_on", "truthy": True}),
              {"key": RULES_KEY, "label": "Reguły cen szacunkowych", "kind": "rules", "when": None,
               "help": "Stawka EUR/LDM i minimalny przychód dla kraju załadunku („z kraju”), rozładunku („do kraju”) albo któregokolwiek "
                       "z nich; w polu Kraj można podać kilka kodów po przecinku. Gdy pasuje kilka reguł, obowiązuje najwyższa stawka. "
                       "Wyjątki: trasy (kraj załadunku > kraj rozładunku, np. GB>FR, * = każdy), których reguła nie dotyczy. "
-                      "Oferty krajowe (kabotaż) są pomijane."},
+                      "Oferty krajowe (kabotaż) są pomijane. Trasy do limitu „krótkiej trasy” (wyżej) mają osobne szacowanie."},
          ]},
         {"id": "fleet", "title": "Zestaw i oferty", "shared": False, "open": False,
          "note": "Oferty niespełniające warunków nie trafiają do wariantów (powód widać w tabeli).",

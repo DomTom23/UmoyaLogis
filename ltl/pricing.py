@@ -3,6 +3,10 @@
 Zlecenie bez ceny dostaje cenę sztuczną = stawka (EUR/LDM) × LDM, wg reguły dla kraju załadunku lub rozładunku.
 Do wariantów trafia tylko wtedy, gdy ta cena osiąga minimalny przychód reguły; inaczej (albo gdy żadna reguła
 nie pasuje) zostaje wyłączone, jak „Do negocjacji”. Dotyczy tylko tras międzynarodowych. Gdy pasuje kilka reguł, obowiązuje ta o najwyższej stawce.
+
+**Krótkie trasy** (``ShortRule``): ładunek LTL na trasie do ``max_km`` km ma osobne szacowanie - cena stała zależna od LDM (domyślnie
+1-3,9 LDM = 300 EUR, 4-11,9 LDM = 500 EUR) zamiast stawki za LDM wg kraju; powyżej tej odległości obowiązują reguły krajów jak dotąd.
+Każda cena szacunkowa ma opis (``price_note``: skąd się wzięła i jak policzona) i nazwę reguły (``price_rule``).
 """
 from __future__ import annotations
 
@@ -13,6 +17,54 @@ import pandas as pd
 from .eligibility import is_ftl
 
 FROM, TO, BOTH = "from", "to", "both"
+
+
+def _g(x: float) -> str:
+    """Liczba po polsku bez zbędnych zer: 3.9 -> „3,9”, 300.0 -> „300”."""
+    return f"{x:g}".replace(".", ",")
+
+
+def _eur(x: float) -> str:
+    return f"{x:,.0f}".replace(",", " ")
+
+
+@dataclass(frozen=True)
+class ShortRule:
+    """Osobne szacowanie ceny ładunków LTL na krótkich trasach (do ``max_km`` km włącznie): cena stała zależna od LDM.
+    ``ldm_from`` <= LDM < ``ldm_split`` -> ``price_low``; ``ldm_split`` <= LDM <= ``ldm_to`` -> ``price_high``. Ładunek poza przedziałem
+    (np. poniżej ``ldm_from``) nie podpada pod tę regułę i jest szacowany jak dotąd (stawki krajów)."""
+    enabled: bool = True
+    max_km: float = 300.0
+    ldm_from: float = 1.0
+    ldm_split: float = 4.0
+    ldm_to: float = 11.9
+    price_low: float = 300.0
+    price_high: float = 500.0
+
+    def tier(self, ldm: float) -> tuple[float, str] | None:
+        """(cena, opis przedziału LDM) albo None, gdy LDM jest poza przedziałami tej reguły."""
+        if pd.isna(ldm) or ldm < self.ldm_from - 1e-9 or ldm > self.ldm_to + 1e-9:
+            return None
+        if ldm < self.ldm_split - 1e-9:
+            return self.price_low, f"{_g(self.ldm_from)}–{_g(round(self.ldm_split - 0.1, 1))} LDM"
+        return self.price_high, f"{_g(self.ldm_split)}–{_g(self.ldm_to)} LDM"
+
+    @property
+    def label(self) -> str:
+        return f"krótka trasa do {_g(self.max_km)} km"
+
+    def applies(self, ldm: float, km: float | None) -> tuple[float, str] | None:
+        """Cena i opis przedziału, gdy ładunek o ``ldm`` LDM na trasie ``km`` km podpada pod regułę; inaczej None."""
+        if not self.enabled or km is None or pd.isna(km) or km <= 0 or km > self.max_km + 1e-9:
+            return None
+        return self.tier(ldm)
+
+    def describe(self, ldm: float, km: float, tier_label: str, price: float, km_source: str) -> str:
+        """Pełny opis szacunku: dlaczego ta cena (odległość i jej źródło, przedział LDM, limit trasy)."""
+        where = f"trasa {_g(km)} km z oferty" if km_source == "oferta" else \
+            f"trasa ok. {_g(km)} km (szacunek z położenia kodów pocztowych × 1,3, bo oferta nie podaje dystansu)"
+        return (f"Szacunek wg reguły „{self.label}”: {where} (limit {_g(self.max_km)} km), {_g(float(ldm))} LDM (przedział {tier_label}) "
+                f"→ stała cena {_eur(price)} EUR.")
 
 
 @dataclass(frozen=True)
@@ -118,31 +170,83 @@ def _matching(row, rules) -> list[PriceRule]:
         or (r.direction in (TO, BOTH) and row["end_country"] in r.countries))]
 
 
-def apply_price_rules(orders: pd.DataFrame, rules, enabled: bool = True) -> pd.DataFrame:
+def _offer_km(row) -> float | None:
+    """Dystans podany w ofercie (None, gdy brak albo nie jest dodatni)."""
+    d = row["distance_km"] if "distance_km" in row.index else None
+    return float(d) if d is not None and pd.notna(d) and float(d) > 0 else None
+
+
+def apply_price_rules(orders: pd.DataFrame, rules, enabled: bool = True, short: ShortRule | None = None) -> pd.DataFrame:
     """Dodaje kolumny: price_used_eur (cena do optymalizacji), price_kind ('oferta' | 'szacunek' | 'brak'),
-    price_note (opis reguły / powodu wykluczenia). Zlecenia FTL bez ceny nie dostają szacunku."""
+    price_note (pełny opis: skąd cena albo dlaczego jej nie ma), price_rule (nazwa użytej reguły szacunku).
+    Zlecenia FTL bez ceny nie dostają szacunku. ``short``: osobne szacowanie krótkich tras - działa tu tylko dla ofert z podanym
+    dystansem (dla pozostałych odległość ustala dopiero ``pipeline.analyze_orders`` z położenia kodów: ``apply_short_rule_by_distance``)."""
     df = orders.copy()
-    used, kind, note = [], [], []
+    used, kind, note, rule_names = [], [], [], []
     for (_, row), ftl in zip(df.iterrows(), is_ftl(df)):
         if pd.notna(row["price_eur"]):
-            used.append(float(row["price_eur"])), kind.append("oferta"), note.append("")
+            used.append(float(row["price_eur"])), kind.append("oferta"), note.append(""), rule_names.append("")
             continue
         if ftl:                           # FTL (cały pojazd): ceny szacunkowe za LDM nie mają sensu - wyłączone
-            used.append(float("nan")), kind.append("brak"), note.append("FTL: bez ceny szacunkowej")
+            used.append(float("nan")), kind.append("brak"), note.append("FTL: bez ceny szacunkowej"), rule_names.append("")
             continue
+        if enabled and short is not None:
+            km = _offer_km(row)
+            hit = short.applies(float(row["ldm"]), km)
+            if hit:
+                price, tier_label = hit
+                used.append(price), kind.append("szacunek"), note.append(short.describe(row["ldm"], km, tier_label, price, "oferta"))
+                rule_names.append(f"{short.label} · {tier_label}")
+                continue
         matches = _matching(row, rules) if enabled else []
         if not matches:
-            used.append(float("nan")), kind.append("brak"), note.append("brak ceny i pasującej reguły")
+            used.append(float("nan")), kind.append("brak"), note.append("brak ceny w ofercie i pasującej reguły szacunku"), rule_names.append("")
             continue
         rule = max(matches, key=lambda r: r.eur_per_ldm)
         est = round(float(row["ldm"]) * rule.eur_per_ldm, 2)
+        way = f"zał. {row['start_country']} → rozł. {row['end_country']}"
         if est + 1e-9 >= rule.min_revenue_eur:
-            used.append(est), kind.append("szacunek")
-            note.append(f"{rule.label}: {row['ldm']:g} LDM × {rule.eur_per_ldm:g} EUR")
+            used.append(est), kind.append("szacunek"), rule_names.append(rule.label)
+            note.append(f"Szacunek wg reguły „{rule.label}” ({way}): {_g(float(row['ldm']))} LDM × {_g(rule.eur_per_ldm)} EUR/LDM = {_eur(est)} EUR "
+                        f"(minimum reguły {_eur(rule.min_revenue_eur)} EUR).")
         else:
-            used.append(float("nan")), kind.append("brak")
-            note.append(f"{rule.label}: szacunek {est:.0f} EUR poniżej minimum {rule.min_revenue_eur:.0f} EUR")
-    df["price_used_eur"], df["price_kind"], df["price_note"] = used, kind, note
+            used.append(float("nan")), kind.append("brak"), rule_names.append(rule.label)
+            note.append(f"Reguła „{rule.label}” ({way}): szacunek {est:.0f} EUR poniżej minimum {rule.min_revenue_eur:.0f} EUR - bez ceny.")
+    df["price_used_eur"], df["price_kind"], df["price_note"], df["price_rule"] = used, kind, note, rule_names
+    return df
+
+
+def short_rule_candidates(orders: pd.DataFrame, use_estimates: bool, short: ShortRule | None) -> pd.Series:
+    """Oferty, którym osobne szacowanie krótkich tras może jeszcze nadać cenę, ale ich odległość trzeba dopiero ustalić z położenia kodów:
+    bez ceny w ofercie, bez dystansu w ofercie, nie FTL, LDM w przedziale reguły, a jedynym powodem wykluczenia jest brak ceny."""
+    if not use_estimates or short is None or not short.enabled or orders.empty:
+        return pd.Series(False, index=orders.index)
+    no_dist = orders["distance_km"].isna() | (orders["distance_km"] <= 0)
+    tier_ok = pd.Series([short.tier(float(x)) is not None for x in orders["ldm"]], index=orders.index)
+    price_only = orders["exclusion"].eq("") | orders["exclusion"].str.startswith("bez ceny")
+    return orders["price_eur"].isna() & no_dist & ~is_ftl(orders) & tier_ok & price_only
+
+
+def apply_short_rule_by_distance(orders: pd.DataFrame, candidates: pd.Series, short: ShortRule) -> pd.DataFrame:
+    """Drugi przebieg po ustaleniu położenia: kandydaci (``short_rule_candidates``) z odległością szacunkową ``distance_est_km`` do
+    ``max_km`` dostają cenę z reguły krótkich tras - także wtedy, gdy wcześniej dostali szacunek wg kraju albo zostali wykluczeni
+    jako „bez ceny” (z wykluczenia zdejmujemy tylko ten powód, pozostałe, np. duplikat, zostają)."""
+    df = orders.copy()
+    price, kind, note, rule_names, excl = (df[c].tolist() for c in ("price_used_eur", "price_kind", "price_note", "price_rule", "exclusion"))
+    for i, (idx, ok) in enumerate(zip(df.index, candidates.tolist())):
+        if not ok:
+            continue
+        km = df.at[idx, "distance_est_km"]
+        hit = short.applies(float(df.at[idx, "ldm"]), km)
+        if not hit:
+            continue
+        p, tier_label = hit
+        price[i], kind[i], note[i] = p, "szacunek", short.describe(df.at[idx, "ldm"], km, tier_label, p, "szac.")
+        if "geo_precise" in df.columns and not bool(df.at[idx, "geo_precise"]):       # kod bez dokładnej lokalizacji: odległość jest tylko orientacyjna
+            note[i] += " Uwaga: położenie co najmniej jednego kodu jest przybliżone, więc odległość (i próg 300 km) jest orientacyjna."
+        rule_names[i] = f"{short.label} · {tier_label}"
+        excl[i] = ", ".join(x for x in str(excl[i]).split(", ") if x and not x.startswith("bez ceny"))
+    df["price_used_eur"], df["price_kind"], df["price_note"], df["price_rule"], df["exclusion"] = price, kind, note, rule_names, excl
     return df
 
 

@@ -138,7 +138,14 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
           <div className="kpi"><span>Wczytane oferty</span><b>{s.total}</b><em>źródło: {source || "—"}</em></div>
           <div className="kpi accent"><span>Weszło do wyszukiwania</span><b>{s.used}</b><em>{s.total ? Math.round((100 * s.used) / s.total) : 0}% ofert</em></div>
           <div className="kpi"><span>Wykluczone</span><b>{s.excluded}</b><em>powody poniżej</em></div>
-          <div className="kpi"><span>Ceny szacunkowe</span><b>{s.estimated}</b><em>oferty bez ceny z regułą</em></div>
+          <div className="kpi est"><span>Ceny szacunkowe</span><b>{s.estimated}</b><em>oferty bez ceny z regułą</em></div>
+        </div>
+      )}
+      {s && s.estimated > 0 && (
+        <div className="alert est" role="note">
+          <b>Ceny szacunkowe</b> są oznaczone <span className="badge est">szac.</span>, znakiem „~” i żółtym tłem - to nie są ceny z ofert, tylko wyliczenia wg reguł
+          z ustawień („Koszty i ceny” → „Ceny szacunkowe”). Najedź na cenę, aby zobaczyć dokładny opis wyliczenia.
+          {!!s.est_rules?.length && <ul className="est-rules">{s.est_rules.map((r) => <li key={r.rule}><b>{r.rule}</b> - {r.count} {plural(r.count, "oferta", "oferty", "ofert")}</li>)}</ul>}
         </div>
       )}
       {fxNotice && (
@@ -175,8 +182,8 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
           <span className="small muted">{rows.length} z {orders.length} zleceń{loading ? " · przeliczanie…" : ""}. Zleceniodawcę, daty, LDM, wagę, dystans i cenę można poprawić w tabeli; filtry zmieniają tylko widok.</span>
           <span className="toolbar">
             <button className="btn-sm" onClick={() => setAdding(true)}><Plus size={14} /> Dodaj zlecenie</button>
-            <button className="btn-sm" onClick={() => downloadCsv("zlecenia.csv", ["Nr", "Zleceniodawca", "Kraj zał.", "Kod zał.", "Miasto zał.", "Kraj rozł.", "Kod rozł.", "Miasto rozł.", "Data zał.", "Data rozł.", "LDM", "Waga t", "Km", "Cena oferty", "Cena użyta", "Cena z", "Zysk samodzielnie", "Powód wykluczenia"],
-              rows.map((o) => [o.id, o.client, o.start_country, o.start_postal, o.start_city, o.end_country, o.end_postal, o.end_city, o.load_date, o.unload_date, o.ldm, o.weight_t, dist(o), o.price_eur, o.price_used_eur, o.price_kind, o.profit_single_eur, o.exclusion]))}>
+            <button className="btn-sm" onClick={() => downloadCsv("zlecenia.csv", ["Nr", "Zleceniodawca", "Kraj zał.", "Kod zał.", "Miasto zał.", "Kraj rozł.", "Kod rozł.", "Miasto rozł.", "Data zał.", "Data rozł.", "LDM", "Waga t", "Km", "Cena oferty", "Cena użyta", "Cena z", "Reguła szacunku", "Opis szacunku", "Zysk samodzielnie", "Powód wykluczenia"],
+              rows.map((o) => [o.id, o.client, o.start_country, o.start_postal, o.start_city, o.end_country, o.end_postal, o.end_city, o.load_date, o.unload_date, o.ldm, o.weight_t, dist(o), o.price_eur, o.price_used_eur, o.price_kind, o.price_kind === "szacunek" ? o.price_rule : "", o.price_kind === "szacunek" ? o.price_note : "", o.profit_single_eur, o.exclusion]))}>
               <Download size={14} /> CSV</button>
           </span>
         </div>
@@ -203,8 +210,13 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
                   <td className="r"><NumCell value={o.distance_km ?? null} label={`Dystans ${o.id}`} onCommit={(v) => onEdit(o.id, "distance_km", v)} />
                     {o.distance_km == null && o.distance_est_km != null && <div className="small muted">~{fmtInt(o.distance_est_km)}</div>}</td>
                   <td className="r"><NumCell value={o.price_eur ?? null} label={`Cena ${o.id}`} onCommit={(v) => onEdit(o.id, "price_eur", v)} /></td>
-                  <td className="r" title={o.price_note || undefined}>
-                    {o.price_used_eur != null ? <>{fmtInt(o.price_used_eur)}{o.price_kind === "szacunek" && <span className="badge est">szac.</span>}</> : <span className="muted">—</span>}</td>
+                  <td className={`r ${o.price_kind === "szacunek" ? "est-cell" : ""}`} title={o.price_note || undefined}>
+                    {o.price_used_eur != null
+                      ? o.price_kind === "szacunek"
+                        ? <><span className="est-price" aria-label={`Cena szacunkowa ${fmtInt(o.price_used_eur)} EUR. ${o.price_note ?? ""}`}>~{fmtInt(o.price_used_eur)}</span><span className="badge est">szac.</span>
+                            {o.price_rule && <div className="est-note">{o.price_rule}</div>}</>
+                        : fmtInt(o.price_used_eur)
+                      : <span className="muted">—</span>}</td>
                   <td className={`r ${o.profit_single_eur != null ? (o.profit_single_eur > 0 ? "pos" : "neg") : ""}`}>{o.profit_single_eur != null ? fmtInt(o.profit_single_eur) : "—"}</td>
                   <td className="small">{o.exclusion ? <span className="why" title={o.exclusion}>{o.exclusion}</span> : <span className="used-b">w wyszukiwaniu</span>}</td>
                   {details && <>

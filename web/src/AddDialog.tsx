@@ -72,7 +72,7 @@ export function AddDialog({ routes, fmt, defaultRouteId, onClose, onSubmit }: Pr
                     <input type="checkbox" disabled={used} checked={picked.has(o.id)}
                            onChange={() => { const n = new Set(picked); n.has(o.id) ? n.delete(o.id) : n.add(o.id); setPicked(n); }} />
                     <span><b>{o.id}</b> · {o.client || "—"}<br />
-                      <span className="small muted">{o.start_country} {o.start_postal} → {o.end_country} {o.end_postal} · {o.ldm} LDM · {o.weight_t} t · {fmtMoney(o.price_used_eur ?? o.price_eur)} €{used ? " · już na trasie" : ""}</span></span>
+                      <span className="small muted">{o.start_country} {o.start_postal} → {o.end_country} {o.end_postal} · {o.ldm} LDM · {o.weight_t} t · {o.price_kind === "szacunek" ? "~" : ""}{fmtMoney(o.price_used_eur ?? o.price_eur)} €{o.price_kind === "szacunek" ? <> <span className="badge est" title={o.price_note}>szac.</span></> : ""}{used ? " · już na trasie" : ""}</span></span>
                   </label>
                 );
               })}

@@ -457,6 +457,100 @@ def test_client_extracted_from_vertical_and_row_formats():
     assert parse_orders(TRANSEU + "\nStrona 1 z 2\n").client.tolist() == ["", ""]
 
 
+def test_short_route_estimates_tiers_boundaries_and_precedence():
+    """Ładunki LTL do 300 km: 1-3,9 LDM = 300 EUR, 4-11,9 LDM = 500 EUR; dalej reguły krajów; każdy szacunek ma opis i nazwę reguły."""
+    from ltl.pricing import ShortRule
+    short = ShortRule()
+    # (zał., rozł., LDM, dystans z oferty, cena z oferty)
+    rows = [("DE", "FR", 2.5, 180, None), ("DE", "FR", 1.0, 300, None), ("DE", "FR", 3.9, 300, None), ("DE", "FR", 4.0, 250, None),
+            ("DE", "FR", 11.9, 300, None), ("DE", "FR", 3.9, 301, None), ("DE", "FR", 0.9, 100, None), ("DE", "FR", 13.6, 100, None),
+            ("DE", "FR", 2.0, 100, 1234.0), ("PL", "SE", 2.0, 150, None), ("DE", "FR", 2.5, None, None)]
+    df = pd.DataFrame(rows, columns=["start_country", "end_country", "ldm", "distance_km", "price_eur"])
+    out = apply_price_rules(df, DEFAULT_RULES, True, short)
+    assert out.price_used_eur.fillna(-1).tolist() == [300, 300, 300, 500, 500, 780, -1, -1, 1234, 300, 500]
+    assert out.price_kind.tolist() == ["szacunek"] * 6 + ["brak", "brak", "oferta", "szacunek", "szacunek"]
+    # 3,9 LDM na 301 km: reguły krajów (Europa 200 EUR/LDM); 0,9 LDM: poza przedziałem reguły, a 180 EUR < minimum Europy; 13,6 LDM = FTL; oferta bez zmian
+    assert "krótka trasa do 300 km" in out.price_rule.iloc[0] and "1–3,9 LDM" in out.price_rule.iloc[0] and "4–11,9 LDM" in out.price_rule.iloc[3]
+    assert out.price_rule.iloc[5] == "Europa" and out.price_rule.iloc[8] == ""
+    n0 = out.price_note.iloc[0]
+    assert "trasa 180 km z oferty" in n0 and "limit 300 km" in n0 and "2,5 LDM" in n0 and "przedział 1–3,9 LDM" in n0 and "300 EUR" in n0
+    assert "200 EUR/LDM" in out.price_note.iloc[5] and "zał. DE → rozł. FR" in out.price_note.iloc[5] and "780 EUR" in out.price_note.iloc[5]
+    assert "poniżej minimum" in out.price_note.iloc[6] and out.price_note.iloc[7] == "FTL: bez ceny szacunkowej"
+    assert out.price_kind.iloc[9] == "szacunek" and out.price_rule.iloc[9].startswith("krótka trasa")      # także trasa bez stawki kraju (PL->SE)
+    # bez dystansu w ofercie reguła czeka na odległość z położenia (analyze_orders); wyłączona reguła = stare zachowanie
+    assert out.price_rule.iloc[10] != "" and "Europa" in out.price_rule.iloc[10]
+    off = apply_price_rules(df, DEFAULT_RULES, True, ShortRule(enabled=False))
+    assert off.price_used_eur.fillna(-1).tolist() == apply_price_rules(df, DEFAULT_RULES).price_used_eur.fillna(-1).tolist()
+    custom = apply_price_rules(df, DEFAULT_RULES, True, ShortRule(max_km=200, ldm_split=3.0, price_low=111, price_high=222))
+    assert custom.price_used_eur.iloc[0] == 111 and custom.price_used_eur.iloc[3] == 800 and custom.price_used_eur.iloc[2] == 780   # 250 i 300 km > 200 km: stawki krajów
+    assert apply_price_rules(df, DEFAULT_RULES, False, short).price_kind.isin(["oferta", "brak"]).all()                          # szacunki wyłączone
+
+
+def test_short_route_distance_from_location_when_offer_has_no_distance():
+    """Oferta bez dystansu: odległość ustala się z położenia kodów (linia prosta × 1,3); oferta bez ceny wykluczona wcześniej wchodzi do wyszukiwania."""
+    from ltl.costs import CostParams
+    from ltl.duplicates import DupParams
+    from ltl.eligibility import FleetProfile
+    from ltl.pipeline import analyze_orders
+    from ltl.pricing import ShortRule
+
+    class Geo:
+        pos = {("DE", "04109"): (51.34, 12.37), ("CZ", "11000"): (50.08, 14.43), ("FR", "75001"): (48.86, 2.35)}
+
+        def __init__(self):
+            self.pairs = []
+
+        def prefetch(self, pairs, progress=None):
+            self.pairs = list(pairs)
+            return {"missing": 0}
+
+        def locate(self, country, postal, city=""):
+            return (*self.pos[(country, postal)], "baza")
+
+        def save(self):
+            pass
+    base = dict(source="T", start_country="DE", start_postal="04109", start_city="", end_country="CZ", end_postal="11000", end_city="",
+                load_date=None, unload_date=None, weight_t=5.0, ldm=2.5, distance_km=None, price_eur=None, client="K", load_type="LTL",
+                vehicles="z naczepą", body="", extras="", description="", status="Do negocjacji", defaults_used="")
+    far = dict(base, end_country="FR", end_postal="75001")
+    df = pd.DataFrame([dict(base, id="A1"), dict(base, id="A2", ldm=1.5), dict(far, id="B1", ldm=5.0), dict(far, id="B2", ldm=1.5),
+                       dict(base, id="C1", ldm=0.5), dict(base, id="D1", distance_km=500.0)])
+    args = (DEFAULT_RULES, True, FleetProfile(), DupParams(enabled=False), CostParams(), 0.0)          # bez limitu szacunku (osobny test)
+    geo = Geo()
+    got, use, _ = analyze_orders(df.copy(), *args, geo, short=ShortRule())
+    by = got.set_index("id")
+    # Lipsk -> Praga: ok. 280 km (< 300) - krótka trasa; opis wspomina szacunek z położenia
+    assert by.at["A1", "price_used_eur"] == 300 and by.at["A2", "price_used_eur"] == 300 and use["A1" == got.id].all()
+    assert 250 < by.at["A1", "distance_est_km"] < 300 and "z położenia kodów" in by.at["A1", "price_note"] and "ok. 2" in by.at["A1", "price_note"]
+    assert by.at["A1", "price_rule"].startswith("krótka trasa do 300 km")
+    # Lipsk -> Paryż ok. 1000 km: reguły krajów (Europa); 1,5 LDM x 200 = 300 < minimum 500: bez ceny
+    assert by.at["B1", "price_used_eur"] == 1000 and by.at["B1", "price_rule"] == "Europa"
+    assert by.at["B2", "price_kind"] == "brak" and "poniżej minimum" in by.at["B2", "exclusion"] and not use[got.id == "B2"].any()
+    # 0,5 LDM jest poniżej przedziału reguły (reguły krajów: 100 EUR < minimum); D1: dystans z oferty 500 km - reguła nie dotyczy
+    assert by.at["C1", "price_kind"] == "brak" and by.at["D1", "price_used_eur"] == 500 * 0 + 2.5 * 200
+    assert ("DE", "04109", "") in geo.pairs and ("CZ", "11000", "") in geo.pairs
+    assert "Uwaga" not in by.at["A1", "price_note"]                                                       # kody zlokalizowane dokładnie ("baza")
+
+    class Rough(Geo):
+        def locate(self, country, postal, city=""):
+            return (*self.pos[(country, postal)], "prefiks" if country == "CZ" else "baza")                  # kod CZ tylko przybliżony
+    rough, _, _ = analyze_orders(df.copy(), *args, Rough(), short=ShortRule())
+    assert "położenie co najmniej jednego kodu jest przybliżone" in rough.set_index("id").at["A1", "price_note"]
+    # wyłączona reguła: Lipsk -> Praga ma stawkę Europa (2,5 x 200 = 500), a 1,5 LDM (300 EUR) odpada pod minimum
+    old, old_use, _ = analyze_orders(df.copy(), *args, Geo())
+    ob = old.set_index("id")
+    assert ob.at["A1", "price_used_eur"] == 500 and ob.at["A2", "price_kind"] == "brak"
+
+
+def test_short_route_estimate_still_respects_cost_limit_and_is_described_when_rejected():
+    from ltl.costs import CostParams
+    from ltl.pricing import limit_estimates_by_cost
+    df = pd.DataFrame({"price_used_eur": [300.0], "price_kind": ["szacunek"], "price_note": ["n"], "price_rule": ["krótka trasa do 300 km · 1–3,9 LDM"],
+                       "exclusion": [""]})
+    out = limit_estimates_by_cost(df, pd.Series([10.0]), CostParams(day_cost_eur=50.0), 2.0)           # koszt 10 km ~ 50 EUR: 300 > 2 x koszt
+    assert out.price_kind.iloc[0] == "brak" and "ponad 2 x koszt zlecenia" in out.exclusion.iloc[0]
+
+
 def test_price_rules_estimates_and_minimums():
     rows = [("CH", "FR", 4.0, None), ("CH", "FR", 3.0, None), ("FR", "CH", 2.0, None), ("FR", "CH", 1.9, None),
             ("FR", "GB", 2.0, None), ("FR", "GB", 1.0, None), ("GB", "FR", 4.0, None), ("GB", "FR", 3.0, None),
@@ -2472,3 +2566,14 @@ def test_shared_analysis_matches_the_original_streamlit_logic(use_est, dup_on, a
     pd.testing.assert_frame_equal(hooked.reset_index(drop=True), got.reset_index(drop=True), check_dtype=False)
     assert hits == {"classify": 1, "geo": 1}
     assert got_use.sum() < len(df)                                      # coś zostało wykluczone (kabotaż / duplikaty / brak ceny)
+
+
+def test_existing_company_settings_get_defaults_for_the_short_route_rule(tmp_path):
+    """Baza założona przed regułą krótkich tras ma wspólne ustawienia bez pól s_sh_*: dostają wartości domyślne (300 km, 300/500 EUR)."""
+    from ltl.settings import load_global
+    from ltl.storage import Store
+    st = Store(str(tmp_path / "old.db"))
+    st.save_global_settings({"s_fuel": 2.0, "s_day": 400.0})                                # dawny zapis: tylko część pól
+    g = load_global(st)
+    assert g["s_fuel"] == 2.0 and g["s_sh_on"] is True and g["s_sh_km"] == 300.0 and (g["s_sh_p1"], g["s_sh_p2"]) == (300.0, 500.0)
+    assert (g["s_sh_from"], g["s_sh_split"], g["s_sh_to"]) == (1.0, 4.0, 11.9)

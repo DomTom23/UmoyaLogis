@@ -11,7 +11,7 @@ from .duplicates import DupParams, find_duplicates, find_geo_duplicates
 from .eligibility import FleetProfile, check_eligibility, is_ftl
 from .costs import profit
 from .geo import ROAD_FACTOR, add_coordinates, haversine_km
-from .pricing import apply_price_rules, limit_estimates_by_cost
+from .pricing import ShortRule, apply_price_rules, apply_short_rule_by_distance, limit_estimates_by_cost, short_rule_candidates
 
 
 def mark_duplicates(orders: pd.DataFrame, dup_of: dict) -> pd.DataFrame:
@@ -24,10 +24,11 @@ def mark_duplicates(orders: pd.DataFrame, dup_of: dict) -> pd.DataFrame:
 
 
 def classify_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet: FleetProfile,
-                    dup_params: DupParams) -> pd.DataFrame:
+                    dup_params: DupParams, short: ShortRule | None = None) -> pd.DataFrame:
     """Ceny (z oferty / szacunkowe), kwalifikacja do naszego zestawu i duplikaty po kodach pocztowych.
-    Zwraca tabelę z kolumnami ceny oraz `exclusion` (pusty = oferta wchodzi do wyszukiwania)."""
-    orders = apply_price_rules(orders, price_rules, use_estimates)
+    Zwraca tabelę z kolumnami ceny oraz `exclusion` (pusty = oferta wchodzi do wyszukiwania). ``short`` = osobne szacowanie krótkich tras
+    (tu tylko dla ofert z dystansem; resztę dopełnia ``analyze_orders`` po ustaleniu położenia)."""
+    orders = apply_price_rules(orders, price_rules, use_estimates, short)
     orders["load_type"] = ["FTL" if f else (t if isinstance(t, str) else "") for f, t in zip(is_ftl(orders), orders.get("load_type", [""] * len(orders)))]
     fleet_why = check_eligibility(orders, fleet)
     orders["exclusion"] = [w or ("bez ceny: " + note if kind == "brak" else "")
@@ -46,16 +47,21 @@ def geo_duplicates(located: pd.DataFrame, prio: pd.Series, dup_params: DupParams
 
 
 def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet: FleetProfile, dup_params: DupParams, cost,
-                   est_ratio: float, geocoder, progress=None, classify=None, geo_dups=None):
+                   est_ratio: float, geocoder, progress=None, classify=None, geo_dups=None, short: ShortRule | None = None):
     """Cała kwalifikacja zleceń bez interfejsu (to samo, co robi krok 2 Symulatora w Streamlicie): ceny z oferty lub szacunkowe,
     dopasowanie do zestawu, duplikaty po kodach, położenie, limit szacunku (przychód <= ``est_ratio`` x koszt zlecenia), duplikaty
     po położeniu i zysk pojedynczych zleceń. ``progress(done, total)`` raportuje ustalanie położenia kodów.
     ``classify`` i ``geo_dups`` (domyślnie ``classify_orders`` i ``geo_duplicates``) pozwalają podstawić wersje z pamięcią podręczną:
     Symulator w Streamlicie buforuje te dwa kosztowne kroki, a wynik pozostaje ten sam.
+    ``short`` (``pricing.ShortRule``): osobne szacowanie cen ładunków LTL na trasach do ``max_km`` km. Dla ofert bez dystansu odległość
+    ustala się dopiero z położenia kodów, więc ich kody trafiają do ustalania położenia mimo braku ceny (drugi przebieg po odległości).
     Zwraca ``(tabela, maska zleceń wchodzących do wyszukiwania, statystyki położenia)``."""
-    orders = (classify or classify_orders)(orders, price_rules, use_estimates, fleet, dup_params)
+    classify = classify or classify_orders
+    orders = classify(orders, price_rules, use_estimates, fleet, dup_params) if short is None \
+        else classify(orders, price_rules, use_estimates, fleet, dup_params, short)
+    cand = short_rule_candidates(orders, use_estimates, short)          # oferty, którym krótka trasa może dać cenę po ustaleniu odległości
     use = orders["exclusion"] == ""
-    subset = orders[use]
+    subset = orders[use | cand]
     pairs = [(c, p, t) for c, p, t in zip(subset["start_country"], subset["start_postal"], subset["start_city"])] + \
             [(c, p, t) for c, p, t in zip(subset["end_country"], subset["end_postal"], subset["end_city"])]
     if pairs:
@@ -69,6 +75,8 @@ def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet
     orders["geo_precise"] = orders["geo_precise"].fillna(True).astype(bool)
     est = haversine_km(orders.start_lat, orders.start_lon, orders.end_lat, orders.end_lon) * ROAD_FACTOR
     orders["distance_est_km"] = est.round(0)
+    if cand.any():
+        orders = apply_short_rule_by_distance(orders, cand, short)
     dist_used = orders["distance_km"].fillna(orders["distance_est_km"])
     orders = limit_estimates_by_cost(orders, dist_used, cost, est_ratio)
     prio = (orders["exclusion"] == "").astype(float) * 1e9 + orders["price_used_eur"].fillna(0.0)

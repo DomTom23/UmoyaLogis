@@ -129,6 +129,10 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
         <span className="grow" />
         <button className="btn-sm primary" disabled={!sel.length || adding || busy} onClick={() => add(sel)}>Dodaj zaznaczone ({sel.length}) do {targetCode}</button>
       </div>
+      {orders.some((o) => o.price_kind === "szacunek") && (
+        <div className="alert est" role="note"><b>{orders.filter((o) => o.price_kind === "szacunek").length} zleceń ma cenę szacunkową</b> (<span className="badge est">szac.</span>, „~”, żółte tło) - to nie ceny z ofert, tylko wyliczenia
+          wg reguł z Symulatora; najedź na cenę, aby zobaczyć opis. Po dodaniu do trasy zlecenie zachowuje oznaczenie, dopóki nie wpiszesz ceny ręcznie.</div>
+      )}
       <div className="offers-filters">
         <input className="search" placeholder="Szukaj: nr, klient, kod, miasto" value={f.q} onChange={(e) => set("q", e.target.value)} />
         <label>Załadunek<select value={f.fromCountry} onChange={(e) => set("fromCountry", e.target.value)}><option value="">wszystkie</option>
@@ -176,7 +180,11 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
                     <td className="nowrap">{plDate(o.load_date)}{o.unload_date ? ` → ${plDate(o.unload_date)}` : ""}</td>
                     <td className="num">{fmtDec1(o.ldm)}</td>
                     <td className="num">{fmtDec1(o.weight_t)}</td>
-                    <td className="num">{fmtInt(priceOf(o))}</td>
+                    <td className={`num ${o.price_kind === "szacunek" ? "est-cell" : ""}`} title={o.price_kind === "szacunek" ? o.price_note : undefined}>
+                      {o.price_kind === "szacunek"
+                        ? <><span className="est-price" aria-label={`Cena szacunkowa ${fmtInt(priceOf(o))} EUR. ${o.price_note ?? ""}`}>~{fmtInt(priceOf(o))}</span><span className="badge est">szac.</span>
+                            {o.price_rule && <div className="est-note">{o.price_rule}</div>}</>
+                        : fmtInt(priceOf(o))}</td>
                     <td className="num">{kmOf(o) ? fmtInt(kmOf(o)!) : "—"}</td>
                     <td className="num">{e !== null ? fmtDec1(e) : "—"}</td>
                     <td className="nowrap">

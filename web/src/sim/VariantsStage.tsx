@@ -54,7 +54,13 @@ function Detail({ v, aid, kind, orders, onBan, onSend, onTranseu }: {
       <div className="sim-pad"><Chain stops={v.stops} />
         {v.schedule && v.schedule !== "—" && <div className={`small ${v.feasible ? "muted" : "neg"}`}>Harmonogram: {v.schedule}</div>}
         {v.crossings && v.crossings !== "—" && <div className="small muted">Przeprawy i tunele: {v.crossings}</div>}
-        {v.estimated_ids.length > 0 && <div className="small muted">Ceny szacunkowe: {v.estimated_ids.join(", ")}</div>}</div>
+        {v.estimated_ids.length > 0 && (
+          <div className="alert est" role="note">
+            <b>W przychodzie są ceny szacunkowe</b> ({v.estimated_ids.length} z {v.order_ids.length} zleceń{v.estimated_revenue != null && v.revenue > 0 ? `, ${eur(v.estimated_revenue)} z ${eur(v.revenue)} = ${Math.round((100 * v.estimated_revenue) / v.revenue)}% przychodu` : ""}) -
+            zysk wariantu jest tyle wart, na ile trafne są te szacunki.
+            <ul className="est-rules">{(v.estimated ?? []).map((e) => <li key={e.id}><b>{e.id}: ~{eur(e.price)}</b> <span className="muted">({e.rule || "reguła"})</span><div className="small">{e.note}</div></li>)}</ul>
+          </div>
+        )}</div>
       <div className="sim-detail-grid">
         <div>
           {map.isLoading && <div className="empty">Ładowanie trasy…</div>}
@@ -68,7 +74,9 @@ function Detail({ v, aid, kind, orders, onBan, onSend, onTranseu }: {
             <thead><tr><th>Nr</th><th>Zleceniodawca</th><th>Skąd</th><th>Dokąd</th><th className="r">LDM</th><th className="r">Cena</th></tr></thead>
             <tbody>{rows.map((o) => (
               <tr key={o.id}><td className="strong">{o.id}</td><td>{o.client || "—"}</td><td>{o.start_country} {o.start_postal}</td><td>{o.end_country} {o.end_postal}</td>
-                <td className="r">{fmtDec1(o.ldm)}</td><td className="r">{o.price_used_eur != null ? fmtInt(o.price_used_eur) : "—"}{o.price_kind === "szacunek" && <span className="badge est">szac.</span>}</td></tr>
+                <td className="r">{fmtDec1(o.ldm)}</td><td className={`r ${o.price_kind === "szacunek" ? "est-cell" : ""}`} title={o.price_kind === "szacunek" ? o.price_note : undefined}>
+                  {o.price_used_eur != null ? <>{o.price_kind === "szacunek" ? "~" : ""}{fmtInt(o.price_used_eur)}</> : "—"}{o.price_kind === "szacunek" && <span className="badge est">szac.</span>}
+                  {o.price_kind === "szacunek" && o.price_rule && <div className="est-note">{o.price_rule}</div>}</td></tr>
             ))}</tbody>
           </table>
         </div>
@@ -128,7 +136,10 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
                       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelKey(v.key); } }}>
                     <td className="strong">{v.rank}</td><td className="strong">{v.order_ids.join(" + ")}</td><td>{v.clients.join(", ") || "—"}</td>
                     <td className={`r strong ${v.profit > 0 ? "pos" : "neg"}`}>{fmtInt(v.profit)}</td><td className="r">{fmtInt(v.profit_per_day)}</td>
-                    <td className="r">{fmtInt(v.revenue)}</td><td className="r">{fmtInt(v.cost)}</td><td className="r">{fmtInt(v.km)}</td><td className="r">{fmtInt(v.empty_km)}</td>
+                    <td className={`r ${v.estimated_ids.length ? "est-cell" : ""}`}
+                        title={v.estimated?.length ? `Ceny szacunkowe w przychodzie: ${v.estimated.map((e) => `${e.id} ~${fmtInt(e.price)} € (${e.rule})`).join("; ")}` : undefined}>
+                      {v.estimated_ids.length ? "~" : ""}{fmtInt(v.revenue)}{v.estimated_ids.length > 0 && <span className="badge est">szac. {v.estimated_ids.length}/{v.order_ids.length}</span>}</td>
+                    <td className="r">{fmtInt(v.cost)}</td><td className="r">{fmtInt(v.km)}</td><td className="r">{fmtInt(v.empty_km)}</td>
                     <td className="r">{fmtDec1(v.days)}</td><td className="r">{fmtDec1(v.ldm)}</td><td className={`small ${v.feasible ? "" : "neg"}`}>{v.schedule}</td>
                   </tr>
                 ))}

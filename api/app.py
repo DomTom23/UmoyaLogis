@@ -746,7 +746,10 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
     svc = service()
     ctx = svc.ctx(b.format)
     rows = [r for r in svc.store.get_pool(ctx.fmt)[0] if r.get("id") in set(b.order_ids)]
-    rows = [{**r, "price_eur": r.get("price_used_eur") or r.get("price_eur"), "dispatcher": scope.user} for r in rows]
+    rows = [{**r, "price_eur": r.get("price_used_eur") or r.get("price_eur"), "dispatcher": scope.user,
+             "price_estimated": r.get("price_kind") == "szacunek",           # cena szacunkowa z Symulatora zostaje oznaczona także w trasie
+             "price_note": r.get("price_note") or "" if r.get("price_kind") == "szacunek" else "",
+             "price_rule": r.get("price_rule") or "" if r.get("price_kind") == "szacunek" else ""} for r in rows]
 
     def mutate(plan: dict) -> None:
         taken = set(ws.order_ids(plan))

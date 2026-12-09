@@ -856,3 +856,86 @@ def test_saved_orders_table_gets_fx_columns_on_old_database(tmp_path):
     got = st.load_orders("z walutami", with_fx=True).iloc[0]
     assert (got.price_orig, got.price_cur, got.price_auto) == (4250.0, "PLN", 850.0)
     assert list(st.load_orders("z walutami").columns) == COLUMNS                    # domyślny odczyt jak dawniej
+
+
+def _short_rows():
+    base = {"source": "Timocom", "weight_t": 3.0, "load_date": "2026-12-10", "unload_date": "2026-12-12", "status": "Do negocjacji",
+            "start_country": "DE", "end_country": "FR", "start_postal": "10115", "end_postal": "75001", "price_eur": None}
+    return [{**base, "id": "S1", "client": "Alfa", "ldm": 2.5, "distance_km": 180},                                   # krótka trasa, 1-3,9 LDM -> 300
+            {**base, "id": "S2", "client": "Beta", "ldm": 5.0, "distance_km": 250, "start_postal": "04109", "end_postal": "77140"},   # 4-11,9 LDM -> 500
+            {**base, "id": "L1", "client": "Gamma", "ldm": 5.0, "distance_km": 900, "start_postal": "80331", "end_postal": "69001"},   # dalej niż 300 km: stawka kraju (Europa 200 x 5)
+            {**base, "id": "P1", "client": "Delta", "ldm": 6.0, "price_eur": 1500.0, "distance_km": 1050, "status": "OK", "start_postal": "90402", "end_postal": "33000"}]
+
+
+def test_sim_short_route_estimates_are_described_and_follow_settings(sim_client):
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False, "s_estratio": 0.0}})
+    ui = {f["key"]: f for g in c.get("/api/sim/settings").json()["groups"] for f in g["fields"]}
+    assert {"s_sh_on", "s_sh_km", "s_sh_from", "s_sh_split", "s_sh_to", "s_sh_p1", "s_sh_p2"} <= set(ui) and ui["s_sh_km"]["when"] == {"key": "s_sh_on", "truthy": True}
+    an = c.post("/api/sim/analyze", json={"orders": _short_rows(), "online": False}).json()
+    by = {o["id"]: o for o in an["orders"]}
+    assert (by["S1"]["price_used_eur"], by["S2"]["price_used_eur"], by["L1"]["price_used_eur"], by["P1"]["price_kind"]) == (300, 500, 1000, "oferta")
+    assert by["S1"]["price_kind"] == "szacunek" and by["S1"]["price_rule"] == "krótka trasa do 300 km · 1–3,9 LDM" and by["S2"]["price_rule"].endswith("4–11,9 LDM")
+    assert "trasa 180 km z oferty" in by["S1"]["price_note"] and "stała cena 300 EUR" in by["S1"]["price_note"]
+    assert by["L1"]["price_rule"] == "Europa" and "5 LDM × 200 EUR/LDM = 1 000 EUR" in by["L1"]["price_note"]
+    assert {r["rule"]: r["count"] for r in an["summary"]["est_rules"]} == {"krótka trasa do 300 km · 1–3,9 LDM": 1, "krótka trasa do 300 km · 4–11,9 LDM": 1, "Europa": 1}
+    pool = {o["id"]: o for o in c.get("/api/pool").json()["orders"]}
+    assert pool["S1"]["price_kind"] == "szacunek" and "stała cena 300 EUR" in pool["S1"]["price_note"] and pool["P1"]["price_kind"] == "oferta"
+    # ranking: wariant z ofertami szacunkowymi opisuje je (id, cena, reguła, opis) i podaje ich udział w przychodzie
+    res = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"]}).json()
+    v = next(x for x in res["ltl"]["variants"] if set(x["order_ids"]) == {"S1", "S2", "P1"})
+    e = next(x for x in v["estimated"] if x["id"] == "S1")
+    assert e["price"] == 300 and e["rule"].startswith("krótka trasa") and "limit 300 km" in e["note"]
+    assert sorted(v["estimated_ids"]) == ["S1", "S2"] and v["estimated_revenue"] == 800 and v["revenue"] == 2300      # 300 + 500 szacunku i 1500 z oferty
+    assert next(x for x in res["ltl"]["variants"] if set(x["order_ids"]) == {"S2", "P1"})["estimated_revenue"] == 500
+    # ustawienia: węższy limit i inne ceny zmieniają wynik od razu (S1: 180 km > 100 km -> stawka kraju 2,5 x 200 = 500 < minimum 500? = 500 wchodzi)
+    c.put("/api/sim/settings", json={"values": {"s_sh_km": 100.0, "s_sh_p1": 111.0}})
+    an2 = c.post("/api/sim/analyze", json={"orders": _short_rows(), "online": False}).json()
+    by2 = {o["id"]: o for o in an2["orders"]}
+    assert by2["S1"]["price_rule"] == "Europa" and by2["S1"]["price_used_eur"] == 500 and by2["S2"]["price_rule"] == "Europa"
+    c.put("/api/sim/settings", json={"values": {"s_sh_km": 300.0, "s_sh_on": False}})
+    an3 = c.post("/api/sim/analyze", json={"orders": _short_rows(), "online": False}).json()
+    assert {o["id"]: o["price_rule"] for o in an3["orders"]}["S1"] == "Europa"                                   # wyłączona reguła = stare zachowanie
+
+
+def test_estimated_price_is_kept_on_the_route_marked_exported_and_cleared_by_manual_price(client, tmp_path):
+    import io
+
+    import pandas as pd
+    from openpyxl import load_workbook
+    c, store, vid = client
+    note = "Szacunek wg reguły „krótka trasa do 300 km”: trasa 180 km z oferty (limit 300 km), 2,5 LDM (przedział 1–3,9 LDM) → stała cena 300 EUR."
+    pool = pd.DataFrame([{"id": "Z1", "client": "N", "start_country": "DE", "start_postal": "20095", "end_country": "FR", "end_postal": "75001",
+                          "start_lat": 53.5, "start_lon": 10.0, "end_lat": 48.8, "end_lon": 2.3, "ldm": 2.5, "weight_t": 3.0, "price_eur": 300.0,
+                          "price_used_eur": 300.0, "price_kind": "szacunek", "price_note": note, "price_rule": "krótka trasa do 300 km · 1–3,9 LDM"},
+                         {"id": "Z2", "client": "N", "start_country": "DE", "start_postal": "20095", "end_country": "FR", "end_postal": "75001",
+                          "start_lat": 53.5, "start_lon": 10.0, "end_lat": 48.8, "end_lon": 2.3, "ldm": 3.0, "weight_t": 3.0, "price_eur": 800.0,
+                          "price_used_eur": 800.0, "price_kind": "oferta", "price_note": "", "price_rule": ""}])
+    store.save_pool("Domyślny", pool)
+    new = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    assert c.post(f"/api/variants/{new['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["Z1", "Z2"]}).status_code == 200
+    sheet = c.get(f"/api/variants/{new['variant_id']}").json()
+    kids = {k["order_id"]: k for k in sheet["children"]}
+    assert kids["Z1"]["price_estimated"] is True and kids["Z1"]["price_note"] == note and kids["Z1"]["price_rule"].startswith("krótka trasa")
+    assert kids["Z2"]["price_estimated"] is False and kids["Z2"]["price_note"] == ""
+    assert [e["id"] for e in sheet["estimated_orders"]] == ["Z1"] and sheet["estimated_orders"][0]["price"] == 300
+    # eksport: komórka frachtu ma żółte tło i komentarz z opisem (zlecenie i trasa)
+    data = c.get(f"/api/vehicles/{vid}/export.xlsx?scope=group").content
+    ws = load_workbook(io.BytesIO(data))["Trasy i zlecenia"]
+    cells = [row[7] for row in ws.iter_rows(min_row=2) if row[7].comment]
+    assert len(cells) == 2 and any("CENA SZACUNKOWA" in x.comment.text and "stała cena 300 EUR" in x.comment.text for x in cells)
+    assert any("ceny szacunkowe" in x.comment.text for x in cells)
+    # ta sama cena zapisana ponownie nie zdejmuje oznaczenia; inna cena (ręczna) - tak
+    ver = sheet["version"]
+    r = c.patch(f"/api/variants/{new['variant_id']}/orders", json={"version": ver, "edits": [{"order_id": "Z1", "price_eur": 300}]})
+    assert c.get(f"/api/variants/{new['variant_id']}").json()["children"][0]["price_estimated"] is True
+    r = c.patch(f"/api/variants/{new['variant_id']}/orders", json={"version": r.json()["version"], "edits": [{"order_id": "Z1", "price_eur": 420}]})
+    after = c.get(f"/api/variants/{new['variant_id']}").json()
+    assert after["children"][0]["price_estimated"] is False and after["children"][0]["price_note"] == "" and after["estimated_orders"] == []
+    # to samo przez „Dane zleceń” (PATCH .../data)
+    third = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    c.post(f"/api/variants/{third['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["Z1"]})
+    v3 = c.get(f"/api/variants/{third['variant_id']}").json()
+    assert v3["children"][0]["price_estimated"] is True
+    c.patch(f"/api/variants/{third['variant_id']}/orders/Z1/data", json={"version": v3["version"], "fields": {"price_eur": 350}})
+    assert c.get(f"/api/variants/{third['variant_id']}").json()["children"][0]["price_estimated"] is False

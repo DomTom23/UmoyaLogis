@@ -5,6 +5,7 @@ import io
 from datetime import date, datetime
 
 from openpyxl import Workbook
+from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -21,6 +22,7 @@ WIDTHS = {"Nr trasy/zlecenia": 24, "Skąd": 20, "Dokąd": 20, "Zleceniodawca": 3
           "Termin płatności": 15, "Dodatkowe wynagrodzenie (€)": 18, "Marża łącznie (€)": 16}
 HEADER_FILL = PatternFill("solid", fgColor="1F3A5F")
 ROUTE_FILL = PatternFill("solid", fgColor="E8EEF7")
+EST_FILL = PatternFill("solid", fgColor="FEF3C7")           # cena szacunkowa (nie z oferty)
 THIN = Side(style="thin", color="D5DCE8")
 
 
@@ -31,7 +33,7 @@ def _date(s):
         return None
 
 
-def _put(ws, r: int, row: dict, route: bool) -> None:
+def _put(ws, r: int, row: dict, route: bool, est_note: str = "") -> None:
     for c, col in enumerate(COLUMNS, start=1):
         v = row.get(col)
         if col in DATE_COLS and v:
@@ -51,6 +53,10 @@ def _put(ws, r: int, row: dict, route: bool) -> None:
             cell.fill = ROUTE_FILL
         if col == "Nr trasy/zlecenia" and not route:
             cell.alignment = Alignment(indent=2)
+        if est_note and col == "Frachty (€)":                  # cena szacunkowa: żółte tło, kursywa i komentarz z opisem wyliczenia
+            cell.fill = EST_FILL
+            cell.font = Font(bold=route, italic=True, color="92400E")
+            cell.comment = Comment(est_note, "Kalkulator", width=380, height=140)
 
 
 def fleet_to_xlsx(vehicle: dict, routes: list[dict], scope_label: str, user: str) -> bytes:
@@ -67,10 +73,13 @@ def fleet_to_xlsx(vehicle: dict, routes: list[dict], scope_label: str, user: str
     ws.row_dimensions[1].height = 32
     r = 2
     for route in routes:
-        _put(ws, r, route["row"], route=True)
+        est = route.get("estimated_orders") or []
+        _put(ws, r, route["row"], route=True,
+             est_note=("W frachcie są ceny szacunkowe (nie z ofert):\n" + "\n".join(f"{e['id']}: ~{e['price']:.0f} EUR - {e['note'] or e['rule']}" for e in est)) if est else "")
         r += 1
         for child in route["children"]:
-            _put(ws, r, child, route=False)
+            _put(ws, r, child, route=False,
+                 est_note=f"CENA SZACUNKOWA (nie z oferty). {child.get('price_note') or child.get('price_rule') or ''}" if child.get("price_estimated") else "")
             r += 1
     ws.freeze_panes = "B2"
     ws.auto_filter.ref = f"A1:{get_column_letter(len(COLUMNS))}{max(r - 1, 1)}"

@@ -133,6 +133,10 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
   if (col.kind === "pay") node = isOrder ? <PayBadge value={v} /> : <span className="muted">—</span>;
   else if (col.kind === "person") node = isOrder ? <Person value={v} /> : <span className="muted">—</span>;
   else if (col.kind === "money") node = v === null ? <span className="muted">{canEdit ? "0,00" : "—"}</span> : fmtMoney(v);
+  const est = col.key === "Frachty (€)" ? estimateOf(row) : null;
+  if (est && v !== null) {                                     // cena szacunkowa (nie z oferty): żółte tło, „~”, odznaka, opis po najechaniu
+    node = <span className="est-fracht" title={est.title} aria-label={`${fmtMoney(v)} - ${est.title}`}><span className="est-price">~{fmtMoney(v)}</span><span className="badge est">{est.badge}</span></span>;
+  }
   else if (col.kind === "int") node = v === null ? <span className="muted">—</span> : fmtInt(v);
   else if (col.kind === "dec1") node = v === null ? <span className="muted">—</span> : fmtDec1(v);
   else if (col.kind === "rate") node = v === null ? <span className="muted">—</span> : fmtMoney(v);
@@ -156,6 +160,16 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
     return <Editable label={`${col.label}, zlecenie ${row.orderId}`} display={node} raw={raw} type="select" options={options} onCommit={commit} />;
   }
   return <Editable label={`${col.label}, zlecenie ${row.orderId}`} display={node} raw={raw} type={col.edit === "money" ? "money" : "text"} onCommit={commit} />;
+}
+
+/** Ceny szacunkowe we frachcie wiersza: zlecenie (znacznik z planu) albo trasa (które zlecenia mają szacunek). */
+function estimateOf(row: TRow): { title: string; badge: string } | null {
+  if (row.kind === "order") {
+    const c = row.route.children.find((x) => x.order_id === row.orderId);
+    return c && c.price_estimated ? { title: `Cena szacunkowa (nie z oferty). ${String(c.price_note || c.price_rule || "")} Wpisz cenę ręcznie, aby zastąpić szacunek.`, badge: "szac." } : null;
+  }
+  const e = row.route.estimated_orders ?? [];
+  return e.length ? { title: `We frachcie trasy są ceny szacunkowe (nie z ofert): ${e.map((x) => `${x.id} ~${Math.round(x.price)} € - ${x.note || x.rule}`).join(" | ")}`, badge: `szac. ${e.length}` } : null;
 }
 
 /** Pierwsza kolumna: trasa (z wyborem wariantu) albo zlecenie ("Z oferty …") jak na liście Trasy/Zlecenia. */

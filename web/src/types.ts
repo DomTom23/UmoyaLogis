@@ -1,6 +1,8 @@
 export type Cell = string | number | boolean | null;
 export type Row = Record<string, Cell>;
 export interface Child extends Row { order_id: string }
+/** Zlecenie z ceną szacunkową (nie z oferty): opis wyliczenia i nazwa reguły. */
+export interface EstimatedOrder { id: string; price: number; rule: string; note: string }
 
 export interface VariantInfo { id: number; label: string; n_orders: number; active: boolean }
 export interface PaidSection { kind: string; name: string; cost_eur: number }
@@ -16,6 +18,7 @@ export interface RouteSheet {
   crossings: { kind: string; name: string }[]; paid_sections: PaidSection[];
   orders: Record<string, string | number | null>[];
   end: { place: string; date: string | null }; limits: { max_ldm: number; max_weight_t: number };
+  estimated_orders?: EstimatedOrder[];     // ceny szacunkowe wliczone we fracht trasy
   assumptions?: { fuel_eur_l: number; cons_l_100km: number; toll_eur_km: number; day_cost_eur: number; speed_kmh: number; handling_h: number; channel_eur: number; tunnel_eur: number; windows: boolean };
   start?: { source: "own" | "prev" | "vehicle"; place: string } | null;
 }
@@ -43,6 +46,7 @@ export interface PoolOrder {
   id: string; client?: string; start_country: string; start_postal: string; start_city?: string; end_country: string;
   end_postal: string; end_city?: string; load_date?: string; unload_date?: string; ldm: number; weight_t: number;
   price_eur: number; price_used_eur?: number; distance_km?: number | null; distance_est_km?: number | null; profit_single_eur?: number | null;
+  price_kind?: "oferta" | "szacunek" | "brak"; price_note?: string; price_rule?: string;     // szacunek: opis wyliczenia i reguła
 }
 export interface MapData {
   stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];

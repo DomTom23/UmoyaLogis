@@ -29,7 +29,9 @@ export function OrdersPanel({ route, onSave }: {
               <td className="small">{displayText(o["Skąd"])} → {displayText(o["Dokąd"])}</td>
               <td className="small">{displayText(o["Start/Załadunek"])} → {displayText(o["Koniec/Rozładunek"])}</td>
               <td className="small">{displayText(o["LDM"])} / {displayText(o["Waga (t)"])}</td>
-              <td className="small">{displayText(o["Frachty (€)"])}</td>
+              <td className={`small ${o.price_estimated ? "est-cell" : ""}`} title={o.price_estimated ? `Cena szacunkowa (nie z oferty). ${String(o.price_note || o.price_rule || "")} Zapisanie innej ceny zastępuje szacunek.` : undefined}>
+                {o.price_estimated ? <><span className="est-price">~{displayText(o["Frachty (€)"])}</span><span className="badge est">szac.</span>
+                  {!!o.price_rule && <div className="est-note">{String(o.price_rule)}</div>}</> : displayText(o["Frachty (€)"])}</td>
               <td><button className="btn-sm" onClick={() => setEdit({ order: o, f: {} })}><Pencil size={13} /> Edytuj</button></td>
             </tr>
           ))}

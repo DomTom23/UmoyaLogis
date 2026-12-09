@@ -808,7 +808,7 @@ class Store:
     POOL_FIELDS = ("id", "client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city",
                    "start_lat", "start_lon", "end_lat", "end_lon", "load_date", "unload_date", "load_from", "load_to",
                    "unload_from", "unload_to", "weight_t", "ldm", "price_eur", "price_used_eur", "distance_km", "distance_est_km",
-                   "profit_single_eur",
+                   "profit_single_eur", "price_kind", "price_note", "price_rule",
                    "load_type", "description", "note")
 
     def save_pool(self, owner: str, orders: pd.DataFrame) -> int:

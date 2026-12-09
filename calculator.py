@@ -22,7 +22,8 @@ from ltl.mapview import ghost_routes, route_map
 from ltl.optimizer import OptimizerParams, Stop, TimeCtx, find_best_combinations
 from ltl.ownpoints import build_extra_points
 from ltl.ordertable import code_match, filter_orders, merge_edits, parse_codes
-from ltl.pricing import DEFAULT_RULES, RULE_COLUMNS, DIRECTION_LABELS, apply_price_rules, frame_to_rules, rules_to_frame
+from ltl.runtime import short_rule as _short_rule
+from ltl.pricing import DEFAULT_RULES, RULE_COLUMNS, DIRECTION_LABELS, ShortRule, apply_price_rules, frame_to_rules, rules_to_frame
 from ltl.ranking import Ranked, rank_by_real_routes, ranked_to_frame, variant_key
 from ltl.schedule import ScheduleParams, from_h, order_windows
 from ltl.route_edit import apply_edit, evaluate_route, route_for_variant
@@ -86,8 +87,9 @@ def _history_clients(token: tuple) -> list:
 
 
 @st.cache_data(show_spinner=False, max_entries=6)
-def _classify(orders: pd.DataFrame, price_rules, use_est: bool, fleet: FleetProfile, dup_params: DupParams) -> pd.DataFrame:
-    return classify_orders(orders, price_rules, use_est, fleet, dup_params)
+def _classify(orders: pd.DataFrame, price_rules, use_est: bool, fleet: FleetProfile, dup_params: DupParams,
+              short: ShortRule | None = None) -> pd.DataFrame:
+    return classify_orders(orders, price_rules, use_est, fleet, dup_params, short)
 
 
 @st.cache_data(show_spinner=False, max_entries=6)
@@ -254,6 +256,20 @@ with st.sidebar:
                                     help="Cena szacunkowa jest używana tylko, gdy nie przekracza tylu razy kosztów samego zlecenia "
                                          "(dystans, paliwo, myto, dni pracy). 2,0 = koszt musi stanowić ponad 50% przychodu; "
                                          "droższy szacunek jest odrzucany jak brak ceny. Nie dotyczy cen z ofert. 0 = bez limitu.")
+        st.markdown("**Krótkie trasy** (osobne szacowanie)")
+        st.checkbox("Osobne szacowanie krótkich tras", key="s_sh_on",
+                    help="Ładunek LTL bez ceny na trasie do podanej odległości dostaje stałą cenę zależną od LDM zamiast stawki za LDM wg kraju. "
+                         "Dalsze trasy są szacowane regułami krajów jak dotąd. Dystans bierzemy z oferty, a gdy go nie ma - szacujemy z położenia kodów.")
+        sh1, sh2, sh3 = st.columns(3)
+        sh1.number_input("Do (km)", 0.0, 1000.0, step=10.0, key="s_sh_km", help="Włącznie.")
+        sh2.number_input("Od LDM", 0.0, 13.6, step=0.1, key="s_sh_from", help="Mniejsze ładunki nie są szacowane tą regułą.")
+        sh3.number_input("Do LDM", 0.1, 13.6, step=0.1, key="s_sh_to", help="Włącznie; większe to FTL (bez cen szacunkowych).")
+        sh4, sh5, sh6 = st.columns(3)
+        sh4.number_input("Cena (EUR) do progu", 0.0, 5000.0, step=10.0, key="s_sh_p1", help="Od dolnej granicy LDM do progu.")
+        sh5.number_input("Próg od LDM", 0.1, 13.6, step=0.1, key="s_sh_split", help="Od tylu LDM obowiązuje wyższa cena (domyślnie 4).")
+        sh6.number_input("Cena (EUR) od progu", 0.0, 5000.0, step=10.0, key="s_sh_p2", help="Od progu do górnej granicy LDM.")
+        short = _short_rule(st.session_state)
+        st.caption(f"Domyślnie: do 300 km 1-3,9 LDM = 300 EUR, 4-11,9 LDM = 500 EUR. Powyżej limitu - reguły krajów (poniżej).")
         st.caption("Stawka EUR/LDM i minimalny przychód dla kraju załadunku („z kraju”) lub rozładunku "
                    "(„do kraju”) albo któregokolwiek z nich („z lub do kraju”); w polu Kraj można podać kilka kodów po przecinku. "
                    "Gdy pasuje kilka reguł, obowiązuje najwyższa stawka. Oferty krajowe (kabotaż) są pomijane.")
@@ -963,7 +979,7 @@ with tab_orders:
         geo_bar[0].progress(min(done / max(total, 1), 1.0), text=f"Kody pocztowe: {done}/{total}")
 
     orders, use, geo_stats = analyze_orders(orders, price_rules, use_est, fleet, dup_params, cost, est_ratio, geocoder,
-                                            progress=_geo_progress, classify=_classify, geo_dups=_geo_dups)
+                                            progress=_geo_progress, classify=_classify, geo_dups=_geo_dups, short=short)
     for bar in geo_bar:
         bar.empty()
 
@@ -980,18 +996,20 @@ with tab_orders:
                    ". Warunki zmienisz w panelu bocznym („Dopasowanie ofert do zestawu”, „Ceny szacunkowe”).")
     est_rows = orders[orders["price_kind"] == "szacunek"]
     if len(est_rows):
-        st.info(f"{len(est_rows)} ofert bez ceny dostało cenę szacunkową wg reguł (panel boczny, „Ceny szacunkowe”).")
+        by_rule = est_rows["price_rule"].value_counts()
+        st.warning(f"💡 **{len(est_rows)} ofert ma cenę szacunkową** (nie z oferty): " + "; ".join(f"{r or '—'} - {n}" for r, n in by_rule.items())
+                   + ". Dokładny opis wyliczenia każdej ceny jest w tabeli „Szczegóły” (kolumna „Uzasadnienie ceny”); reguły zmienisz w panelu bocznym („Ceny szacunkowe”).")
     if n_use and not orders.loc[use, "geo_precise"].all():
         _unlocated_codes(orders[use & ~orders["geo_precise"]], geocoder)
     with st.expander("Szczegóły: kwalifikacja ofert, ceny szacunkowe, dystans i zysk pojedynczych zleceń"):
         st.dataframe(
-            orders[["id", "client", "start_postal", "end_postal", "price_eur", "price_used_eur", "price_kind",
+            orders[["id", "client", "start_postal", "end_postal", "price_eur", "price_used_eur", "price_kind", "price_rule",
                     "price_note", "exclusion", "distance_km", "distance_est_km", "profit_single_eur"]],
             width="stretch", hide_index=True,
             column_config={"id": "Nr", "client": "Zleceniodawca", "start_postal": "Kod zał.", "end_postal": "Kod rozł.",
                            "price_eur": st.column_config.NumberColumn("Cena oferty (EUR)", format="%.0f"),
                            "price_used_eur": st.column_config.NumberColumn("Cena użyta (EUR)", format="%.0f"),
-                           "price_kind": "Cena z", "price_note": "Uzasadnienie ceny",
+                           "price_kind": "Cena z", "price_rule": "Reguła szacunku", "price_note": "Uzasadnienie ceny",
                            "exclusion": "Powód wykluczenia", "distance_km": "Dystans z oferty (km)",
                            "distance_est_km": "Dystans szac. (km)",
                            "profit_single_eur": st.column_config.NumberColumn("Zysk samodzielnie (EUR)", format="%.0f")})

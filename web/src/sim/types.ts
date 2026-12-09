@@ -19,7 +19,7 @@ export interface SimOrder {
   weight_t: number; ldm: number; distance_km: number | null; price_eur: number | null; load_type: string; status: string;
   defaults_used: string; [k: string]: unknown;
   // po kwalifikacji
-  price_used_eur?: number | null; price_kind?: "oferta" | "szacunek" | "brak"; price_note?: string; exclusion?: string;
+  price_used_eur?: number | null; price_kind?: "oferta" | "szacunek" | "brak"; price_note?: string; price_rule?: string; exclusion?: string;
   distance_est_km?: number | null; profit_single_eur?: number | null; geo_precise?: boolean;
   // kwota i waluta z oferty (PLN/GBP/CHF) oraz cena EUR z chwili wczytania: po nich serwer przelicza ceny po zmianie kursu
   price_orig?: number | null; price_cur?: string | null; price_auto?: number | null;
@@ -34,6 +34,7 @@ export interface ParseResult {
 export interface Unlocated { country: string; postal: string; city: string; src: "kraj" | "prefiks"; ids: string[] }
 export interface Summary {
   total: number; used: number; excluded: number; estimated: number; reasons: { reason: string; count: number }[]; unlocated: Unlocated[]; geo_missing?: number;
+  est_rules?: { rule: string; count: number }[];     // ile ofert dostało cenę szacunkową wg której reguły
   repriced?: number; fx_legacy?: number;               // ceny przeliczone po zmianie kursu / oferty w walucie bez zapamiętanej kwoty (wczytane dawniej)
 }
 export interface Repriced { id: string; price_eur: number | null; price_auto: number | null; status: string; defaults_used: string }
@@ -45,6 +46,7 @@ export interface SimVariant {
   profit: number; profit_per_day: number; revenue: number; cost: number; km: number; empty_km: number; days: number;
   ldm: number; weight_t: number; eur_per_km: number; schedule: string; feasible: boolean; end: string; crossings: string;
   stops: SimStop[]; fuel?: number | null; tolls?: number | null; labor?: number | null;
+  estimated?: { id: string; price: number; rule: string; note: string }[]; estimated_revenue?: number;      // ceny szacunkowe wliczone w przychód wariantu
 }
 export interface Ranking { variants: SimVariant[]; estimated: boolean; truncated: boolean; all_loss: boolean }
 export interface SearchResult {

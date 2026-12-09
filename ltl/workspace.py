@@ -20,12 +20,13 @@ ORDER_FIELDS = (
     "id", "client", "source", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city",
     "start_lat", "start_lon", "end_lat", "end_lon", "load_date", "unload_date",
     "load_from", "load_to", "unload_from", "unload_to", "weight_t", "ldm", "price_eur", "distance_km",
-    "load_type", "description", "note", "dispatcher", "pay_status", "pay_term_days", "extra_pay_eur", "cancelled")
+    "load_type", "description", "note", "dispatcher", "pay_status", "pay_term_days", "extra_pay_eur", "cancelled",
+    "price_estimated", "price_note", "price_rule")            # cena szacunkowa (nie z oferty): znacznik, opis wyliczenia i nazwa reguły - do wyróżnienia w tabeli
 PAY_STATUSES = ("nieopłacone", "opłacone", "przeterminowane")
 PAY_TERMS = (7, 15, 21, 30, 40, 45, 60)
 TEXT_FIELDS = ("dispatcher", "pay_status", "id", "client", "source", "start_country", "start_postal", "start_city", "end_country", "end_postal",
-               "end_city", "load_type", "description", "note")
-BOOL_FIELDS = ("cancelled",)
+               "end_city", "load_type", "description", "note", "price_note", "price_rule")
+BOOL_FIELDS = ("cancelled", "price_estimated")
 DATE_FIELDS = ("load_date", "unload_date")
 STAMP_FIELDS = ("load_from", "load_to", "unload_from", "unload_to")
 NUM_FIELDS = ("pay_term_days", "extra_pay_eur", "weight_t", "ldm", "price_eur", "distance_km", "start_lat", "start_lon", "end_lat", "end_lon")
@@ -202,7 +203,7 @@ def move_stop(plan: dict, index: int, delta: int) -> None:
 
 EDITABLE_ORDER_FIELDS = tuple(f for f in ORDER_FIELDS if f not in
                               ("start_lat", "start_lon", "end_lat", "end_lon", "load_from", "load_to", "unload_from",
-                               "unload_to", "source", "description", "load_type", "distance_km"))
+                               "unload_to", "source", "description", "load_type", "distance_km", "price_estimated", "price_note", "price_rule"))
 
 
 def orders_differ(plan: dict, rows: list[dict]) -> bool:
@@ -275,6 +276,8 @@ def update_orders(plan: dict, rows: list[dict], geocode=None) -> dict:
             continue
         seen.add(o["id"])
         prev = old.get(o["id"])
+        if prev is not None and prev.get("price_estimated") and o["price_eur"] != prev.get("price_eur"):
+            o["price_estimated"], o["price_note"], o["price_rule"] = False, "", ""     # cenę wpisano ręcznie: to już nie szacunek
         if prev is not None:                             # zmiana daty unieważnia stare okno godzinowe z oferty
             for date_f, (from_f, to_f) in (("load_date", ("load_from", "load_to")),
                                            ("unload_date", ("unload_from", "unload_to"))):

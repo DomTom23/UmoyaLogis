@@ -149,6 +149,16 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   Ranking: LTL (zakładka 4, bez FTL) i **osobna zakładka 5 „Warianty FTL"** (warianty z co najmniej jednym FTL, `OptimizerParams.allow_single`
   dopuszcza wariant z jednym zleceniem); oba rysuje `render_ranking(tab, kind, ...)` w `calculator.py` (klucze widgetów z sufiksem `kind`, stan
   `ranked` / `ranked_ftl`). Własne ładunki z punktów dodatkowych nie są dzielone na FTL/LTL.
+- **Ceny szacunkowe** (`ltl/pricing.py`): oferta bez ceny dostaje cenę wg **krótkiej trasy** (`ShortRule`, ustawienia wspólne `s_sh_*`: do `s_sh_km` = 300 km włącznie, LDM od `s_sh_from` do
+  `s_sh_split` (włącznie z dolną, bez górnej) = `s_sh_p1` 300 EUR, od `s_sh_split` do `s_sh_to` 11,9 włącznie = `s_sh_p2` 500 EUR) albo - dalej niż limit, poniżej dolnej granicy LDM
+  lub bez reguły - wg **stawek krajów** (`PriceRule`, jak dotąd). Kolejność: krótka trasa pierwsza; FTL nigdy nie dostaje szacunku; `s_est` (osobisty) wyłącza wszystkie szacunki; po wszystkim
+  działa jeszcze limit szacunku `s_estratio` (przychód <= 2 x koszt zlecenia). Dystans do progu 300 km = dystans z oferty, a gdy go brak - odległość z położenia kodów (linia prosta x 1,3):
+  `apply_price_rules` stosuje regułę tylko dla ofert z dystansem, resztę dopełnia `pipeline.analyze_orders` **drugim przebiegiem** (`short_rule_candidates` -> kody takich ofert trafiają do
+  ustalania położenia mimo braku ceny -> `apply_short_rule_by_distance`, z wykluczenia zdejmowany jest tylko powód „bez ceny”). Każdy szacunek ma **opis** `price_note` (skąd cena: dystans i jego
+  źródło, przedział LDM, stawka x LDM, minimum reguły) i nazwę reguły `price_rule` - oba są w puli, w planie zlecenia (`price_estimated`, `price_note`, `price_rule` w `workspace.ORDER_FIELDS`;
+  ręczna zmiana ceny zdejmuje znacznik) i w eksporcie (żółta komórka z komentarzem). **Wyróżnienie w interfejsie**: `~` przed kwotą, odznaka „szac.”, żółte tło `.est-cell`, nazwa reguły pod ceną,
+  opis w `title`, lista reguł nad tabelą zleceń (`summary.est_rules`), ostrzeżenie w szczegółach wariantu (`estimated`, `estimated_revenue`); każde nowe miejsce z ceną musi je mieć. Streamlit: te same
+  ustawienia w panelu bocznym (`_short_rule` z `runtime`), `_classify` przyjmuje `short`. Test: `tests/test_ltl.py` (`short_route_*`), `tests/test_api.py`, `tests/e2e/test_estimates.py`.
 - Kalkulator to osobna aplikacja: `api/app.py` + `web/` (patrz wyżej). Streamlit zostaje tylko z Symulatorem i linkami do niej.
 - `ltl/` - cała logika bez zależności od interfejsu (to ma tak zostać): `optimizer`, `duplicates`, `pipeline`, `routing`,
   `route_edit`, `costs`, `schedule`, `geo`, `ingest`/`parsers`, `storage` (SQLite), `workspace` (model planu),

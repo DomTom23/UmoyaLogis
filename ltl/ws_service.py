@@ -220,13 +220,15 @@ class WorkspaceService:
             s0 = e.v.stops[0] if e.v.stops and e.v.stops[0].kind == "S" else None
             source = "own" if plan.get("start") else ("vehicle" if (plan.get("start_base") or not chain) else "prev")
             start_info = {"source": source, "place": f"{s0.country} {s0.postal} {s0.city}".strip() if s0 else ""}
+        estimated = [{"id": o["id"], "price": o["price_eur"], "rule": o.get("price_rule", ""), "note": o.get("price_note", "")}
+                     for o in plan["orders"] if o.get("price_estimated") and not o.get("cancelled")]      # ceny szacunkowe (nie z ofert) wliczone w fracht trasy
         return jsonable({
             "variant_id": vrow["id"], "label": vrow["label"], "version": vrow["version"], "updated_by": vrow["updated_by"],
             "updated_at": vrow["updated_at"], "note": plan.get("note", ""), "start_at": plan.get("start_at"),
             "row": route_row, "children": children, "evaluated": e is not None, "why": why, "problems": problems,
             "route_info": info, "cost": cost, "schedule": sched, "crossings": crossings,
             "paid_sections": plan.get("paid_sections", []), "end": end, "end_point": end_point(plan, ctx.geocode) if plan["orders"] else None,
-            "assumptions": assumptions, "start": start_info,
+            "assumptions": assumptions, "start": start_info, "estimated_orders": estimated,
             "orders": [{k: od.get(k) for k in ("id",) + self.ORDER_DATA_FIELDS} for od in plan["orders"]],
             "limits": {"max_ldm": vehicle["max_ldm"], "max_weight_t": vehicle["max_weight_t"]},
         })
@@ -318,6 +320,8 @@ class WorkspaceService:
                     continue
                 for k, v in ed.items():
                     if k in self.ORDER_EDIT_FIELDS:
+                        if k == "price_eur" and o.get("price_estimated") and float(v or 0) != float(o.get("price_eur") or 0):
+                            o["price_estimated"], o["price_note"], o["price_rule"] = False, "", ""     # cena wpisana ręcznie: to już nie szacunek
                         o[k] = v
             plan["orders"] = [ws.clean_order(o) for o in plan["orders"]]
         return self.edit_variant(variant_id, version, mutate, user)
