@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, GripVertical, Plus, RotateCcw } from "lucide-react";
 import { api } from "./api";
 import { dragHandle, getDrag, setDrag, useDrag } from "./dnd";
-import { fmtDec1, fmtInt } from "./format";
+import { fmtDec1, fmtInt, plural } from "./format";
 import type { PoolOrder, RouteSheet } from "./types";
 
 type SortKey = "id" | "client" | "from" | "to" | "load" | "ldm" | "weight" | "price" | "km" | "ekm";
@@ -121,7 +121,7 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
         <label className="small">Dodawaj do:
           <select className="sel wide" value={String(eff)} onChange={(e) => setTarget(e.target.value === "new" ? "new" : Number(e.target.value))}>
             <option value="new">➕ Nowa trasa (każde kliknięcie tworzy ją raz)</option>
-            {routes.map((r) => <option key={r.route_id} value={r.route_id}>{r.code} · wariant „{r.label}” ({r.children.length} zleceń)</option>)}
+            {routes.map((r) => <option key={r.route_id} value={r.route_id}>{r.code} · wariant „{r.label}” ({r.children.length} {plural(r.children.length, "zlecenie", "zlecenia", "zleceń")})</option>)}
           </select></label>
         <span className="small muted">
           {pool.data?.saved_at ? `Wyszukiwanie z ${pool.data.saved_at.replace("T", " ").slice(0, 16)} · ` : ""}{list.length} z {orders.length} zleceń
@@ -198,7 +198,7 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
     <aside className="card offers-routes" aria-label="Trasy - cele przeciągania">
       <h3 className="h4">Trasy</h3>
       <p className="small muted">Przeciągnij zlecenie (uchwyt ⠿) na trasę, żeby je dodać. Klik wybiera trasę dla przycisków „Dodaj”.</p>
-      {[{ key: "new" as const, title: "➕ Nowa trasa", sub: "upuść, aby utworzyć" }, ...routes.map((r) => ({ key: r.route_id, title: r.code, sub: `wariant „${r.label}” · ${r.children.length} zleceń` }))].map((c) => (
+      {[{ key: "new" as const, title: "➕ Nowa trasa", sub: "upuść, aby utworzyć" }, ...routes.map((r) => ({ key: r.route_id, title: r.code, sub: `wariant „${r.label}” · ${r.children.length} ${plural(r.children.length, "zlecenie", "zlecenia", "zleceń")}` }))].map((c) => (
         <div key={String(c.key)} role="button" tabIndex={0} aria-pressed={eff === c.key} data-route={String(c.key)}
              className={`route-card ${eff === c.key ? "sel" : ""} ${overCard === c.key && drag?.t === "pool" ? "over" : ""} ${drag?.t === "pool" ? "ready" : ""}`}
              onClick={() => setTarget(c.key)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setTarget(c.key); } }}

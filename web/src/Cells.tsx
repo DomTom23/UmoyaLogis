@@ -23,8 +23,8 @@ export const Person = ({ value }: { value: Cell }) =>
   value ? <span className="person"><span className="avatar">{initials(String(value))}</span>{String(value)}</span> : <span className="muted">—</span>;
 
 /** Pole edytowane po kliknięciu: tekst, kwota albo lista; zapis przy Enter / utracie fokusu, Esc anuluje. */
-function Editable({ display, raw, type, options, suggestions, onCommit }: {
-  display: React.ReactNode; raw: string; type: "text" | "money" | "select";
+function Editable({ display, raw, type, options, suggestions, onCommit, label }: {
+  display: React.ReactNode; raw: string; type: "text" | "money" | "select"; label?: string;
   options?: { value: string; label: string }[]; suggestions?: string[]; onCommit: (v: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -37,9 +37,10 @@ function Editable({ display, raw, type, options, suggestions, onCommit }: {
     if (commit && val !== raw) onCommit(val);
     else setVal(raw);
   };
-  if (!editing) return <span className="editable" title="Kliknij, aby edytować" onClick={() => setEditing(true)}>{display}</span>;
+  if (!editing) return <span className="editable" title="Kliknij, aby edytować" role="button" tabIndex={0} onClick={() => setEditing(true)}
+                             onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setEditing(true); } }}>{display}</span>;
   const common = {
-    ref, className: "cell-input", value: val, onBlur: () => done(true),
+    ref, className: "cell-input", value: val, onBlur: () => done(true), "aria-label": label ?? "Edytuj wartość",
     onKeyDown: (e: React.KeyboardEvent) => { if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); },
   };
   return type === "select"
@@ -117,7 +118,7 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
                        onChange={(x) => ctx.onEdit(row, "pay_term_days", x === "" ? null : Number(x))} />;
   }
   if (isOrder && col.field === "dispatcher") {
-    return <Editable display={<Person value={v} />} raw={String(v ?? "")} type="text" suggestions={ctx.dispatchers}
+    return <Editable label={`Dyspozytor, zlecenie ${row.orderId}`} display={<Person value={v} />} raw={String(v ?? "")} type="text" suggestions={ctx.dispatchers}
                      onCommit={(x) => ctx.onEdit(row, "dispatcher", x)} />;
   }
 
@@ -152,9 +153,9 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
     const options = col.field === "pay_status"
       ? ctx.config.pay_statuses.map((s) => ({ value: s, label: s.charAt(0).toUpperCase() + s.slice(1) }))
       : [{ value: "", label: "—" }, ...ctx.config.pay_terms.map((d) => ({ value: String(d), label: `${d} dni` }))];
-    return <Editable display={node} raw={raw} type="select" options={options} onCommit={commit} />;
+    return <Editable label={`${col.label}, zlecenie ${row.orderId}`} display={node} raw={raw} type="select" options={options} onCommit={commit} />;
   }
-  return <Editable display={node} raw={raw} type={col.edit === "money" ? "money" : "text"} onCommit={commit} />;
+  return <Editable label={`${col.label}, zlecenie ${row.orderId}`} display={node} raw={raw} type={col.edit === "money" ? "money" : "text"} onCommit={commit} />;
 }
 
 /** Pierwsza kolumna: trasa (z wyborem wariantu) albo zlecenie ("Z oferty …") jak na liście Trasy/Zlecenia. */

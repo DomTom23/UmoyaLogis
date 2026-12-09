@@ -62,6 +62,7 @@ h1 { margin: 0; font-size: 22px; font-weight: 600; } .page-head p { margin: 2px 
 .pop-wrap { position: relative; }
 .popover { position: absolute; z-index: 40; right: 0; top: 36px; background: #fff; border: 1px solid var(--line); border-radius: 8px;
   box-shadow: 0 10px 30px rgba(15,23,42,.14); padding: 6px; min-width: 210px; max-height: 360px; overflow: auto; }
+.popover.floating { position: fixed; right: auto; z-index: 90; max-height: min(420px, calc(100vh - 16px)); }
 .pop-item { display: flex; align-items: center; gap: 8px; padding: 5px 8px; font-size: 13px; cursor: pointer; }
 .menu-item { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 8px 10px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
 .menu-item:hover { background: #f1f4f9; } .menu-item.danger { color: var(--bad); }
@@ -380,7 +381,7 @@ tr.dragging { opacity: .45; } tr.drop-over > td { background: #dbeafe !important
 kbd { display: inline-block; min-width: 24px; text-align: center; border: 1px solid #c6ccd8; border-bottom-width: 2px; border-radius: 5px; padding: 1px 7px; background: #f8fafc; font: 600 12px/1.5 ui-monospace, "Cascadia Mono", monospace; }
 table.keys td { padding: 6px 8px; } table.keys td:first-child { width: 110px; white-space: nowrap; } .tips { margin: 4px 0 10px 18px; padding: 0; display: grid; gap: 5px; font-size: 13px; }
 .offers-split { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 14px; align-items: start; }
-.offers-routes { padding: 12px; display: grid; gap: 8px; position: sticky; top: 82px; max-height: calc(100vh - 100px); overflow: auto; } .offers-routes h3 { margin: 0; }
+.offers-routes { padding: 12px; display: grid; grid-auto-rows: max-content; align-content: start; gap: 8px; position: sticky; top: 82px; max-height: calc(100vh - 100px); overflow: auto; } .offers-routes h3 { margin: 0; }
 .route-card { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: grid; gap: 2px; cursor: pointer; background: #fff; }
 .route-card:hover { border-color: #b6c2d6; } .route-card.sel { border-color: var(--blue); background: var(--blue-soft); }
 .route-card.ready { border-style: dashed; border-color: var(--blue); } .route-card.over { background: #bfdbfe; box-shadow: 0 0 0 2px var(--blue); }

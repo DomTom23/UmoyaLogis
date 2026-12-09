@@ -212,12 +212,21 @@ class WorkspaceService:
         children = []
         for o, row in zip(plan["orders"], order_rows):
             children.append({"order_id": o["id"], **row})
+        v = ctx.vals                                      # stawki, z których policzono koszty - pokazujemy je w podsumowaniu trasy (przejrzystość)
+        assumptions = {"fuel_eur_l": v["s_fuel"], "cons_l_100km": v["s_cons"], "toll_eur_km": v["s_toll"], "day_cost_eur": v["s_day"],
+                       "speed_kmh": v["s_speed"], "handling_h": v["s_hand"], "channel_eur": v["s_chan"], "tunnel_eur": v["s_tun"], "windows": bool(v["s_win"])}
+        start_info = None                                 # skąd startuje trasa: własny punkt / koniec poprzedniej trasy / baza auta
+        if e is not None:
+            s0 = e.v.stops[0] if e.v.stops and e.v.stops[0].kind == "S" else None
+            source = "own" if plan.get("start") else ("vehicle" if (plan.get("start_base") or not chain) else "prev")
+            start_info = {"source": source, "place": f"{s0.country} {s0.postal} {s0.city}".strip() if s0 else ""}
         return jsonable({
             "variant_id": vrow["id"], "label": vrow["label"], "version": vrow["version"], "updated_by": vrow["updated_by"],
             "updated_at": vrow["updated_at"], "note": plan.get("note", ""), "start_at": plan.get("start_at"),
             "row": route_row, "children": children, "evaluated": e is not None, "why": why, "problems": problems,
             "route_info": info, "cost": cost, "schedule": sched, "crossings": crossings,
             "paid_sections": plan.get("paid_sections", []), "end": end, "end_point": end_point(plan, ctx.geocode) if plan["orders"] else None,
+            "assumptions": assumptions, "start": start_info,
             "orders": [{k: od.get(k) for k in ("id",) + self.ORDER_DATA_FIELDS} for od in plan["orders"]],
             "limits": {"max_ldm": vehicle["max_ldm"], "max_weight_t": vehicle["max_weight_t"]},
         })

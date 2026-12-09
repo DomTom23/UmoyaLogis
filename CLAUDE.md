@@ -127,6 +127,13 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   (`stops` w `POST /api/variants/{id}/orders` -> `workspace.add_orders(sequence=...)`), bez niej zlecenia jadą jedno po drugim (L A, U A, L B, U B), co przy łączeniu ładunków
   wydłuża trasę o setki km. Test: `tests/test_api.py` (`send_variant_keeps_stop_sequence...`, `vehicle_capacity_change...`), `tests/test_ltl.py` (`idle_days_are_charged_only...`).
 
+- **Użyteczność Kalkulatora (przegląd)**: menu w tabeli (wiersz „Więcej”, „Eksport”, „Kolumny”) rysuje `web/src/PopMenu.tsx` w `document.body` - menu wewnątrz komórki
+  (`.popover` w `td`) ucina przewijana tabela, a na ekranie dotykowym nie ma `mouseleave`; `PopMenu` zamyka Esc, kliknięcie poza nim, przewinięcie i zmiana rozmiaru okna. Układ domyślny
+  ma 27 kolumn (3350 px), więc marża i koszty są za prawą krawędzią - „Widok” ma gotowe układy (`PRESETS` w `RoutesTable.tsx`: „Marża i koszty”, „Płatności”; suma szerokości kolumn
+  musi mieścić się w ok. 1300 px, pilnuje tego test). Arkusz trasy niesie `assumptions` (stawki, z których policzono koszty) i `start` (własny / koniec poprzedniej trasy / baza), a
+  „Podsumowanie” w szufladzie je pokazuje. Przyciski wyszarzone muszą mówić dlaczego (`title` + zdanie obok), a kontrolki mają nazwy dla czytników ekranu (`aria-label`: strzałki
+  rozwijania, pola edycji w komórkach). Liczba mnoga: `plural` z `format.ts` (zwraca samą formę, liczbę dopisz przed nią). Test: `tests/e2e/test_usability.py`.
+
 ## Struktura
 - `app.py` - tylko router: logowanie kontami (`ltl.accounts`), CSS i jedna strona (`st.navigation` z ukrytym menu). Nie dodawaj tu logiki.
 - `calculator.py` - strona **Symulator** (wyszukiwanie doładunków, etapy 1-4 w zakładkach; etap 4 „Warianty i trasa" to ranking + mapa

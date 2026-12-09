@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import {
   ColumnDef, ColumnFiltersState, ExpandedState, PaginationState, SortingState, VisibilityState,
   getCoreRowModel, getExpandedRowModel, getFilteredRowModel, getPaginationRowModel, getSortedRowModel, useReactTable,
@@ -10,6 +10,7 @@ import { type DragPayload, dragHandle, getDrag, setDrag, useDrag } from "./dnd";
 import type { TableView } from "./types";
 import { COLS, displayText } from "./columns";
 import { CellView } from "./Cells";
+import { PopMenu } from "./PopMenu";
 import { parsePlDate } from "./format";
 import type { TRow } from "./rows";
 
@@ -36,14 +37,23 @@ const sortValue = (row: TRow, key: string, kind: string) => {
   return displayText(v).toLowerCase();
 };
 
+/** Gotowe widoki: układ domyślny ma 27 kolumn, więc marża i koszty są za prawą krawędzią - te widoki pokazują tylko to, co dla danego zadania potrzebne. */
+const PRESETS: Record<string, { label: string; show: string[] }> = {      // suma szerokości kolumn musi mieścić się na ekranie ok. 1300 px (test_usability.py)
+  "__preset:marza": { label: "Marża i koszty", show: ["Nr trasy/zlecenia", "Skąd", "Dokąd", "Dni trasy", "Start/Załadunek", "Frachty (€)", "Km", "Marża €/km", "Marża łącznie (€)", "Koszt razem (€)"] },
+  "__preset:platnosci": { label: "Płatności", show: ["Nr trasy/zlecenia", "Zleceniodawca", "Frachty (€)", "Łącznie (€)", "Dyspozytor", "Płatność status", "Termin płatności", "Płatność do"] },
+};
+const isPreset = (name: string) => name in PRESETS;
+
 export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify, dnd }: Props) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [filters, setFilters] = useState<ColumnFiltersState>([]);
   const [expanded, setExpanded] = useState<ExpandedState>(true);
   const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 25 });
   const [visibility, setVisibility] = useState<VisibilityState>({});        // domyślnie wszystkie kolumny arkusza
-  const [colMenu, setColMenu] = useState(false);
-  const [expMenu, setExpMenu] = useState(false);
+  const [colAnchor, setColAnchor] = useState<HTMLElement | null>(null);       // menu „Kolumny” i „Eksport” (kotwica = przycisk)
+  const [expAnchor, setExpAnchor] = useState<HTMLElement | null>(null);
+  const closeCol = useCallback(() => setColAnchor(null), []);
+  const closeExp = useCallback(() => setExpAnchor(null), []);
   const [viewName, setViewName] = useState("");
   const qc = useQueryClient();
   const views = useQuery({ queryKey: ["views"], queryFn: api.views });
@@ -63,10 +73,11 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify, dnd }
     try { await fn(); await qc.invalidateQueries({ queryKey: ["views"] }); notify?.("ok", ok); } catch (e) { notify?.("err", e instanceof Error ? e.message : String(e)); }
   };
   const saveView = () => {
-    const name = prompt("Nazwa widoku (kolumny, filtry i sortowanie zapiszą się dla Twojego konta):", viewName || "");
+    const name = prompt("Nazwa widoku (kolumny, filtry i sortowanie zapiszą się dla Twojego konta):", isPreset(viewName) ? "" : viewName || "");
     if (name && name.trim()) viewAct(async () => { const r = await api.saveView(name.trim(), current(), false); setViewName(r.name); }, "Zapisano widok.");
   };
-  const [menuRow, setMenuRow] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ id: string; el: HTMLElement } | null>(null);       // otwarte menu „Więcej” wiersza (przycisk jest kotwicą)
+  const closeMenu = useCallback(() => setMenu(null), []);
   const [globalFilter, setGlobalFilter] = useState("");
   const [overRow, setOverRow] = useState<string | null>(null);
   const [overNew, setOverNew] = useState(false);
@@ -148,12 +159,18 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify, dnd }
           <span className="sep" />
           <span className="small">Widok</span>
           <select className="sel" value={viewName} title="Zapisane widoki tabeli (kolumny, filtry, sortowanie)"
-                  onChange={(e) => { const v = views.data?.find((x) => x.name === e.target.value); setViewName(e.target.value); if (v) applyView(v.data); else { setVisibility({}); setFilters([]); setSorting([]); } }}>
-            <option value="">— domyślny układ —</option>
-            {views.data?.map((v) => <option key={v.name} value={v.name}>{v.is_default ? "★ " : ""}{v.name}</option>)}
+                  onChange={(e) => {
+                    const name = e.target.value, v = views.data?.find((x) => x.name === name);
+                    setViewName(name);
+                    if (isPreset(name)) { setVisibility(Object.fromEntries(COLS.filter((c) => !PRESETS[name]!.show.includes(c.key)).map((c) => [c.key, false]))); setFilters([]); setSorting([]); setPagination((p) => ({ ...p, pageIndex: 0 })); }
+                    else if (v) applyView(v.data); else { setVisibility({}); setFilters([]); setSorting([]); }
+                  }}>
+            <option value="">— domyślny układ (wszystkie kolumny) —</option>
+            <optgroup label="Gotowe widoki">{Object.entries(PRESETS).map(([k, p]) => <option key={k} value={k}>{p.label}</option>)}</optgroup>
+            {!!views.data?.length && <optgroup label="Moje widoki">{views.data.map((v) => <option key={v.name} value={v.name}>{v.is_default ? "★ " : ""}{v.name}</option>)}</optgroup>}
           </select>
-          <button className="btn-sm" onClick={saveView} title="Zapisz bieżące kolumny, filtry i sortowanie jako widok">{viewName ? "Zapisz widok…" : "Zapisz jako widok…"}</button>
-          {viewName && (
+          <button className="btn-sm" onClick={saveView} title="Zapisz bieżące kolumny, filtry i sortowanie jako widok">{viewName && !isPreset(viewName) ? "Zapisz widok…" : "Zapisz jako widok…"}</button>
+          {viewName && !isPreset(viewName) && (
             <>
               <button className="icon-btn sm" title="Ustaw jako widok startowy (stosowany po wejściu na stronę)"
                       onClick={() => viewAct(() => api.defaultView(views.data?.find((v) => v.name === viewName)?.is_default ? null : viewName), "Zmieniono widok startowy.")}>
@@ -162,15 +179,14 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify, dnd }
             </>
           )}
           <span className="sep" />
-          <div className="pop-wrap">
-            <button className={`btn-sm ${expMenu ? "on" : ""}`} onClick={() => setExpMenu(!expMenu)}><Download size={14} /> Eksport</button>
-            {expMenu && (
-              <div className="popover right" onMouseLeave={() => setExpMenu(false)}>
-                {onExportXlsx && <button className="menu-item" onClick={() => { setExpMenu(false); onExportXlsx(); }}>Excel (.xlsx) - wszystkie trasy auta</button>}
-                <button className="menu-item" onClick={() => { setExpMenu(false); exportCsv(); }}>CSV - bieżący widok (filtry i kolumny)</button>
-              </div>
-            )}
-          </div>
+          <button className={`btn-sm ${expAnchor ? "on" : ""}`} aria-haspopup="menu" aria-expanded={!!expAnchor}
+                  onClick={(e) => { const el = e.currentTarget; setExpAnchor(expAnchor ? null : el); }}><Download size={14} /> Eksport</button>
+          {expAnchor && (
+            <PopMenu anchor={expAnchor} onClose={closeExp} label="Eksport">
+              {onExportXlsx && <button className="menu-item" onClick={() => { closeExp(); onExportXlsx(); }}>Excel (.xlsx) - wszystkie trasy auta</button>}
+              <button className="menu-item" onClick={() => { closeExp(); exportCsv(); }}>CSV - bieżący widok (filtry i kolumny)</button>
+            </PopMenu>
+          )}
           <span className="sep" />
           <span className="small">Wierszy na stronę</span>
           <select className="sel" value={pagination.pageSize} onChange={(e) => setPagination({ pageIndex: 0, pageSize: Number(e.target.value) })}>
@@ -179,18 +195,17 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify, dnd }
           <button className="icon-btn" title={allExpanded ? "Zwiń zlecenia" : "Rozwiń zlecenia"} onClick={() => setExpanded(allExpanded ? {} : true)}>
             <Rows3 size={16} />
           </button>
-          <div className="pop-wrap">
-            <button className={`icon-btn ${colMenu ? "on" : ""}`} title="Kolumny" onClick={() => setColMenu(!colMenu)}><Columns3 size={16} /></button>
-            {colMenu && (
-              <div className="popover" onMouseLeave={() => setColMenu(false)}>
-                {table.getAllLeafColumns().map((c) => (
-                  <label key={c.id} className="pop-item">
-                    <input type="checkbox" checked={c.getIsVisible()} disabled={c.id === COLS[0].key} onChange={c.getToggleVisibilityHandler()} /> {(c.columnDef.meta as typeof COLS[number]).label}
-                  </label>
-                ))}
-              </div>
-            )}
-          </div>
+          <button className={`icon-btn ${colAnchor ? "on" : ""}`} title="Kolumny" aria-label="Wybór kolumn" aria-haspopup="menu" aria-expanded={!!colAnchor}
+                  onClick={(e) => { const el = e.currentTarget; setColAnchor(colAnchor ? null : el); }}><Columns3 size={16} /></button>
+          {colAnchor && (
+            <PopMenu anchor={colAnchor} onClose={closeCol} label="Kolumny tabeli">
+              {table.getAllLeafColumns().map((c) => (
+                <label key={c.id} className="pop-item">
+                  <input type="checkbox" checked={c.getIsVisible()} disabled={c.id === COLS[0].key} onChange={c.getToggleVisibilityHandler()} /> {(c.columnDef.meta as typeof COLS[number]).label}
+                </label>
+              ))}
+            </PopMenu>
+          )}
         </div>
       </div>
       {dnd && drag && drag.t !== "route" && (
@@ -255,7 +270,8 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify, dnd }
                                 aria-label={childRow ? `Przeciągnij zlecenie ${t.orderId}` : `Przeciągnij trasę ${t.route.code}`}><GripVertical size={14} /></span>
                         )}
                         {first && !childRow && (
-                          <button className="chev" onClick={row.getToggleExpandedHandler()} disabled={!row.getCanExpand()}>
+                          <button className="chev" onClick={row.getToggleExpandedHandler()} disabled={!row.getCanExpand()}
+                                  aria-label={`${row.getIsExpanded() ? "Zwiń" : "Rozwiń"} zlecenia trasy ${t.route.code}`} aria-expanded={row.getIsExpanded()}>
                             {row.getIsExpanded() ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                           </button>
                         )}
@@ -266,10 +282,9 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify, dnd }
                   })}
                   <td className="sticky-r actions">
                     <button className="icon-btn sm" title="Szczegóły trasy" onClick={() => onOpen(t)}><Eye size={15} /></button>
-                    <div className="pop-wrap">
-                      <button className="icon-btn sm" title="Więcej" onClick={() => setMenuRow(menuRow === row.id ? null : row.id)}><MoreVertical size={15} /></button>
-                      {menuRow === row.id && <div className="popover right" onMouseLeave={() => setMenuRow(null)}>{rowMenu(t, () => setMenuRow(null))}</div>}
-                    </div>
+                    <button className="icon-btn sm" title="Więcej" aria-label={`Więcej akcji: ${childRow ? `zlecenie ${t.orderId}` : `trasa ${t.route.code}`}`} aria-haspopup="menu"
+                            aria-expanded={menu?.id === row.id} onClick={(e) => { const el = e.currentTarget; setMenu(menu?.id === row.id ? null : { id: row.id, el }); }}><MoreVertical size={15} /></button>
+                    {menu?.id === row.id && <PopMenu anchor={menu.el} onClose={closeMenu} label="Akcje trasy">{rowMenu(t, closeMenu)}</PopMenu>}
                   </td>
                 </tr>
               );

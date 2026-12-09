@@ -16,6 +16,8 @@ export interface RouteSheet {
   crossings: { kind: string; name: string }[]; paid_sections: PaidSection[];
   orders: Record<string, string | number | null>[];
   end: { place: string; date: string | null }; limits: { max_ldm: number; max_weight_t: number };
+  assumptions?: { fuel_eur_l: number; cons_l_100km: number; toll_eur_km: number; day_cost_eur: number; speed_kmh: number; handling_h: number; channel_eur: number; tunnel_eur: number; windows: boolean };
+  start?: { source: "own" | "prev" | "vehicle"; place: string } | null;
 }
 
 export interface Vehicle {

@@ -744,6 +744,8 @@ def test_next_route_starts_where_previous_ended_unless_own_or_base_start(client)
 
     first = sheet()
     assert abs(first["row"]["Km"] - leg) < 3 and first["row"]["Skąd"].startswith("FR")                # od końca trasy 1, mimo pustej trasy 2
+    assert first["start"]["source"] == "prev" and first["start"]["place"].startswith("FR")             # arkusz mówi, skąd startuje trasa
+    assert first["assumptions"]["day_cost_eur"] == 300 and first["assumptions"]["fuel_eur_l"] == 1.7 and first["assumptions"]["windows"] is True
     stops = c.get(f"/api/variants/{third['variant_id']}/stops").json()["start"]
     assert stops["source"] == "prev" and stops["prev_end"]["country"] == "FR" and stops["base"] is False
     m = c.get(f"/api/variants/{third['variant_id']}/map").json()["stops"][0]
@@ -753,7 +755,7 @@ def test_next_route_starts_where_previous_ended_unless_own_or_base_start(client)
     ver = sheet()["version"]
     assert c.put(f"/api/variants/{third['variant_id']}/start", json={"version": ver, "base": True}).status_code == 200
     based = sheet()
-    assert abs(based["row"]["Km"] - (leg + to_paris)) < 3 and based["row"]["Skąd"] == "PL · Kalisz"
+    assert abs(based["row"]["Km"] - (leg + to_paris)) < 3 and based["row"]["Skąd"] == "PL · Kalisz" and based["start"]["source"] == "vehicle"
     st = c.get(f"/api/variants/{third['variant_id']}/stops").json()["start"]
     assert st["source"] == "vehicle" and st["base"] is True
     # zapis samej daty wyjazdu zachowuje wybór bazy; powrót do startu automatycznego wraca do końca poprzedniej trasy
@@ -766,7 +768,7 @@ def test_next_route_starts_where_previous_ended_unless_own_or_base_start(client)
     # własny punkt startowy wygrywa z końcem poprzedniej trasy
     assert c.put(f"/api/variants/{third['variant_id']}/start", json={"version": back["version"], "country": "DE", "postal": "10115", "city": "Berlin"}).status_code == 200
     own = sheet()
-    assert own["row"]["Skąd"] == "DE · Berlin" and own["row"]["Km"] > leg + 500
+    assert own["row"]["Skąd"] == "DE · Berlin" and own["row"]["Km"] > leg + 500 and own["start"]["source"] == "own"
     assert c.get(f"/api/variants/{third['variant_id']}/stops").json()["start"]["source"] == "own"
     # zmiana końca trasy 1 zmienia start (i koszt) trasy 3 - arkusz w pamięci podręcznej nie może zostać stary
     ver = sheet()["version"]

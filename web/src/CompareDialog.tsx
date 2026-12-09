@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api } from "./api";
-import { fmtDec1, fmtInt } from "./format";
+import { fmtDec1, fmtInt, plural } from "./format";
 import type { RouteSheet } from "./types";
 
 interface Metric {
@@ -172,7 +172,7 @@ export function CompareDialog({ routeId, code, fmt, onClose, onSelect }: {
                 return (
                   <div key={v.variant_id} className={`cmp-card ${v.variant_id === active ? "active" : ""}`}>
                     <div className="cmp-title"><b>{v.label}</b>{v.variant_id === active && <span title="Wariant aktywny"> ⭐</span>}
-                      <span className="small muted"> · {v.children.length} zleceń</span></div>
+                      <span className="small muted"> · {v.children.length} {plural(v.children.length, "zlecenie", "zlecenia", "zleceń")}</span></div>
                     {a.pros.map((t, k) => <div key={`p${k}`} className="pro">✔ {t}</div>)}
                     {a.cons.map((t, k) => <div key={`c${k}`} className="con">✖ {t}</div>)}
                     {!a.pros.length && !a.cons.length && <div className="small muted">Bez wyróżników względem pozostałych.</div>}

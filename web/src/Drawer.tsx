@@ -71,6 +71,13 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
                 {info.real && info.straight_legs.length > 0 && ` Odcinki ${info.straight_legs.map((i) => i + 1).join(", ")} liczone linią prostą (serwer tras nie wyznaczył drogi${info.error ? `: ${info.error}` : ""}).`}
               </p>
             )}
+            {route.start && <p className="small muted">Start trasy: {route.start.source === "own" ? "własny punkt" : route.start.source === "prev" ? "koniec poprzedniej trasy auta" : "baza auta"} ({route.start.place || "—"}). Zmienisz go w zakładce „Przebieg trasy”.</p>}
+            {route.assumptions && c && (
+              <p className="small muted">Koszty liczone ze stawek: paliwo {route.assumptions.fuel_eur_l.toLocaleString("pl-PL")} €/l · spalanie {route.assumptions.cons_l_100km.toLocaleString("pl-PL")} l/100 km · myto {route.assumptions.toll_eur_km.toLocaleString("pl-PL")} €/km
+                · dzień pracy {route.assumptions.day_cost_eur.toLocaleString("pl-PL")} € · {route.assumptions.speed_kmh.toLocaleString("pl-PL")} km/h · postój {route.assumptions.handling_h.toLocaleString("pl-PL")} h na punkt
+                · prom/tunel {route.assumptions.channel_eur.toLocaleString("pl-PL")} / {route.assumptions.tunnel_eur.toLocaleString("pl-PL")} € · okna czasowe {route.assumptions.windows ? "włączone" : "wyłączone"}.
+                Stawki zmienisz w Symulatorze (panel „Ustawienia”) - wszystkie trasy przeliczą się same.</p>
+            )}
             {!!info?.notes?.length && <div className="alert info">Trasę wyznaczono po uproszczeniu zapytania do serwera tras ({info.notes.join("; ")}).</div>}
             {s && s.late.length > 0 && <div className="alert warn">Plan nie mieści się w oknach czasowych: {s.late.map((l) => `${l.order_id} ${l.kind === "L" ? "załadunek" : "rozładunek"} (+${l.late_h.toFixed(1)} h)`).join("; ")}.</div>}
             {route.crossings.length > 0 && <p className="small">Wykryte na trasie: {route.crossings.map((x) => x.name).join("; ")}.</p>}
@@ -101,8 +108,10 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
             <h3>Kopiowanie</h3>
             <p className="small muted">Kopia tego wariantu jako nowa trasa tego samego auta w {other === "group" ? "pracy grupowej (widocznej dla wszystkich)" : "pracy osobistej (widocznej tylko dla Ciebie)"}.</p>
             <div className="row-actions" style={{ justifyContent: "flex-start" }}>
-              <button className="btn-sm" disabled={other === "personal" && !canPersonal} onClick={() => actions.onCopy(other)}>
+              <button className="btn-sm" disabled={other === "personal" && !canPersonal} onClick={() => actions.onCopy(other)}
+                      title={other === "personal" && !canPersonal ? "Najpierw wpisz swoje imię w pasku u góry - praca osobista jest przypisana do Ciebie." : undefined}>
                 Kopiuj do {other === "group" ? "pracy grupowej" : "pracy osobistej"}</button>
+              {other === "personal" && !canPersonal && <span className="small muted">Wpisz swoje imię w pasku u góry, aby korzystać z pracy osobistej.</span>}
             </div>
 
             <h3>Wyczyść wariant</h3>
