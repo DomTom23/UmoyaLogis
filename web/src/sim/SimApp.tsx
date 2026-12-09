@@ -78,8 +78,19 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
 
   const fxNow = useMemo<Fx | null>(() => settings ? ({ pln: Number(settings.values.s_pln), gbp: Number(settings.values.s_gbp), chf: Number(settings.values.s_chf) }) : null, [settings]);
   const fxChanged = ws?.fx && fxNow ? (Object.keys(FX_LABEL) as (keyof Fx)[]).filter((k) => Math.abs((ws.fx as Fx)[k] - fxNow[k]) > 1e-9) : [];
-  const fxNotice = fxChanged.length && base.length
-    ? `Kurs walut zmieniony od wczytania ofert (${fxChanged.map((k) => `${FX_LABEL[k]}: ${(ws!.fx as Fx)[k]} → ${fxNow![k]}`).join(", ")}) - ceny w tej walucie są liczone starym kursem.` : "";
+  // serwer przelicza ceny w PLN/GBP/CHF po bieżących kursach (poza poprawionymi ręcznie): zapamiętujemy wynik w tabeli wczytanych ofert,
+  // żeby kolejne analizy, zapisane tabele i inne karty miały już te ceny (bez ponownej analizy: ceny w wynikach są te same)
+  const repriced = analysis.data?.repriced;
+  useEffect(() => {
+    if (!repriced?.length || analysis.isPlaceholderData || !fxNow) return;
+    const fix = new Map(repriced.map((r) => [r.id, r]));
+    work.update((w) => ({ base: w.base.map((r) => { const f = fix.get(r.id); return f ? { ...r, price_eur: f.price_eur, price_auto: f.price_auto, status: f.status, defaults_used: f.defaults_used } : r; }), fx: fxNow }), false);
+    toast("ok", `Kurs walut zmieniony: przeliczono ceny ${repriced.length} ofert w PLN/GBP/CHF. Ceny poprawione ręcznie zostały bez zmian.`);
+  }, [repriced]);                                                    // eslint-disable-line react-hooks/exhaustive-deps
+  // oferty w walucie wczytane starszą wersją (bez zapamiętanej kwoty) serwer przeliczyć nie umie - tylko one wymagają ponownego wczytania
+  const nLegacy = analysis.data?.summary.fx_legacy ?? 0;
+  const fxNotice = fxChanged.length && base.length && nLegacy
+    ? `Kurs walut zmieniony od wczytania ofert (${fxChanged.map((k) => `${FX_LABEL[k]}: ${(ws!.fx as Fx)[k]} → ${fxNow![k]}`).join(", ")}) - ${nLegacy} ofert w walucie wczytano starszą wersją, ich ceny są liczone starym kursem.` : "";
 
   const loadOrders = (orders: SimOrder[], extra: Partial<NonNullable<typeof ws>> = {}) => {
     work.update({ base: orders, removed: [], banned: [], ...extra });

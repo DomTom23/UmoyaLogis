@@ -778,3 +778,79 @@ def test_next_route_starts_where_previous_ended_unless_own_or_base_start(client)
     assert sheet()["row"]["Km"] > before + 500
     # pierwsza trasa nie ma poprzedniej: zawsze start pojazdu
     assert c.get(f"/api/variants/{r1['variant_id']}/stops").json()["start"]["source"] == "vehicle"
+
+
+def test_sim_foreign_prices_follow_exchange_rate_automatically(sim_client):
+    """Zmiana kursu waluty przelicza ceny wczytanych ofert przy kolejnej analizie (bez ponownego wczytania); cena poprawiona ręcznie zostaje."""
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_pln": 4.25}})
+    text = ("DE 20095 Hamburg\tFR 75001 Paris\t10.12\t5,00\t3,50\t1050 km\t4 250 PLN\tFirma X\n"
+            "DE 10115 Berlin\tFR 77140 Nemours\t10.12\t5,00\t3,50\t950 km\t1 200 EUR\tFirma Y\n")
+    rows = c.post("/api/sim/parse", json={"text": text, "keep_history": False}).json()["orders"]
+    pln_row = next(r for r in rows if r["price_cur"] == "PLN")
+    assert pln_row["price_orig"] == 4250 and pln_row["price_eur"] == 1000.0
+
+    def prices(an):
+        return {o["id"]: o["price_eur"] for o in an["orders"]}
+    an = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    assert prices(an)[pln_row["id"]] == 1000.0 and an["repriced"] == [] and an["summary"]["repriced"] == 0
+    c.put("/api/sim/settings", json={"values": {"s_pln": 5.0}})                       # kurs się zmienił, rows z przeglądarki są stare
+    an = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    assert prices(an)[pln_row["id"]] == 850.0 and an["summary"]["repriced"] == 1 and an["summary"]["fx_legacy"] == 0
+    [fix] = an["repriced"]
+    assert fix["id"] == pln_row["id"] and fix["price_eur"] == 850.0 and fix["price_auto"] == 850.0 and "4 250 → 850 EUR" in fix["defaults_used"]
+    pool = {o["id"]: o for o in c.get("/api/pool").json()["orders"]}
+    assert pool[pln_row["id"]]["price_eur"] == 850.0                                    # Kalkulator dostaje cenę po bieżącym kursie
+    # front zapisał poprawki do tabeli wczytanych ofert: kolejna analiza nic już nie zmienia
+    synced = [{**r, **(fix if r["id"] == fix["id"] else {})} for r in rows]
+    again = c.post("/api/sim/analyze", json={"orders": synced, "online": False}).json()
+    assert prices(again)[pln_row["id"]] == 850.0 and again["summary"]["repriced"] == 0
+    # cena wpisana ręcznie nie jest ruszana przez kurs
+    hand = [{**r, "price_eur": 999.0} if r["id"] == pln_row["id"] else r for r in rows]
+    c.put("/api/sim/settings", json={"values": {"s_pln": 4.0}})
+    an = c.post("/api/sim/analyze", json={"orders": hand, "online": False}).json()
+    assert prices(an)[pln_row["id"]] == 999.0 and an["summary"]["repriced"] == 0
+    # tabela wczytana dawniej (bez zapamiętanej kwoty): ceny bez zmian, ale wiemy o takich ofertach
+    legacy = [{k: v for k, v in r.items() if not k.startswith("price_") or k == "price_eur"} for r in rows]
+    an = c.post("/api/sim/analyze", json={"orders": legacy, "online": False}).json()
+    assert prices(an)[pln_row["id"]] == 1000.0 and an["summary"]["fx_legacy"] == 1 and an["summary"]["repriced"] == 0
+
+
+def test_sim_saved_table_keeps_foreign_price_so_it_follows_exchange_rate(sim_client):
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_pln": 4.25}})
+    text = "DE 20095 Hamburg\tFR 75001 Paris\t10.12\t5,00\t3,50\t1050 km\t4 250 PLN\tFirma X\n"
+    rows = c.post("/api/sim/parse", json={"text": text, "keep_history": False}).json()["orders"]
+    assert c.post("/api/sim/tables", json={"name": "Tydzień 1", "orders": rows, "overwrite": False}).status_code == 200
+    loaded = c.get("/api/sim/tables/Tydzień 1").json()["orders"]
+    assert loaded[0]["price_orig"] == 4250 and loaded[0]["price_cur"] == "PLN" and loaded[0]["price_auto"] == 1000.0
+    c.put("/api/sim/settings", json={"values": {"s_pln": 5.0}})
+    an = c.post("/api/sim/analyze", json={"orders": loaded, "online": False}).json()
+    assert an["orders"][0]["price_eur"] == 850.0 and an["summary"]["repriced"] == 1
+
+
+def test_saved_orders_table_gets_fx_columns_on_old_database(tmp_path):
+    """Baza założona przed przeliczaniem walut nie ma kolumn z kwotą i walutą: start sklepu je dodaje, a tabela zapisuje się i czyta z nimi i bez nich."""
+    import sqlite3
+
+    import pandas as pd
+    from ltl.parsers import COLUMNS, FX_COLUMNS
+    db = str(tmp_path / "old.db")
+    Store(db)
+    con = sqlite3.connect(db)
+    for col in FX_COLUMNS:
+        con.execute(f"ALTER TABLE saved_orders DROP COLUMN {col}")                 # tak wyglądała baza sprzed zmiany
+    con.commit()
+    con.close()
+    st = Store(db)                                                                  # migracja dodaje brakujące kolumny
+    row = {c: None for c in COLUMNS}
+    row.update(id="T1", source="Timocom", start_country="DE", start_postal="20095", end_country="FR", end_postal="75001", weight_t=5.0, ldm=3.0,
+               price_eur=850.0, status="OK", defaults_used="cena z PLN: 4 250 → 850 EUR", price_orig=4250.0, price_cur="PLN", price_auto=850.0)
+    plain = pd.DataFrame([{k: row[k] for k in COLUMNS}])
+    st.save_orders("bez walut", plain)                                              # tabela bez kolumn walutowych (Streamlit)
+    assert list(st.load_orders("bez walut").columns) == COLUMNS
+    assert st.load_orders("bez walut", with_fx=True)[list(FX_COLUMNS)].isna().all().all()
+    st.save_orders("z walutami", pd.DataFrame([row]))
+    got = st.load_orders("z walutami", with_fx=True).iloc[0]
+    assert (got.price_orig, got.price_cur, got.price_auto) == (4250.0, "PLN", 850.0)
+    assert list(st.load_orders("z walutami").columns) == COLUMNS                    # domyślny odczyt jak dawniej

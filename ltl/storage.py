@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .parsers import COLUMNS, TEXT_COLUMNS, WINDOW_COLUMNS
+from .parsers import COLUMNS, FX_COLUMNS, TEXT_COLUMNS, WINDOW_COLUMNS
 
 DEFAULT_DB = Path(__file__).resolve().parent.parent / "data" / "umoyalogis.db"
 KINDS = ("orders", "ranking")
@@ -201,6 +201,11 @@ class Store:
                     if col not in have:
                         c.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
 
+            have = {r[1] for r in c.execute("PRAGMA table_info(saved_orders)")}             # kwota i waluta z oferty (przeliczanie po zmianie kursu)
+            for col, typ in zip(FX_COLUMNS, ("REAL", "TEXT", "REAL")):
+                if col not in have:
+                    c.execute(f"ALTER TABLE saved_orders ADD COLUMN {col} {typ}")
+
             if "pending" not in {r[1] for r in c.execute("PRAGMA table_info(users)")}:      # konta czekające na zatwierdzenie
                 c.execute("ALTER TABLE users ADD COLUMN pending INTEGER NOT NULL DEFAULT 0")
 
@@ -270,26 +275,28 @@ class Store:
 
     def save_orders(self, name: str, df: pd.DataFrame, note: str = "", overwrite: bool = False) -> str:
         name = clean_name(name)
-        df = df[COLUMNS].reset_index(drop=True)
+        fx = [c for c in FX_COLUMNS if c in df.columns]                  # tabela z Symulatora (React) pamięta kwotę i walutę z oferty
+        df = df[COLUMNS + fx].reset_index(drop=True)
         with self._conn() as c:
             tid = self._upsert_header(c, "orders", name, len(df), note, overwrite)
             rows = []
             for n, r in df.iterrows():
                 vals = []
-                for col in COLUMNS:
+                for col in COLUMNS + fx:
                     v = r[col]
                     if col in DATE_COLS:
                         v = None if pd.isna(v) else pd.Timestamp(v).date().isoformat()
                     elif col in WINDOW_COLUMNS:
                         v = None if pd.isna(v) else pd.Timestamp(v).isoformat(timespec="seconds")
-                    elif col in NUM_COLS:
+                    elif col in NUM_COLS or col in ("price_orig", "price_auto"):
                         v = None if pd.isna(v) else float(v)
                     else:
                         v = None if pd.isna(v) else str(v)
                     vals.append(v)
                 rows.append((tid, n, *vals))
-            c.executemany(f"INSERT INTO saved_orders (table_id, row_no, {', '.join(DB_COLS)}) "
-                          f"VALUES ({','.join('?' * (2 + len(DB_COLS)))})", rows)
+            cols = DB_COLS + fx
+            c.executemany(f"INSERT INTO saved_orders (table_id, row_no, {', '.join(cols)}) "
+                          f"VALUES ({','.join('?' * (2 + len(cols)))})", rows)
         return name
 
     def save_ranking(self, name: str, frame: pd.DataFrame, note: str = "", overwrite: bool = False) -> str:
@@ -311,14 +318,19 @@ class Store:
             return c.execute("SELECT 1 FROM saved_tables WHERE kind=? AND name=?",
                              (kind, clean_name(name))).fetchone() is not None
 
-    def load_orders(self, name: str) -> pd.DataFrame:
+    def load_orders(self, name: str, with_fx: bool = False) -> pd.DataFrame:
+        """Zapisana tabela zleceń; ``with_fx`` dokłada kolumny z kwotą i walutą z oferty (Symulator w React przelicza po nich ceny po zmianie kursu)."""
+        fx = list(FX_COLUMNS) if with_fx else []
         with self._conn() as c:
             head = c.execute("SELECT id FROM saved_tables WHERE kind='orders' AND name=?", (name,)).fetchone()
             if not head:
                 raise KeyError(name)
-            rows = c.execute(f"SELECT {', '.join(DB_COLS)} FROM saved_orders WHERE table_id=? ORDER BY row_no",
+            rows = c.execute(f"SELECT {', '.join(DB_COLS + fx)} FROM saved_orders WHERE table_id=? ORDER BY row_no",
                              (head[0],)).fetchall()
-        df = pd.DataFrame(rows, columns=COLUMNS)
+        df = pd.DataFrame(rows, columns=COLUMNS + fx)
+        for col in ("price_orig", "price_auto"):
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
         for col in DATE_COLS:
             df[col] = pd.to_datetime(df[col], errors="coerce").dt.date
             df[col] = df[col].where(df[col].notna(), None)

@@ -29,7 +29,7 @@ from .optimizer import OptimizerParams, Stop, TimeCtx, find_best_combinations
 from .ordertable import filter_orders
 from .ownpoints import build_extra_points
 from .pipeline import analyze_orders
-from .parsers import COLUMNS
+from .parsers import COLUMNS, FX_COLUMNS, reprice_foreign
 from .pricing import DEFAULT_RULES, DIRECTION_LABELS, RULE_COLUMNS, frame_to_rules, rules_to_frame
 from .ranking import Ranked, crossing_text, rank_by_real_routes, schedule_text
 from .route_edit import evaluate_route, route_for_variant
@@ -92,7 +92,7 @@ def build_params(values: dict, rules_records: list | None, valhalla_url: str | N
 # ---------------------------------------------------------------- tabela <-> JSON
 def rows_to_frame(rows: list[dict]) -> pd.DataFrame:
     """Wiersze z JSON (daty jako teksty) -> tabela zleceń w układzie ``parsers.COLUMNS``."""
-    df = pd.DataFrame(rows).reindex(columns=COLUMNS)
+    df = pd.DataFrame(rows).reindex(columns=COLUMNS + list(FX_COLUMNS))      # kwota i waluta z oferty (do przeliczania po zmianie kursu)
     for c in ("load_date", "unload_date"):
         df[c] = [None if pd.isna(x) else x.date() for x in pd.to_datetime(df[c], errors="coerce", format="ISO8601")]
     return df
@@ -205,7 +205,7 @@ class SimService:
         return self.store.save_orders(name, df, overwrite=overwrite)
 
     def load_table(self, name: str) -> list[dict]:
-        return frame_to_rows(self.store.load_orders(name))
+        return frame_to_rows(self.store.load_orders(name, with_fx=True))
 
     def delete_table(self, name: str) -> bool:
         return self.store.delete("orders", name)
@@ -267,7 +267,7 @@ class SimService:
                     else "Z dodanych plików nie udało się odczytać żadnych danych."}
         v = p.values
         df, report = parse_sources_report(named, drop_without_price=drop_no_price, pln_per_eur=v["s_pln"],
-                                          gbp_eur=v["s_gbp"], chf_eur=v["s_chf"])
+                                          gbp_eur=v["s_gbp"], chf_eur=v["s_chf"], keep_fx=True)
         recorded = self.store.record_offers(df) if keep_history and not df.empty else None
         note = ""
         if current:                              # „Dopisz do wczytanych”: nowe oferty łączymy z bieżącą tabelą (razem z poprawkami)
@@ -284,7 +284,11 @@ class SimService:
         """Ceny (z oferty / szacunkowe), kwalifikacja do zestawu, duplikaty, położenie i dystans. Wynik pamięta serwer."""
         name = self.format_name(fmt)
         p = self.params(name)
-        df = sanitize_orders(clean_edited(rows_to_frame(rows))) if rows else pd.DataFrame(columns=COLUMNS)
+        frame = rows_to_frame(rows) if rows else pd.DataFrame(columns=COLUMNS)
+        # ceny w PLN/GBP/CHF zawsze po bieżących kursach (zmiana kursu przelicza oferty bez ponownego wczytania); poprawione ręcznie zostają
+        v = p.values
+        frame, repriced, fx_legacy = reprice_foreign(frame, v["s_pln"], v["s_gbp"], v["s_chf"])
+        df = sanitize_orders(clean_edited(frame)) if rows else frame
         if removed:
             df = df[~df["id"].isin(set(removed))].reset_index(drop=True)
         if df.empty:
@@ -320,9 +324,9 @@ class SimService:
         summary = {"total": len(orders), "used": int(use.sum()), "excluded": int((~use).sum()),
                    "reasons": sorted(({"reason": k, "count": n} for k, n in reasons.items()), key=lambda x: -x["count"]),
                    "estimated": int((orders["price_kind"] == "szacunek").sum()), "unlocated": unlocated,
-                   "geo_missing": int(geo_stats.get("missing", 0))}
+                   "geo_missing": int(geo_stats.get("missing", 0)), "repriced": len(repriced), "fx_legacy": fx_legacy}
         return {"analysis_id": aid, "orders": frame_to_rows(orders.drop(columns=["start_geo", "end_geo"], errors="ignore")),
-                "summary": summary}
+                "summary": summary, "repriced": frame_to_rows(pd.DataFrame(repriced)) if repriced else []}
 
     def _analysis(self, aid: str) -> dict:
         with self._lock:

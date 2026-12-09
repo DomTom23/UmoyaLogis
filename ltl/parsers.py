@@ -41,6 +41,9 @@ COLUMNS = [
     "description", "status", "defaults_used",
 ]
 WINDOW_COLUMNS = ("load_from", "load_to", "unload_from", "unload_to")
+# dodatkowe kolumny (tylko gdy ``to_dataframe(keep_fx=True)``): kwota i waluta z oferty oraz cena w EUR wyliczona przy wczytaniu - po nich
+# `reprice_foreign` przelicza ceny po zmianie kursu (cena zmieniona ręcznie różni się od ``price_auto`` i zostaje bez zmian)
+FX_COLUMNS = ("price_orig", "price_cur", "price_auto")
 TEXT_COLUMNS = ("source", "start_city", "end_city", "defaults_used", "client", "load_type", "vehicles", "body",
                 "extras", "description")
 
@@ -798,6 +801,7 @@ def to_dataframe(
     max_ldm: float = FULL_TRUCK_LDM,
     max_weight_t: float = FULL_TRUCK_TONS,
     drop_without_price: bool = False,
+    keep_fx: bool = False,
     pln_per_eur: float = DEFAULT_PLN_PER_EUR,
     gbp_eur: float = FX_TO_EUR["GBP"],
     chf_eur: float = FX_TO_EUR["CHF"],
@@ -830,11 +834,13 @@ def to_dataframe(
             used.append("dystans (szac.)")
 
         price = None
+        orig = cur = None                               # kwota i waluta z oferty (tylko waluty obce) - do przeliczenia po zmianie kursu
         if o.per_ton:
             used.append("cena za tonę - pominięto")
         elif o.price_eur and o.price_eur > 0:
             price = o.price_eur * fx.get(o.currency, 1.0)
             if o.currency != "EUR":
+                orig, cur = float(o.price_eur), o.currency
                 used.append(f"cena z {o.currency}: {o.price_eur:,.0f} → {price:,.0f} EUR".replace(",", " "))
             if price < MIN_REALISTIC_PRICE_EUR:
                 used.append(f"cena nierealna ({price:,.0f} EUR) - pominięto")
@@ -863,11 +869,49 @@ def to_dataframe(
             "description": o.description,
             "status": "Za duże dla naczepy" if too_big else ("OK" if price is not None else "Do negocjacji"),
             "defaults_used": ", ".join(used),
+            **({"price_orig": orig, "price_cur": cur, "price_auto": price if cur else None} if keep_fx else {}),
         })
-    df = pd.DataFrame(rows, columns=COLUMNS)
+    df = pd.DataFrame(rows, columns=COLUMNS + (list(FX_COLUMNS) if keep_fx else []))
     for c in WINDOW_COLUMNS:
         df[c] = pd.to_datetime(df[c], errors="coerce")
     return df
+
+
+def reprice_foreign(df: pd.DataFrame, pln_per_eur: float, gbp_eur: float, chf_eur: float) -> tuple[pd.DataFrame, list[dict], int]:
+    """Przelicza ceny ofert w PLN/GBP/CHF po bieżących kursach (kwota i waluta z oferty w kolumnach ``FX_COLUMNS``).
+    Cena zmieniona ręcznie (różna od ``price_auto``) zostaje bez zmian. -> (tabela, zmiany [{id, price_eur, price_auto, status,
+    defaults_used}] do zapamiętania w tabeli wczytanych ofert, liczba ofert w walucie bez zapamiętanej kwoty - starsze tabele)."""
+    if df.empty or not all(c in df.columns for c in FX_COLUMNS):
+        n_old = int(df["defaults_used"].astype(str).str.contains("cena z ", regex=False).sum()) if "defaults_used" in df.columns else 0
+        return df, [], n_old
+    fx = {"PLN": 1.0 / pln_per_eur, "GBP": gbp_eur, "CHF": chf_eur}
+    df = df.copy()
+    changes: list[dict] = []
+    legacy = 0
+    for i in df.index:
+        cur, orig = df.at[i, "price_cur"], df.at[i, "price_orig"]
+        had_cur = isinstance(cur, str) and cur in fx and pd.notna(orig)
+        if not had_cur:
+            legacy += int("cena z " in str(df.at[i, "defaults_used"]))      # waluta była, ale tabela nie pamięta kwoty (wczytana dawniej)
+            continue
+        auto, now = df.at[i, "price_auto"], df.at[i, "price_eur"]
+        same = (pd.isna(auto) and pd.isna(now)) or (pd.notna(auto) and pd.notna(now) and abs(float(auto) - float(now)) < 0.005)
+        if not same:
+            continue                                                         # cena poprawiona ręcznie
+        new = float(orig) * fx[cur]
+        new = round(new, 2) if new >= MIN_REALISTIC_PRICE_EUR else None
+        if (pd.isna(auto) and new is None) or (pd.notna(auto) and new is not None and abs(float(auto) - new) < 0.005):
+            continue                                                         # kurs nie zmienił ceny
+        used = [x for x in str(df.at[i, "defaults_used"]).split(", ") if x and not x.startswith(("cena z ", "cena nierealna"))]
+        used.append(f"cena z {cur}: {float(orig):,.0f} → {float(orig) * fx[cur]:,.0f} EUR".replace(",", " ") if new is not None
+                    else f"cena nierealna ({float(orig) * fx[cur]:,.0f} EUR) - pominięto".replace(",", " "))
+        status = df.at[i, "status"]
+        if status in ("OK", "Do negocjacji"):
+            status = "OK" if new is not None else "Do negocjacji"
+        df.at[i, "price_eur"], df.at[i, "price_auto"], df.at[i, "status"] = new, new, status
+        df.at[i, "defaults_used"] = ", ".join(used)
+        changes.append({"id": df.at[i, "id"], "price_eur": new, "price_auto": new, "status": status, "defaults_used": df.at[i, "defaults_used"]})
+    return df, changes, legacy
 
 
 def parse_orders(text: str, source: str = "Auto", **kwargs) -> pd.DataFrame:

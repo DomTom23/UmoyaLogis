@@ -136,13 +136,26 @@ def test_simulator_tables_history_points_fx_and_ghosts(make_stack, page):
     s = make_stack()
     page.goto(s.api_url + "/symulator")
     load_example(page)
-    # kurs GBP zmieniony po wczytaniu ofert: ostrzeżenie i ponowne przeliczenie ze źródeł
+    # oferty w GBP wczytane przy kursie 1,16: po zmianie kursu ceny przeliczają się same (bez ponownego wczytania), ręczna poprawka zostaje
+    page.get_by_role("tab", name="1 · Dane").click()
+    page.get_by_label("Ustal położenie kodów pocztowych przez internet").uncheck()
+    page.get_by_placeholder("Wklej tutaj skopiowane oferty").fill(
+        "DE 20095 Hamburg\tFR 75001 Paris\t10.12\t5,00\t3,50\t1050 km\t1 000 GBP\tFirma X\n"
+        "DE 10115 Berlin\tFR 77140 Nemours\t10.12\t5,00\t3,50\t950 km\t2 000 GBP\tFirma Y\n")
+    page.get_by_role("button", name="Dopisz do wczytanych").click()
+    page.wait_for_selector(".sim-grid tbody tr td.strong")
+    gbp = lambda: [r for r in s.api("/api/sim/workspace").get("base", []) if r.get("price_cur") == "GBP"]
+    assert poll(lambda: len(gbp()) == 2 and sorted(r["price_eur"] for r in gbp()) == [1160.0, 2320.0])
+    hand_id = sorted(gbp(), key=lambda r: r["price_orig"])[1]["id"]
+    page.get_by_label(f"Cena {hand_id}").fill("2500")                                    # ręczna poprawka drugiej oferty
+    page.get_by_label(f"Cena {hand_id}").press("Enter")
     page.get_by_role("button", name="Koszty i ceny").click()
     page.get_by_label("Kurs: EUR za 1 GBP").fill("1.5")
     page.get_by_role("tab", name=re.compile("2 · Zlecenia")).click()
-    page.wait_for_selector("text=Kurs walut zmieniony od wczytania ofert")
-    page.get_by_role("button", name="Przelicz oferty ponownie").click()
-    page.wait_for_selector("text=Kurs walut zmieniony od wczytania ofert", state="detached")
+    assert poll(lambda: sorted(r["price_eur"] for r in gbp()) == [1500.0, 2500.0], timeout=20)     # 1000 GBP x 1,5; poprawiona ręcznie bez zmian
+    first_id = sorted(gbp(), key=lambda r: r["price_orig"])[0]["id"]
+    assert page.get_by_label(f"Cena {first_id}").input_value() == "1500"
+    assert page.locator("text=Kurs walut zmieniony od wczytania ofert").count() == 0           # nie ma już ostrzeżenia - nic nie trzeba klikać
     # zapisana tabela: zapis z poprawką -> wyczyszczenie -> wczytanie
     page.get_by_label("Cena T3").fill("999")
     page.get_by_label("Cena T3").press("Enter")

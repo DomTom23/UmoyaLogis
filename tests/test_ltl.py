@@ -583,6 +583,42 @@ def test_cards_alignment_dates_and_fields():
     assert list(df[df.start_postal == "20122"].status) == ["Za duże dla naczepy"]       # 15,4 LDM
 
 
+def test_foreign_prices_follow_exchange_rate_unless_edited_by_hand():
+    from ltl.parsers import COLUMNS, FX_COLUMNS, parse_raw, reprice_foreign, to_dataframe
+    text = ("DE 20095 Hamburg\tFR 75001 Paris\t10.12\t5,00\t3,50\t1050 km\t4 250 PLN\tFirma X\n"
+            "DE 10115 Berlin\tFR 77140 Nemours\t10.12\t5,00\t3,50\t950 km\t1 200 EUR\tFirma Y\n"
+            "DE 04109 Leipzig\tFR 69001 Lyon\t10.12\t5,00\t3,50\t1200 km\t900 GBP\tFirma Z\n")
+    assert list(parse_orders(text).columns) == COLUMNS                      # zwykłe wczytanie (Streamlit) bez dodatkowych kolumn
+    df = to_dataframe(parse_raw(text), "Timocom", keep_fx=True)
+    assert list(df.columns) == COLUMNS + list(FX_COLUMNS)
+    pln, eur, gbp = df.iloc[0], df.iloc[1], df.iloc[2]
+    assert (pln.price_orig, pln.price_cur, pln.price_eur, pln.price_auto) == (4250, "PLN", 1000.0, 1000.0)
+    assert pd.isna(eur.price_cur) and eur.price_eur == 1200 and (gbp.price_cur, round(gbp.price_eur, 2)) == ("GBP", 1044.0)
+    # kurs się zmienił: PLN i GBP przeliczone, EUR bez zmian; opis i status zgodne z nową ceną
+    out, changes, legacy = reprice_foreign(df, 5.0, 1.30, 1.07)
+    assert legacy == 0 and {c["id"] for c in changes} == {"T1", "T3"}
+    assert out.price_eur.tolist() == [850.0, 1200.0, 1170.0] and "4 250 → 850 EUR" in out.defaults_used.iloc[0] and "1 000" not in out.defaults_used.iloc[0]
+    again, changes2, _ = reprice_foreign(out, 5.0, 1.30, 1.07)                # po przeliczeniu ten sam kurs nic już nie zmienia
+    assert changes2 == [] and again.price_eur.tolist() == out.price_eur.tolist()
+    back, changes3, _ = reprice_foreign(out, 4.25, 1.16, 1.07)                # powrót do starego kursu przywraca ceny
+    assert back.price_eur.tolist() == [1000.0, 1200.0, 1044.0] and len(changes3) == 2
+    # cena poprawiona ręcznie zostaje; poprawka ceny dla oferty bez ceny też
+    hand = df.copy()
+    hand.loc[0, "price_eur"] = 999.0
+    kept, ch, _ = reprice_foreign(hand, 5.0, 1.30, 1.07)
+    assert kept.price_eur.iloc[0] == 999.0 and {c["id"] for c in ch} == {"T3"}
+    # cena nierealna po kursie (< 30 EUR) znika, a po zmianie kursu wraca
+    tiny = df.copy()
+    tiny.loc[0, ["price_orig", "price_eur", "price_auto"]] = [100.0, 23.53, 23.53]
+    gone, _, _ = reprice_foreign(tiny, 4.25, 1.16, 1.07)
+    assert pd.isna(gone.price_eur.iloc[0]) and gone.status.iloc[0] == "Do negocjacji" and "nierealna" in gone.defaults_used.iloc[0]
+    back_again, _, _ = reprice_foreign(gone, 2.0, 1.16, 1.07)
+    assert back_again.price_eur.iloc[0] == 50.0 and back_again.status.iloc[0] == "OK" and "nierealna" not in back_again.defaults_used.iloc[0]
+    # starsza tabela bez zapamiętanej kwoty: nic nie przeliczamy, ale wiemy, ile ofert w walucie to dotyczy
+    old, none_, legacy_n = reprice_foreign(df.drop(columns=list(FX_COLUMNS)), 5.0, 1.30, 1.07)
+    assert none_ == [] and legacy_n == 2 and old.price_eur.tolist() == df.price_eur.tolist()
+
+
 def test_cards_prices_currency_sanity_and_flags():
     df = parse_orders(CARDS)
     by = lambda postal: df[df.start_postal == postal].iloc[0]

@@ -60,8 +60,12 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   lokalizacji z ręcznymi współrzędnymi, zapis tabeli, CSV), `VariantsStage` + `PointsPanel` (start, data wyjazdu, punkty dodatkowe i własne ładunki), `SimMap` (lazy; szare
   trasy pozostałych wariantów z numerem #), `SendDialog` -> nowa trasa w Kalkulatorze, `ErrorBoundary`). **Stan roboczy** (wczytane oferty, poprawki, usunięcia, punkty, źródła tekstowe,
   kursy z chwili wczytania) leży na serwerze: `Store.save_sim_workspace` (tabela `meta`, klucz `sim_ws:<format>`, `rev` = wersja zapisu), `/api/sim/workspace`; front zapisuje odroczone (700 ms),
-  dokańcza przy `pagehide` (`fetch keepalive`) i przyjmuje zmianę z innej karty po powrocie do okna, jeśli nie ma własnych niezapisanych zmian. Po zmianie kursu walut od wczytania
-  zlecenia pokazują ostrzeżenie i „Przelicz oferty ponownie” (ponowny `parse` z zapamiętanych źródeł tekstowych; poprawki ręczne są wtedy zastępowane). Test: `tests/e2e/test_simulator.py`
+  dokańcza przy `pagehide` (`fetch keepalive`) i przyjmuje zmianę z innej karty po powrocie do okna, jeśli nie ma własnych niezapisanych zmian. **Kursy walut**: `parsers.to_dataframe(keep_fx=True)`
+  (tylko wczytanie z React; Streamlit jej nie używa) dokłada kolumny `price_orig` / `price_cur` / `price_auto` (kwota i waluta z oferty oraz cena EUR z chwili wczytania), a `SimService.analyze`
+  przelicza po nich ceny PLN/GBP/CHF po **bieżących** kursach (`parsers.reprice_foreign`): zmiana kursu działa od razu, bez ponownego wczytania; cena poprawiona ręcznie (różna od
+  `price_auto`) zostaje. Odpowiedź `analyze` ma `repriced` (front zapisuje poprawki w tabeli wczytanych ofert, `useEffect` w `SimApp`) i `summary.fx_legacy` (oferty w walucie wczytane
+  dawniej, bez kwoty - tylko dla nich zostaje „Przelicz oferty ponownie”). Zapisane tabele pamiętają te kolumny (`saved_orders`, migracja `ALTER TABLE`, `load_orders(with_fx=True)`).
+  Kalkulator dostaje z puli cenę po kursie z chwili analizy i dalej trzyma ją jako EUR. Test: `tests/e2e/test_simulator.py`
   + `tests/test_api.py` (`sim`). **Jeszcze tylko w Streamlicie**: edycja przebiegu trasy wariantu na mapie (drag), harmonogram okien w szczegółach wariantu, sprawdzanie kodu pocztowego
   (diagnostyka). Streamlit zostaje do czasu przeniesienia reszty.
   Kwalifikację zleceń (ceny, zestaw, duplikaty, położenie, limit szacunku) robi **jedna funkcja `pipeline.analyze_orders`** - używają jej Streamlit (z buforowanymi

@@ -21,6 +21,8 @@ export interface SimOrder {
   // po kwalifikacji
   price_used_eur?: number | null; price_kind?: "oferta" | "szacunek" | "brak"; price_note?: string; exclusion?: string;
   distance_est_km?: number | null; profit_single_eur?: number | null; geo_precise?: boolean;
+  // kwota i waluta z oferty (PLN/GBP/CHF) oraz cena EUR z chwili wczytania: po nich serwer przelicza ceny po zmianie kursu
+  price_orig?: number | null; price_cur?: string | null; price_auto?: number | null;
 }
 export interface SourceReport { name: string; found: number; kept: number; empty: boolean }
 export interface TextSource { name: string; text: string }
@@ -32,8 +34,10 @@ export interface ParseResult {
 export interface Unlocated { country: string; postal: string; city: string; src: "kraj" | "prefiks"; ids: string[] }
 export interface Summary {
   total: number; used: number; excluded: number; estimated: number; reasons: { reason: string; count: number }[]; unlocated: Unlocated[]; geo_missing?: number;
+  repriced?: number; fx_legacy?: number;               // ceny przeliczone po zmianie kursu / oferty w walucie bez zapamiętanej kwoty (wczytane dawniej)
 }
-export interface AnalyzeResult { analysis_id: string | null; orders: SimOrder[]; summary: Summary }
+export interface Repriced { id: string; price_eur: number | null; price_auto: number | null; status: string; defaults_used: string }
+export interface AnalyzeResult { analysis_id: string | null; orders: SimOrder[]; summary: Summary; repriced?: Repriced[] }
 
 export interface SimStop { kind: "S" | "L" | "U" | "W"; order_id: string; country: string; postal: string; city: string }
 export interface SimVariant {

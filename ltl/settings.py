@@ -169,7 +169,7 @@ def settings_ui(admin: bool = True) -> list[dict]:
              _num("s_chan", "Przeprawa przez La Manche", 10, "Eurotunel lub prom, za jedną przeprawę. 0 = opłata nie jest doliczana "
                   "(trasa i tak jest oznaczona).", "EUR"),
              _num("s_tun", "Płatny tunel alpejski", 10, "Za jeden tunel (Mont Blanc, Fréjus, Tauern…). 0 = nie doliczaj.", "EUR"),
-             _num("s_pln", "Kurs PLN za 1 EUR", 0.05, "Ceny w ofertach są przeliczane na EUR przy wczytaniu (zmiana kursu działa na oferty wczytane później)."),
+             _num("s_pln", "Kurs PLN za 1 EUR", 0.05, "Ceny w ofertach w PLN/GBP/CHF są przeliczane na EUR po bieżących kursach - zmiana kursu przelicza także wczytane już oferty (poza cenami poprawionymi ręcznie)."),
              _num("s_gbp", "Kurs: EUR za 1 GBP", 0.01), _num("s_chf", "Kurs: EUR za 1 CHF", 0.01),
              _bool("s_est", "Używaj cen szacunkowych", "Włącznik jest osobisty (w Twoim formacie); reguły są wspólne. Oferta bez ceny "
                    "dostaje cenę = stawka × LDM wg reguły dla kraju załadunku lub rozładunku i trafia do wariantów tylko, gdy ta cena "
