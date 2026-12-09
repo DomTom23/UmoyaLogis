@@ -617,6 +617,28 @@ def set_stops(variant_id: int, b: StopsBody, request: Request, scope: Scope = De
     return {"version": service().apply_stops(variant_id, b.version, b.order, b.remove, b.notes, scope.user or "—")}
 
 
+class OptimizeBody(BaseModel):
+    format: str | None = None
+
+
+@app.post("/api/variants/{variant_id}/optimize", dependencies=[Depends(auth)])
+def optimize_variant(variant_id: int, request: Request, b: OptimizeBody | None = None):
+    """Proponowana najlepsza kolejność punktów trasy (bez zapisu): ``order`` i ``version`` do zapisania przez ``PUT /stops``."""
+    svc = service()
+    vrow, route, routes, vehicle = _context(variant_id, request)
+    return svc.optimize_stops(svc.ctx(b.format if b else None), vehicle, vrow, routes, route)
+
+
+@app.get("/api/variants/{variant_id}/suggest", dependencies=[Depends(auth)])
+def suggest_for_variant(variant_id: int, request: Request, fmt: str | None = None, detour: float = 250.0, limit: int = 8):
+    """„Znajdź doładunek do tej trasy”: zlecenia z puli, które da się wpiąć w trasę (z pozycjami wstawienia i zyskiem po dołożeniu)."""
+    svc = service()
+    vrow, route, routes, vehicle = _context(variant_id, request)
+    with svc.store._conn() as c:
+        scope, owner = c.execute("SELECT scope, owner FROM routes WHERE id=?", (route["id"],)).fetchone()
+    return jsonable(svc.suggest_orders(svc.ctx(fmt), vehicle, vrow, routes, route, scope, owner, max(0.0, min(detour, 1000.0)), max(1, min(limit, 20))))
+
+
 @app.post("/api/variants/{variant_id}/recalc", dependencies=[Depends(auth)])
 def recalc(variant_id: int, request: Request):
     """„Przelicz trasę ponownie": pomija zapamiętane trasy (też te policzone linią prostą po awarii serwera tras)."""
@@ -738,6 +760,7 @@ class AddOrders(BaseModel):
     manual: list[dict] = []
     format: str | None = None
     stops: list[dict] = []             # kolejność przystanków dodawanych zleceń (np. z wariantu Symulatora): {"kind": "L"|"U", "order_id"}
+    insert: dict | None = None         # zlecenie wstawione w środek trasy: {"order_id", "load_at", "unload_at"} (pozycje z ``GET /suggest``)
 
 
 @app.post("/api/variants/{variant_id}/orders", dependencies=[Depends(auth)])
@@ -766,7 +789,16 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
                     m[f"{side}_lat"], m[f"{side}_lon"] = ctx.geocode(m[f"{side}_country"].upper(), m[f"{side}_postal"])
             m.setdefault("dispatcher", scope.user)
             manual.append(m)
-        ws.add_orders(plan, rows + manual, [(x.get("kind"), x.get("order_id")) for x in b.stops])
+        ins = b.insert or {}
+        at_rows = [r for r in rows if ins and r.get("id") == ins.get("order_id")]
+        rest = rows
+        if at_rows:                                           # dołożenie w najlepsze miejsce trasy (a nie na jej koniec)
+            n = len(plan["stops"])
+            li, ui = int(ins.get("load_at", n)), int(ins.get("unload_at", n))
+            if not (0 <= li <= ui <= n) or ws.insert_order(plan, at_rows[0], li, ui) is None:
+                raise ValueError("Nie można wstawić zlecenia w tym miejscu (trasa zmieniła się albo numer jest zajęty).")
+            rest = [r for r in rows if r is not at_rows[0]]
+        ws.add_orders(plan, rest + manual, [(x.get("kind"), x.get("order_id")) for x in b.stops])
     return {"version": svc.edit_variant(variant_id, b.version, mutate, scope.user or "—")}
 
 

@@ -1,12 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Flag, GripVertical, MapPin, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Flag, GripVertical, MapPin, Plus, Search, Trash2, Wand2 } from "lucide-react";
 import { api } from "./api";
 import type { RouteSheet, StopRow } from "./types";
 
 export interface StopActions {
   /** ``prev`` = kolejność przed zmianą (daje „Cofnij”). */
   onStops: (order: number[], remove: number[], notes: Record<string, string>, prev?: number[]) => void;
+  /** „Optymalizuj trasę”: układa kolejność punktów (zapis i „Cofnij” robi rodzic). */
+  onOptimize: () => Promise<void>;
+  /** „Znajdź doładunek do tej trasy”: otwiera okno z podpowiedziami z puli. */
+  onSuggest: () => void;
   onStart: (b: { country?: string; postal?: string; city?: string; start_at: string | null; base?: boolean }) => void;
   onWaypoint: (w: { country: string; postal: string; city: string; note: string; position: number | null }) => void;
 }
@@ -36,6 +40,8 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
   };
   /** Kolejność, która cofa zmianę ``o``: po zmianie punkty dostają nowe numery (pozycje), więc odwracamy permutację, a nie wracamy do starych numerów. */
   const undoOrder = (o: number[]) => ident.map((orig) => o.indexOf(orig));
+  const [optimizing, setOptimizing] = useState(false);
+  const optimize = async () => { setOptimizing(true); try { await actions.onOptimize(); } finally { setOptimizing(false); } };
   const [dragIdx, setDragIdx] = useState<number | null>(null);     // przeciągany punkt (pozycja na liście)
   const dragRef = useRef<number | null>(null);                      // to samo, ale od razu (``dragover`` bywa szybszy niż rerender)
   const [overIdx, setOverIdx] = useState<number | null>(null);
@@ -82,7 +88,13 @@ export function StopsPanel({ route, fmt, actions }: { route: RouteSheet; fmt: st
                   onClick={() => actions.onStart({ start_at: sp.at || null, base: start?.base })}>Zapisz tylko datę wyjazdu</button>}
         </div>
       </div>
-      <h3>Punkty trasy</h3>
+      <div className="stops-head">
+        <h3>Punkty trasy</h3>
+        <button className="btn-sm primary" disabled={optimizing || n < 3} onClick={optimize}
+                title="Układa punkty w najlepszej kolejności (załadunek przed rozładunkiem, naczepa w limicie, punkty dodatkowe zostają na miejscach). Można cofnąć.">
+          <Wand2 size={13} /> {optimizing ? "Układam…" : "Optymalizuj trasę"}</button>
+        <button className="btn-sm" onClick={actions.onSuggest} title="Zlecenia z puli Symulatora, które da się wpiąć w tę trasę, z zyskiem po dołożeniu"><Search size={13} /> Znajdź doładunek</button>
+      </div>
       <p className="small muted">Przestaw punkty strzałkami (mniejszy numer = wcześniej). Usunięcie załadunku lub rozładunku usuwa całe zlecenie.
         Zmiana kolejności czyści punkty pośrednie na mapie.</p>
       {q.isLoading && <p className="small muted">Wczytywanie…</p>}

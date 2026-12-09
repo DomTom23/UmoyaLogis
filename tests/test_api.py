@@ -939,3 +939,71 @@ def test_estimated_price_is_kept_on_the_route_marked_exported_and_cleared_by_man
     assert v3["children"][0]["price_estimated"] is True
     c.patch(f"/api/variants/{third['variant_id']}/orders/Z1/data", json={"version": v3["version"], "fields": {"price_eur": 350}})
     assert c.get(f"/api/variants/{third['variant_id']}").json()["children"][0]["price_estimated"] is False
+
+
+def test_optimize_stops_suggests_a_better_order_saves_with_version_check_and_is_stable(client):
+    """„Optymalizuj trasę”: serwer proponuje kolejność (bez zapisu); zapis idzie przez PUT /stops; po zapisie kolejna próba mówi, że jest najlepiej."""
+    c, store, vid = client
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    var, km0 = route["variant_id"], route["row"]["Km"]
+    res = c.post(f"/api/variants/{var}/optimize", json={}).json()
+    assert res["changed"] is True and res["version"] == route["version"] and sorted(res["order"]) == [0, 1, 2, 3] and res["saved_km"] > 500
+    assert "Ułożono kolejność punktów" in res["message"] and "km" in res["message"]
+    assert c.get(f"/api/variants/{var}").json()["version"] == route["version"]                   # sama propozycja niczego nie zapisuje
+    assert c.put(f"/api/variants/{var}/stops", json={"version": res["version"], "order": res["order"]}).status_code == 200
+    kinds = [s["kind"] for s in c.get(f"/api/variants/{var}/stops").json()["stops"]]
+    assert kinds == ["L", "L", "U", "U"]                                                         # oba załadunki razem, potem rozładunki
+    assert c.get(f"/api/variants/{var}").json()["row"]["Km"] < km0 - 500
+    again = c.post(f"/api/variants/{var}/optimize", json={}).json()
+    assert again["changed"] is False and again["order"] is None and "już najlepsza" in again["message"]
+    # puste warianty i trasy z jednym zleceniem nie mają czego układać
+    new = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    assert c.post(f"/api/variants/{new['variant_id']}/optimize", json={}).json()["changed"] is False
+
+
+def test_suggest_orders_for_a_route_ranks_by_extra_profit_and_inserts_at_the_best_place(client):
+    """„Znajdź doładunek”: podpowiedzi z puli (objazd, naczepa, termin), zysk po dołożeniu liczony po trasie, dodanie w wyznaczone miejsce."""
+    import pandas as pd
+    c, store, vid = client
+    route = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]
+    var, profit0, km0 = route["variant_id"], route["row"]["Marża łącznie (€)"], route["row"]["Km"]
+    base = dict(client="N", start_country="DE", start_postal="10117", end_country="FR", end_postal="75002", ldm=3.0, weight_t=4.0,
+                load_date="2026-12-02", unload_date="2026-12-03", price_kind="oferta", price_note="", price_rule="")
+    store.save_pool("Domyślny", pd.DataFrame([
+        dict(base, id="Z1", start_lat=52.4, start_lon=13.3, end_lat=48.9, end_lon=2.4, price_eur=800.0, price_used_eur=800.0),            # prawie po drodze
+        dict(base, id="Z2", start_lat=40.4, start_lon=-3.7, end_lat=38.7, end_lon=-9.1, price_eur=900.0, price_used_eur=900.0),          # Madryt -> Lizbona: za daleko
+        dict(base, id="Z3", start_lat=52.4, start_lon=13.3, end_lat=48.9, end_lon=2.4, ldm=14.0, price_eur=900.0, price_used_eur=900.0),   # 14 LDM: nie mieści się
+        dict(base, id="Z4", start_lat=52.4, start_lon=13.3, end_lat=48.9, end_lon=2.4, load_date="2026-12-20", unload_date="2026-12-22",
+             price_eur=900.0, price_used_eur=900.0),                                                                                     # termin załadunku za daleko od zleceń trasy
+        dict(base, id="Z5", start_lat=52.45, start_lon=13.35, end_lat=48.95, end_lon=2.45, price_eur=300.0, price_used_eur=300.0, price_kind="szacunek",
+             price_note="Szacunek wg reguły „krótka trasa do 300 km”: ... → stała cena 300 EUR.", price_rule="krótka trasa do 300 km · 1–3,9 LDM"),
+        dict(base, id="T0", start_lat=52.4, start_lon=13.3, end_lat=48.9, end_lon=2.4, price_eur=900.0, price_used_eur=900.0)]))              # już na trasie
+    res = c.get(f"/api/variants/{var}/suggest?scope=group").json()
+    assert res["version"] == route["version"] and res["pool"] == 6 and res["current"]["profit"] == profit0
+    ids = [x["id"] for x in res["candidates"]]
+    assert ids[0] == "Z1" and set(ids) == {"Z1", "Z5"}                                                  # Z2 (objazd), Z3 (naczepa), Z4 (termin), T0 (już na trasie) odpadają
+    z1 = res["candidates"][0]
+    assert z1["delta_profit"] > 400 and z1["add_km"] < 60 and z1["worsens_windows"] is False and z1["price_estimated"] is False
+    assert z1["feasible"] is False                                                                      # trasa z fixtury sama jest poza oknami - kandydat jej nie pogarsza
+    z5 = next(x for x in res["candidates"] if x["id"] == "Z5")
+    assert z5["price_estimated"] is True and "stała cena 300 EUR" in z5["price_note"] and z5["price_rule"].startswith("krótka trasa")
+    assert z1["delta_profit"] > z5["delta_profit"]                                                      # wyższa cena = większy zysk dodatkowy
+    # dodanie w wyznaczone miejsce: załadunek i rozładunek w środku trasy, a nie na jej końcu
+    r = c.post(f"/api/variants/{var}/orders?scope=group", json={"version": res["version"], "order_ids": ["Z1"],
+                                                                "insert": {"order_id": "Z1", "load_at": z1["load_at"], "unload_at": z1["unload_at"]}})
+    assert r.status_code == 200
+    stops = [(s["kind"], s["order_id"]) for s in c.get(f"/api/variants/{var}/stops").json()["stops"]]
+    assert ("L", "Z1") in stops and ("U", "Z1") in stops and stops.index(("L", "Z1")) < stops.index(("U", "Z1"))
+    assert stops != [("L", "T0"), ("U", "T0"), ("L", "T1"), ("U", "T1"), ("L", "Z1"), ("U", "Z1")] or z1["load_at"] == 4
+    after = c.get(f"/api/variants/{var}").json()
+    assert after["row"]["Marża łącznie (€)"] > profit0 + 400 and abs(after["row"]["Marża łącznie (€)"] - z1["profit_after"]) < 1
+    kid = next(k for k in after["children"] if k["order_id"] == "Z1")
+    assert kid["price_estimated"] is False
+    # zła pozycja albo zajęty numer = błąd, plan bez zmian
+    bad = c.post(f"/api/variants/{var}/orders?scope=group", json={"version": after["version"], "order_ids": ["Z5"],
+                                                                  "insert": {"order_id": "Z5", "load_at": 9, "unload_at": 2}})
+    assert bad.status_code == 400 and c.get(f"/api/variants/{var}").json()["version"] == after["version"]
+    # z zaznaczonym szacunkiem: znacznik przechodzi do planu
+    ok = c.post(f"/api/variants/{var}/orders?scope=group", json={"version": after["version"], "order_ids": ["Z5"], "insert": {"order_id": "Z5", "load_at": 0, "unload_at": 0}})
+    assert ok.status_code == 200 and next(k for k in c.get(f"/api/variants/{var}").json()["children"] if k["order_id"] == "Z5")["price_estimated"] is True
+    assert c.get(f"/api/variants/{var}/stops").json()["stops"][0]["order_id"] == "Z5"

@@ -22,6 +22,7 @@ from .schedule import ScheduleParams, from_h
 from .variant_detail import stop_table
 from .settings import DEFAULT_FORMAT, load_global
 from .storage import PlanConflict, Store
+from . import route_order
 from .ws_eval import Eval, calendar_days, end_point, evaluate_plan, make_route_fn
 
 _GEOCODERS: dict[bool, Geocoder] = {}
@@ -415,6 +416,153 @@ class WorkspaceService:
                  "vehicle": f"{vehicle.get('start_country', '')} {vehicle.get('start_postal', '')} {vehicle.get('start_city', '')}".strip(),
                  "prev_end": {k: prev[k] for k in ("country", "postal", "city")} if prev else None}
         return jsonable({"stops": rows, "problems": problems, "evaluated": e is not None, "why": why, "start": start})
+
+    def optimize_stops(self, ctx: WsCtx, vehicle: dict, vrow: dict, routes: list[dict] | None = None, route: dict | None = None) -> dict:
+        """Układa kolejność punktów trasy (bez zapisu): kandydatów szuka po odległościach z macierzy, a wybiera po prawdziwych trasach
+        (zysk, a przy włączonych oknach czasowych także mieszczenie się w terminach). Zwraca ``order`` w postaci jak w ``PUT /stops``
+        (lista dotychczasowych indeksów w nowej kolejności) i ``version`` planu, dla którego policzono - zapis robi wywołujący z kontrolą wersji.
+        Punkty dodatkowe zostają na swoich pozycjach; załadunek jest przed rozładunkiem, a naczepa nie przekracza LDM ani tonażu auta."""
+        import copy
+        plan = self._plan(vrow)
+        base = {"version": vrow["version"], "changed": False, "order": None, "saved_km": 0.0, "saved_eur": 0.0, "message": ""}
+        chain = self._chain(ctx, vehicle, routes, route, plan)
+        e0, why, _ = evaluate_plan(ctx, plan, vehicle, chain) if plan["orders"] else (None, "empty", [])
+        if e0 is None or len(plan["stops"]) < 3:
+            return {**base, "message": "Trasa ma za mało punktów, żeby było co układać."}
+        s0 = e0.v.stops[0] if e0.v.stops and e0.v.stops[0].kind == "S" else None
+        start = (s0.lat, s0.lon) if s0 else None
+        windows = bool(ctx.vals["s_win"])
+        ok0 = (not windows) or e0.sch.feasible
+        n = len(plan["stops"])
+        cur_len = route_order.sequence_length(plan, list(range(n)), start)
+        cands = route_order.best_orders(plan, start, float(vehicle["max_ldm"]), float(vehicle["max_weight_t"]),
+                                        bound=None if not ok0 else cur_len)
+        if not cands:
+            return {**base, "message": "Kolejność punktów jest już najlepsza."}
+        best = None
+        for _d, perm in cands:
+            p2 = copy.deepcopy(plan)
+            p2["stops"] = [plan["stops"][i] for i in perm]
+            p2["vias"] = []                                    # punkty pośrednie dotyczyły dawnych odcinków
+            e, _w, _p = evaluate_plan(ctx, p2, vehicle, chain)
+            if e is None:
+                continue
+            ok = (not windows) or e.sch.feasible
+            key = (ok, e.ev["profit"])
+            if best is None or key > best[0]:
+                best = (key, perm, e)
+        if best is None:
+            return {**base, "message": "Nie udało się policzyć nowej kolejności."}
+        (ok1, profit1), perm, e1 = best
+        better = (ok1 and not ok0) or (ok1 == ok0 and profit1 > e0.ev["profit"] + 0.5)
+        if not better:
+            return {**base, "message": "Kolejność punktów jest już najlepsza" + (" (uwzględniono okna czasowe)." if windows else ".")}
+        saved_km, saved_eur = e0.route.km - e1.route.km, profit1 - e0.ev["profit"]
+        parts = []
+        if saved_km > 0.5:
+            parts.append(f"−{saved_km:.0f} km")
+        elif saved_km < -0.5:
+            parts.append(f"+{-saved_km:.0f} km")
+        if abs(saved_eur) >= 0.5:
+            parts.append(f"{saved_eur:+.0f} € marży".replace("-", "−"))
+        msg = "Ułożono kolejność punktów" + (": " + ", ".join(parts) if parts else "") + ("; teraz mieści się w oknach czasowych" if ok1 and not ok0 else "") + "."
+        return {**base, "changed": True, "order": list(perm), "saved_km": round(saved_km, 1), "saved_eur": round(saved_eur, 2), "message": msg}
+
+    def used_order_ids(self, scope: str, owner: str) -> set[str]:
+        """Numery zleceń leżących na trasach (aktywne warianty) wszystkich aut danego trybu pracy - takich nie podpowiadamy drugi raz."""
+        used: set[str] = set()
+        for veh in self.vehicles():
+            for r in self.store.list_routes(scope, owner, veh["id"]):
+                row = self.store.get_variant(r["active_variant_id"]) if r["active_variant_id"] else None
+                if row:
+                    used.update(o["id"] for o in row["data"].get("orders", []))
+        return used
+
+    def suggest_orders(self, ctx: WsCtx, vehicle: dict, vrow: dict, routes: list[dict] | None, route: dict | None, scope: str, owner: str,
+                       max_detour_km: float = 250.0, limit: int = 8) -> dict:
+        """„Znajdź doładunek do tej trasy”: zlecenia z puli Symulatora, które da się dołożyć w najtańsze miejsce trasy (załadunek i rozładunek
+        w środku kolejności), uporządkowane wg zysku dodatkowego. Kandydatów wybieramy po odległościach z macierzy, a dla najlepszych liczymy
+        prawdziwą trasę (zysk po dołożeniu, okna czasowe, limity naczepy). Nic nie zapisuje - zwraca ``version`` planu i pozycje do ``POST /orders``."""
+        import copy
+        from concurrent.futures import ThreadPoolExecutor
+
+        from .costs import profit as cost_profit
+        plan = self._plan(vrow)
+        out = {"version": vrow["version"], "current": None, "candidates": [], "considered": 0, "pool": 0, "message": ""}
+        chain = self._chain(ctx, vehicle, routes, route, plan)
+        e0, why, _ = evaluate_plan(ctx, plan, vehicle, chain) if plan["orders"] else (None, "empty", [])
+        if e0 is None:
+            return {**out, "message": "Najpierw dodaj do trasy co najmniej jedno zlecenie - wtedy podpowiemy, co jeszcze można w nią wpiąć."}
+        out["current"] = {"profit": round(e0.ev["profit"], 2), "km": round(e0.route.km, 1), "revenue": round(e0.ev["revenue"], 2)}
+        s0 = e0.v.stops[0] if e0.v.stops and e0.v.stops[0].kind == "S" else None
+        start = (s0.lat, s0.lon) if s0 else None
+        pool, saved_at = self.store.get_pool(ctx.fmt)
+        out["pool"] = len(pool)
+        if not pool:
+            return {**out, "message": "Pula zleceń jest pusta - wczytaj oferty i wyszukaj doładunki w Symulatorze."}
+        used = self.used_order_ids(scope, owner) | {o["id"] for o in plan["orders"]}
+        gap = int(ctx.vals.get("s_gap") or 0) or None
+        route_loads = [pd.Timestamp(o["load_date"]) for o in plan["orders"] if o.get("load_date")]
+        windows = bool(ctx.vals["s_win"])
+        n_cargo = sum(1 for s in e0.v.stops if s.kind in ("L", "U"))
+        base_profit = e0.ev["profit"]
+        cands = []
+        for r in pool:
+            if r.get("id") in used or any(r.get(k) is None for k in ("start_lat", "start_lon", "end_lat", "end_lon")):
+                continue
+            if gap and r.get("load_date") and route_loads:                    # termin załadunku blisko terminów zleceń trasy (jak w wyszukiwaniu)
+                ld = pd.Timestamp(r["load_date"])
+                if min(abs((ld - x).days) for x in route_loads) > gap:
+                    continue
+            price = float(r.get("price_used_eur") or r.get("price_eur") or 0.0)
+            ins = route_order.cheapest_insertion(plan, r, start, float(vehicle["max_ldm"]), float(vehicle["max_weight_t"]))
+            if ins is None or ins[0] > max_detour_km or price <= 0:
+                continue
+            delta_km, li, ui = ins
+            est = (cost_profit(e0.ev["revenue"] + price, e0.route.km + delta_km, n_cargo + 2, ctx.cost)["profit"] - base_profit)
+            cands.append((est, delta_km, li, ui, r, price))
+        out["considered"] = len(cands)
+        cands.sort(key=lambda x: -x[0])
+        top = cands[: max(limit * 2, 10)]
+
+        def verify(item):
+            est, delta_km, li, ui, r, price = item
+            p2 = copy.deepcopy(plan)
+            row = {**r, "price_eur": price, "price_estimated": r.get("price_kind") == "szacunek", "price_note": r.get("price_note") or "",
+                   "price_rule": r.get("price_rule") or ""}
+            ws.insert_order(p2, row, li, ui)
+            e, _w, problems = evaluate_plan(ctx, p2, vehicle, chain)
+            return item, e, problems
+
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            checked = list(ex.map(verify, top))
+        res = []
+        for (est, delta_km, li, ui, r, price), e, problems in checked:
+            if e is None:
+                continue
+            feasible = (not windows) or e.sch.feasible
+            # pogarsza terminy: dotychczasowa trasa mieściła się w oknach, a po dołożeniu przestaje (trasa już poza oknami nie jest winą kandydata -
+            # wtedy pokazujemy tylko, o ile godzin rośnie największe spóźnienie)
+            worsens = windows and not e.sch.feasible and e0.sch.feasible
+            late_delta = round(e.sch.max_late_h - e0.sch.max_late_h, 1) if windows and not e.sch.feasible else 0.0
+            res.append({
+                "id": r["id"], "client": r.get("client") or "", "price": round(price, 2),
+                "start": f"{r.get('start_country', '')} {r.get('start_postal', '')} {r.get('start_city') or ''}".strip(),
+                "end": f"{r.get('end_country', '')} {r.get('end_postal', '')} {r.get('end_city') or ''}".strip(),
+                "ldm": r.get("ldm"), "weight_t": r.get("weight_t"), "load_date": r.get("load_date"), "unload_date": r.get("unload_date"),
+                "price_estimated": r.get("price_kind") == "szacunek", "price_note": r.get("price_note") or "", "price_rule": r.get("price_rule") or "",
+                "add_km": round(e.route.km - e0.route.km, 1), "delta_profit": round(e.ev["profit"] - base_profit, 2),
+                "profit_after": round(e.ev["profit"], 2), "feasible": bool(feasible), "worsens_windows": bool(worsens), "late_delta_h": late_delta, "problems": problems,
+                "late_h": round(e.sch.max_late_h, 1) if windows and not e.sch.feasible else 0.0,
+                "load_at": li, "unload_at": ui,
+            })
+        res = [x for x in res if not x["problems"]]
+        res.sort(key=lambda x: (x["worsens_windows"], -x["delta_profit"]))
+        out["candidates"] = res[:limit]
+        if not res:
+            out["message"] = ("Żadne zlecenie z puli nie mieści się w tej trasie (limit objazdu, naczepa albo terminy)." if cands or pool
+                              else "Brak pasujących zleceń.")
+        return out
 
     def apply_stops(self, variant_id: int, version: int, order: list[int], remove: list[int], notes: dict, user: str) -> int:
         """Nowa kolejność punktów (``order`` = dotychczasowe indeksy w nowej kolejności), usunięcia (``remove``) i uwagi punktów dodatkowych."""

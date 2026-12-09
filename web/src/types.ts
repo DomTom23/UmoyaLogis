@@ -42,6 +42,15 @@ export interface Config {
   settings: { fuel_price_eur: number; fuel_l_per_100km: number; day_cost_eur: number; toll_eur_per_km: number;
               avg_speed_kmh: number; provider: string };
 }
+/** Podpowiedź „Znajdź doładunek”: zlecenie z puli z zyskiem po dołożeniu i pozycjami wstawienia (przed punktem o danym indeksie). */
+export interface Suggestion {
+  id: string; client: string; price: number; start: string; end: string; ldm: number | null; weight_t: number | null; load_date?: string | null; unload_date?: string | null;
+  price_estimated: boolean; price_note: string; price_rule: string; add_km: number; delta_profit: number; profit_after: number; feasible: boolean;
+  worsens_windows: boolean; late_h: number; late_delta_h: number; load_at: number; unload_at: number;
+}
+export interface SuggestResult {
+  version: number; current: { profit: number; km: number; revenue: number } | null; candidates: Suggestion[]; considered: number; pool: number; message: string;
+}
 export interface PoolOrder {
   id: string; client?: string; start_country: string; start_postal: string; start_city?: string; end_country: string;
   end_postal: string; end_city?: string; load_date?: string; unload_date?: string; ldm: number; weight_t: number;

@@ -127,6 +127,20 @@ def add_orders(plan: dict, rows: list[dict], sequence: list | None = None) -> li
     return added
 
 
+def insert_order(plan: dict, row: dict, load_at: int, unload_at: int) -> str | None:
+    """Dodaje zlecenie w środek trasy: załadunek przed punktem o indeksie ``load_at``, rozładunek przed punktem ``unload_at`` (oba indeksy
+    z dotychczasowej listy punktów, ``unload_at`` >= ``load_at``; ``len(stops)`` = na końcu). Zwraca numer zlecenia albo None (numer zajęty)."""
+    o = clean_order(row)
+    n = len(plan["stops"])
+    if not o["id"] or o["id"] in order_ids(plan) or not (0 <= load_at <= unload_at <= n):
+        return None
+    plan["orders"].append(o)
+    plan["stops"].insert(load_at, {"kind": "L", "order_id": o["id"]})
+    plan["stops"].insert(unload_at + 1, {"kind": "U", "order_id": o["id"]})
+    plan["vias"] = []
+    return o["id"]
+
+
 def _apply_sequence(plan: dict, ids: set[str], sequence: list) -> bool:
     """Układa dopiero co dodane przystanki zleceń ``ids`` (leżą na końcu planu) w podanej kolejności; każde zlecenie musi mieć
     dokładnie jeden załadunek przed rozładunkiem. Zwraca, czy kolejność zastosowano."""

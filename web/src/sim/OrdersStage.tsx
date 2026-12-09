@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Download, Info, MapPin, Plus, RefreshCw, RotateCcw, Save, Search, X } from "lucide-react";
 import { simApi } from "../api";
 import { fmtInt, plural } from "../format";
+import { PlaceEditor } from "../PlaceEditor";
 import { AddOrderDialog } from "./AddOrderDialog";
 import { downloadCsv } from "./csv";
 import { codeMatch, parseCodes } from "./filters";
@@ -78,10 +79,10 @@ function UnlocatedPanel({ codes, onRetry, onSaved, notify }: { codes: Unlocated[
   );
 }
 
-export function OrdersStage({ result, loading, removed, source, fxNotice, onReparse, onEdit, onRemove, onRestore, onAdd, onSaveTable, onRetryGeo, onTranseu, notify }: {
+export function OrdersStage({ result, loading, removed, source, fxNotice, onReparse, onEdit, onEditMany, onRemove, onRestore, onAdd, onSaveTable, onRetryGeo, onTranseu, notify }: {
   result: AnalyzeResult | undefined; loading: boolean; removed: string[]; source: string;
   fxNotice: string; onReparse: (() => void) | null;
-  onEdit: (id: string, field: string, value: number | string | null) => void; onRemove: (id: string) => void; onRestore: () => void;
+  onEdit: (id: string, field: string, value: number | string | null) => void; onEditMany: (id: string, patch: Record<string, string | number | null>) => void; onRemove: (id: string) => void; onRestore: () => void;
   onAdd: (o: Partial<SimOrder>) => void; onSaveTable: (name: string, overwrite: boolean) => Promise<void>; onRetryGeo: () => void; onTranseu: (orders: SimOrder[]) => void; notify: Notify;
 }) {
   const [q, setQ] = useState("");
@@ -200,8 +201,10 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
                 <tr key={o.id} className={o.exclusion ? "excluded" : ""}>
                   <td className="strong">{o.id}{o.load_type === "FTL" && <span className="badge ftl">FTL</span>}</td>
                   <td><TextCell value={o.client ?? ""} label={`Zleceniodawca ${o.id}`} onCommit={(v) => onEdit(o.id, "client", v)} /></td>
-                  <td>{place(o.start_country, o.start_postal, o.start_city)}</td>
-                  <td>{place(o.end_country, o.end_postal, o.end_city)}</td>
+                  <td><PlaceEditor label={`Załadunek ${o.id}`} value={{ country: o.start_country, postal: o.start_postal, city: o.start_city ?? "" }}
+                                   onSave={(p) => onEditMany(o.id, { start_country: p.country, start_postal: p.postal, start_city: p.city })}>{place(o.start_country, o.start_postal, o.start_city)}</PlaceEditor></td>
+                  <td><PlaceEditor label={`Rozładunek ${o.id}`} value={{ country: o.end_country, postal: o.end_postal, city: o.end_city ?? "" }}
+                                   onSave={(p) => onEditMany(o.id, { end_country: p.country, end_postal: p.postal, end_city: p.city })}>{place(o.end_country, o.end_postal, o.end_city)}</PlaceEditor></td>
                   <td className="nowrap dates">
                     <input type="date" value={o.load_date ?? ""} aria-label={`Data załadunku ${o.id}`} onChange={(e) => onEdit(o.id, "load_date", e.target.value || null)} />
                     <input type="date" value={o.unload_date ?? ""} aria-label={`Data rozładunku ${o.id}`} onChange={(e) => onEdit(o.id, "unload_date", e.target.value || null)} /></td>

@@ -30,7 +30,7 @@ function NumberField({ f, value, disabled, onChange }: { f: SimField; value: num
   );
 }
 
-function Field({ f, values, onChange }: { f: SimField; values: Values; onChange: (key: string, v: SettingValue) => void }) {
+export function Field({ f, values, onChange }: { f: SimField; values: Values; onChange: (key: string, v: SettingValue) => void }) {
   const disabled = !active(f.when, values);
   const v = values[f.key];
   if (f.kind === "number") return <NumberField f={f} value={Number(v)} disabled={disabled} onChange={(n) => onChange(f.key, n)} />;

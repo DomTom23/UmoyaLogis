@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Star } from "lucide-react";
 import { PaidEditor } from "./PaidEditor";
+import { PlaceEditor } from "./PlaceEditor";
 import type { Col } from "./columns";
 import { displayText } from "./columns";
 import { useTableCtx } from "./ctx";
@@ -24,7 +25,7 @@ export const Person = ({ value }: { value: Cell }) =>
 
 /** Pole edytowane po kliknięciu: tekst, kwota albo lista; zapis przy Enter / utracie fokusu, Esc anuluje. */
 function Editable({ display, raw, type, options, suggestions, onCommit, label }: {
-  display: React.ReactNode; raw: string; type: "text" | "money" | "select"; label?: string;
+  display: React.ReactNode; raw: string; type: "text" | "money" | "select" | "date"; label?: string;
   options?: { value: string; label: string }[]; suggestions?: string[]; onCommit: (v: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -47,7 +48,7 @@ function Editable({ display, raw, type, options, suggestions, onCommit, label }:
     ? <select {...common} onChange={(e) => { setVal(e.target.value); }}>
         {options!.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
-    : <input {...common} type={type === "money" ? "number" : "text"} step={type === "money" ? "0.01" : undefined} min={type === "money" ? 0 : undefined}
+    : <input {...common} type={type === "money" ? "number" : type === "date" ? "date" : "text"} step={type === "money" ? "0.01" : undefined} min={type === "money" ? 0 : undefined}
              onChange={(e) => setVal(e.target.value)} list={suggestions ? "dispatchers" : undefined} />;
 }
 
@@ -127,7 +128,17 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
     if (!isOrder) return <span className="muted">{(v as boolean) ? "✓" : ""}</span>;
     return <CheckCell value={Boolean(v)} onChange={(b) => ctx.onEdit(row, "cancelled", b)} />;
   }
-  if (col.kind === "place") return <PlaceChip value={v} />;
+  if (col.kind === "place") {
+    const o = isOrder && col.place ? orderOf(row) : null;
+    if (!o || !col.place) return <PlaceChip value={v} />;
+    const side = col.place;
+    return (
+      <PlaceEditor label={`${col.label}, zlecenie ${row.orderId}`} value={{ country: String(o[`${side}_country`] ?? ""), postal: String(o[`${side}_postal`] ?? ""), city: String(o[`${side}_city`] ?? "") }}
+                   onSave={(p) => ctx.onEditData(row, { [`${side}_country`]: p.country, [`${side}_postal`]: p.postal, [`${side}_city`]: p.city })}>
+        <PlaceChip value={v} />
+      </PlaceEditor>
+    );
+  }
 
   let node: React.ReactNode;
   if (col.kind === "pay") node = isOrder ? <PayBadge value={v} /> : <span className="muted">—</span>;
@@ -146,6 +157,13 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
   } else if (col.kind === "term") node = v ? displayText(v) : <span className="muted">—</span>;
   else node = displayText(v) || <span className="muted">—</span>;
 
+  if (isOrder && col.data) {                                                       // liczba lub data zlecenia: edycja w komórce, zapis i przeliczenie trasy od razu
+    const o = orderOf(row);
+    const field = col.data.field;
+    const rawVal = o ? o[field] : null;
+    return <Editable label={`${col.label}, zlecenie ${row.orderId}`} display={node} raw={rawVal === null || rawVal === undefined ? "" : String(rawVal)} type={col.data.type === "date" ? "date" : "money"}
+                     onCommit={(s) => { if (col.data!.type === "num" && s !== "" && Number(s) < 0) return; ctx.onEditData(row, { [field]: s === "" ? null : col.data!.type === "num" ? Number(s) : s }); }} />;
+  }
   if (!canEdit) return <>{node}</>;
   const raw = col.kind === "money" ? String(v ?? 0) : col.field === "pay_term_days" ? String(v ? String(v).split(" ")[0] : "") : String(v ?? "");
   const commit = (s: string) => {
@@ -160,6 +178,11 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
     return <Editable label={`${col.label}, zlecenie ${row.orderId}`} display={node} raw={raw} type="select" options={options} onCommit={commit} />;
   }
   return <Editable label={`${col.label}, zlecenie ${row.orderId}`} display={node} raw={raw} type={col.edit === "money" ? "money" : "text"} onCommit={commit} />;
+}
+
+/** Dane zlecenia z planu (surowe wartości: kody, daty ISO, liczby) - do edycji w komórce. */
+function orderOf(row: TRow) {
+  return row.route.orders.find((x) => x.id === row.orderId) ?? null;
 }
 
 /** Ceny szacunkowe we frachcie wiersza: zlecenie (znacznik z planu) albo trasa (które zlecenia mają szacunek). */

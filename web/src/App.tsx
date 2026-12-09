@@ -1,9 +1,11 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, Calculator, HelpCircle, Inbox, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, Truck, User, Users } from "lucide-react";
+import { CalendarDays, Calculator, HelpCircle, Inbox, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, SlidersHorizontal, Truck, User, Users } from "lucide-react";
 import { ApiError, api, setApiUser } from "./api";
 import { AccountsDialog, PasswordDialog } from "./AccountsDialog";
 import { AddDialog } from "./AddDialog";
+import { SuggestDialog } from "./SuggestDialog";
+import { CostsDialog } from "./CostsDialog";
 import { AuthScreen, nextUrl } from "./AuthScreen";
 import { CalendarTab } from "./CalendarTab";
 import { OffersTab } from "./OffersTab";
@@ -15,7 +17,7 @@ import { RoutesTable } from "./RoutesTable";
 import { VehiclesDialog } from "./VehiclesDialog";
 import { buildRows, type TRow } from "./rows";
 import { initials } from "./format";
-import type { PaidSection, RouteSheet, Scope } from "./types";
+import type { PaidSection, RouteSheet, Scope, Suggestion } from "./types";
 
 // ciężkie widoki z mapą (Leaflet) i wykresami ładują się dopiero przy pierwszym użyciu - lista tras startuje szybciej
 const MapTab = lazy(() => import("./MapTab").then((m) => ({ default: m.MapTab })));
@@ -51,6 +53,8 @@ export default function App() {
   const [addFor, setAddFor] = useState<number | "new" | null>(null);
   const [compareRoute, setCompareRoute] = useState<number | null>(null);
   const [editRoute, setEditRoute] = useState<number | null>(null);
+  const [suggestFor, setSuggestFor] = useState<number | null>(null);             // „Znajdź doładunek do tej trasy”
+  const [costsOpen, setCostsOpen] = useState(false);                              // okno „Koszty i czas”
   const [vehiclesOpen, setVehiclesOpen] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [accountsOpen, setAccountsOpen] = useState(false);
@@ -212,12 +216,19 @@ export default function App() {
     config: config.data,
     onEdit: (row: TRow, field: string, value: string | number | boolean | null) =>
       mutate(row.route, (v) => api.editOrders(row.route.variant_id, v, [{ order_id: row.orderId, [field]: value }], scope)),
+    onEditData: (row: TRow, fields: Record<string, string | number | null>) => {
+      const r = row.route, oid = row.orderId!;
+      const before = r.orders.find((x) => x.id === oid) ?? {};
+      const prev = Object.fromEntries(Object.keys(fields).map((k) => [k, (before as Record<string, unknown>)[k] ?? null]));
+      return mutate(r, (v) => api.orderData(r.variant_id, oid, v, fields, effFmt, scope), `Zapisano zlecenie ${oid} - trasa przeliczona.`,
+        { label: `zmianę zlecenia ${oid}`, run: async () => { setVer(r.variant_id, (await api.orderData(r.variant_id, oid, verOf(r.variant_id), prev, effFmt, scope)).version); } });
+    },
     onOpenRoute: (row: TRow) => setDrawerRoute(row.route.route_id),
     onSavePaid: (r: RouteSheet, sections: PaidSection[]) =>
       mutate(r, (v) => api.paidSections(r.variant_id, v, sections, scope), "Zapisano płatne odcinki."),
     dispatchers: [...new Set(routes.flatMap((r) => r.children.map((c) => String(c["Dyspozytor"] ?? ""))).concat(user.trim() ? [user.trim()] : []).filter(Boolean))],
     onSelectVariant: (routeId: number, variantId: number) => setSelected((s) => ({ ...s, [routeId]: variantId })),
-  }), [config.data, run, mutate, scope, routes, user]);
+  }), [config.data, run, mutate, scope, routes, user, effFmt]);
 
   // Esc zamyka najwyższe okno: edytor trasy, porównanie, dodawanie, pojazdy, konta, hasło albo szufladę trasy
   useEffect(() => {
@@ -226,6 +237,8 @@ export default function App() {
       if (helpOpen) setHelpOpen(false);
       else if (editRoute !== null) setEditRoute(null);
       else if (compareRoute !== null) setCompareRoute(null);
+      else if (costsOpen) setCostsOpen(false);
+      else if (suggestFor !== null) setSuggestFor(null);
       else if (addFor !== null) setAddFor(null);
       else if (vehiclesOpen) setVehiclesOpen(false);
       else if (accountsOpen) setAccountsOpen(false);
@@ -234,7 +247,7 @@ export default function App() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [helpOpen, editRoute, compareRoute, addFor, vehiclesOpen, accountsOpen, passwordOpen, drawerRoute]);
+  }, [helpOpen, editRoute, compareRoute, addFor, suggestFor, costsOpen, vehiclesOpen, accountsOpen, passwordOpen, drawerRoute]);
 
   // Skróty klawiszowe Kalkulatora (poza polami tekstowymi): ? pomoc, / szukaj, N nowa trasa, A dodaj zlecenie, 1-4 zakładki, Ctrl+Z cofnij
   useEffect(() => {
@@ -246,7 +259,7 @@ export default function App() {
         if (typing) return;                                         // w polu tekstowym Ctrl+Z cofa wpisywanie
         e.preventDefault(); void undoLast(); return;
       }
-      if (typing || e.ctrlKey || e.metaKey || e.altKey || helpOpen || addFor !== null || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
+      if (typing || e.ctrlKey || e.metaKey || e.altKey || helpOpen || addFor !== null || suggestFor !== null || costsOpen || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
       const k = e.key;
       if (k === "?") { e.preventDefault(); setHelpOpen(true); }
       else if (k === "/") { e.preventDefault(); setTab("lista"); setTimeout(() => document.getElementById("global-search")?.focus(), 0); }
@@ -265,6 +278,30 @@ export default function App() {
   // Symulator to osobna aplikacja (Streamlit, port 8501 - ten sam serwer); format ustawień przekazujemy w adresie
   const calcBase = config.data?.calculator_url || `${location.protocol}//${location.hostname}:8501`;
   const calcUrl = `${calcBase.replace(/\/$/, "")}/?f=${encodeURIComponent(effFmt || "")}`;
+
+  /** „Optymalizuj trasę”: serwer proponuje najlepszą kolejność punktów, my zapisujemy ją z kontrolą wersji i z „Cofnij”. */
+  const optimizeRoute = async (r: RouteSheet) => {
+    try {
+      const res = await api.optimizeStops(r.variant_id, effFmt);
+      if (!res.changed || !res.order) { toast("ok", res.message); return; }
+      const order = res.order, inverse = order.map((_, i) => order.indexOf(i));
+      await mutate(r, (v) => {
+        if (v !== res.version) throw new Error("Trasa zmieniła się w międzyczasie - spróbuj jeszcze raz.");
+        return api.setStops(r.variant_id, v, order, [], {}, scope);
+      }, res.message, { label: "kolejność punktów", run: async () => { setVer(r.variant_id, (await api.setStops(r.variant_id, verOf(r.variant_id), inverse, [], {}, scope)).version); } });
+    } catch (e) { toast("err", e instanceof Error ? e.message : String(e)); }
+  };
+
+  /** Dodanie zlecenia z podpowiedzi „Znajdź doładunek”: dokładnie w wyliczone miejsce kolejności (z kontrolą, że trasa się nie zmieniła) i z „Cofnij”. */
+  const addSuggested = async (r: RouteSheet, s: Suggestion, version: number) => {
+    setSuggestFor(null);
+    await mutate(r, (v) => {
+      if (v !== version) throw new Error("Trasa zmieniła się w międzyczasie - otwórz podpowiedzi jeszcze raz.");
+      return api.addOrders(r.variant_id, v, [s.id], [], effFmt, scope, undefined, { order_id: s.id, load_at: s.load_at, unload_at: s.unload_at });
+    }, `Dodano zlecenie ${s.id} do ${r.code} w najlepsze miejsce trasy (${s.delta_profit >= 0 ? "+" : ""}${Math.round(s.delta_profit)} € marży).`,
+    { label: `dodanie zlecenia ${s.id}`, run: async () => { setVer(r.variant_id, (await api.removeOrder(r.variant_id, s.id, verOf(r.variant_id), scope)).version); qc.invalidateQueries({ queryKey: ["pool"] }); } });
+    qc.invalidateQueries({ queryKey: ["pool"] });
+  };
 
   const rowMenu = (t: TRow, close: () => void) => {
     const r = t.route;
@@ -285,6 +322,8 @@ export default function App() {
     return [
       item("Szczegóły i koszty", () => setDrawerRoute(r.route_id)),
       item("Dodaj zlecenie do tej trasy", () => setAddFor(r.route_id)),
+      item("Optymalizuj trasę (kolejność punktów)", () => void optimizeRoute(r)),
+      item("Znajdź doładunek do tej trasy", () => setSuggestFor(r.route_id)),
       item("Edytuj przebieg trasy (drogi na mapie)", () => setEditRoute(r.route_id)),
       item("Porównanie wariantów", () => setCompareRoute(r.route_id)),
       item("Nowy wariant (kopia tego)", () => run(async () => {
@@ -356,6 +395,7 @@ export default function App() {
             <p>Planuj trasy, warianty i marżę każdego zlecenia z jednej listy.</p>
           </div>
           <div className="head-actions">
+            <button className="btn" onClick={() => setCostsOpen(true)} title="Stawki kosztów (paliwo, myto, dzień pracy…) i czas pracy - zmiana przelicza wszystkie trasy"><SlidersHorizontal size={16} /> Koszty…</button>
             <button className="btn" onClick={() => setVehiclesOpen(true)}><Truck size={16} /> Pojazdy</button>
             <button className="btn" disabled={!vehicle} onClick={() => run(() => api.createRoute(vid!, scope), "Utworzono nową trasę.")}><Plus size={16} /> Nowa trasa</button>
             <button className="btn primary" disabled={!vehicle} onClick={() => setAddFor(routes[routes.length - 1]?.route_id ?? "new")}><Plus size={16} /> Dodaj zlecenie</button>
@@ -419,6 +459,8 @@ export default function App() {
             onSaveSettings: (b) => mutate(drawer, (v) => api.settings(drawer.variant_id, v, b, scope), "Zapisano ustawienia wariantu."),
             onStops: (order, remove, notes, prev) => mutate(drawer, (v) => api.setStops(drawer.variant_id, v, order, remove, notes, scope), "Zapisano kolejność punktów.",
               prev && !remove.length ? { label: "kolejność punktów", run: async () => { setVer(drawer.variant_id, (await api.setStops(drawer.variant_id, verOf(drawer.variant_id), prev, [], {}, scope)).version); } } : undefined),
+            onOptimize: () => optimizeRoute(drawer),
+            onSuggest: () => { setDrawerRoute(null); setSuggestFor(drawer.route_id); },
             onStart: (b) => mutate(drawer, (v) => api.setStart(drawer.variant_id, v, b, effFmt, scope), "Zapisano punkt startowy i wyjazd."),
             onWaypoint: (w) => mutate(drawer, (v) => api.addWaypoint(drawer.variant_id, v, w, effFmt, scope), "Dodano punkt dodatkowy."),
             onOrderData: (oid, f) => mutate(drawer, (v) => api.orderData(drawer.variant_id, oid, v, f, effFmt, scope), "Zapisano dane zlecenia."),
@@ -426,6 +468,11 @@ export default function App() {
             onCopy: (to) => run(() => api.copyVariant(drawer.variant_id, to, scope), to === "group" ? "Skopiowano do pracy grupowej." : "Skopiowano do pracy osobistej."),
           }} />
       )}
+      {costsOpen && <CostsDialog fmt={effFmt} onClose={() => setCostsOpen(false)} />}
+      {suggestFor !== null && (() => {
+        const r = routes.find((x) => x.route_id === suggestFor);
+        return r ? <SuggestDialog route={r} fmt={effFmt} onClose={() => setSuggestFor(null)} onAdd={(s, ver) => void addSuggested(r, s, ver)} /> : null;
+      })()}
       {addFor !== null && (
         <AddDialog routes={routes} fmt={effFmt} defaultRouteId={addFor} onClose={() => setAddFor(null)}
           onSubmit={(target, orderIds, manual) => {

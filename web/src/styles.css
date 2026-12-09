@@ -390,3 +390,10 @@ table.keys td { padding: 6px 8px; } table.keys td:first-child { width: 110px; wh
 .route-card:hover { border-color: #b6c2d6; } .route-card.sel { border-color: var(--blue); background: var(--blue-soft); }
 .route-card.ready { border-style: dashed; border-color: var(--blue); } .route-card.over { background: #bfdbfe; box-shadow: 0 0 0 2px var(--blue); }
 @media (max-width: 1100px) { .offers-split { grid-template-columns: minmax(0, 1fr); } .offers-routes { position: static; max-height: none; grid-auto-flow: column; grid-auto-columns: minmax(180px, 1fr); overflow-x: auto; } .offers-routes h3, .offers-routes > p { grid-column: 1 / -1; grid-row: auto; } }
+
+.suggest-table td, .suggest-table th { padding: 6px 8px; } tr.est-row { background: #fffdf5; } .modal.suggest h2 { display: flex; align-items: center; gap: 8px; }
+.stops-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; } .stops-head h3 { margin: 0; }
+
+.place-form { display: grid; gap: 8px; padding: 6px; min-width: 260px; } .place-grid { display: grid; grid-template-columns: 105px 1fr; gap: 6px 8px; align-items: center; }
+.place-grid label { display: contents; font-size: 12px; color: var(--muted, #64748b); } .place-grid input { padding: 5px 7px; border: 1px solid var(--line); border-radius: 6px; width: 100%; box-sizing: border-box; }
+.place-edit { display: inline-block; }

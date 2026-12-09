@@ -2577,3 +2577,107 @@ def test_existing_company_settings_get_defaults_for_the_short_route_rule(tmp_pat
     g = load_global(st)
     assert g["s_fuel"] == 2.0 and g["s_sh_on"] is True and g["s_sh_km"] == 300.0 and (g["s_sh_p1"], g["s_sh_p2"]) == (300.0, 500.0)
     assert (g["s_sh_from"], g["s_sh_split"], g["s_sh_to"]) == (1.0, 4.0, 11.9)
+
+
+# ----------------------------------------------------------------- kolejność punktów trasy (route_order)
+def _ro_plan(specs, waypoints=()):
+    """specs: [(id, (lat, lon) załadunku, (lat, lon) rozładunku, LDM)] w kolejności jedno po drugim (L A, U A, L B, U B…)."""
+    from ltl import workspace as ws
+    p = ws.new_plan()
+    for oid, s, e, ldm in specs:
+        p["orders"].append(ws.clean_order(dict(id=oid, start_country="DE", start_postal="x", end_country="FR", end_postal="y", start_lat=s[0], start_lon=s[1],
+                                               end_lat=e[0], end_lon=e[1], ldm=ldm, weight_t=ldm, price_eur=100)))
+        p["stops"] += [{"kind": "L", "order_id": oid}, {"kind": "U", "order_id": oid}]
+    for pos, (lat, lon) in waypoints:
+        ws.add_waypoint(p, "DE", "00000", "Punkt", lat, lon, position=pos)
+    return p
+
+
+def _ro_valid(plan, perm, max_ldm=13.6, max_t=24.0):
+    from ltl import route_order as ro
+    omap = {o["id"]: o for o in plan["orders"]}
+    seen, cl, cw = set(), 0.0, 0.0
+    for i in perm:
+        st = plan["stops"][i]
+        if st["kind"] == "U" and not any(plan["stops"][j]["kind"] == "L" and plan["stops"][j]["order_id"] == st["order_id"] for j in seen):
+            return False
+        seen.add(i)
+        if st["kind"] != "W":
+            sign = 1 if st["kind"] == "L" else -1
+            cl += sign * omap[st["order_id"]]["ldm"]
+            cw += sign * omap[st["order_id"]]["weight_t"]
+            if cl > max_ldm + 1e-9 or cw > max_t + 1e-9:
+                return False
+    return True
+
+
+def test_route_order_finds_the_shortest_valid_order_like_a_full_search_and_respects_limits():
+    import itertools
+
+    from ltl import route_order as ro
+    start = (52.5, 13.4)
+    plan = _ro_plan([("A", (52.52, 13.40), (48.86, 2.35), 3), ("B", (51.34, 12.37), (48.27, 2.70), 3), ("C", (50.1, 8.7), (45.76, 4.84), 3)])
+    n = len(plan["stops"])
+    valid = [p for p in itertools.permutations(range(n)) if _ro_valid(plan, p)]
+    brute = min(ro.sequence_length(plan, list(p), start) for p in valid)
+    got = ro.best_orders(plan, start, 13.6, 24.0)
+    assert got and abs(got[0][0] - brute) < 1e-6 and all(_ro_valid(plan, s) for _, s in got)
+    assert [d for d, _ in got] == sorted(d for d, _ in got) and all(s != list(range(n)) for _, s in got)
+    # zwracamy tylko kolejności krótsze niż obecna (bound); gdy obecna jest już najlepsza - pusta lista
+    best = got[0][1]
+    reordered = dict(plan, stops=[plan["stops"][i] for i in best])
+    assert ro.best_orders(reordered, start, 13.6, 24.0, bound=ro.sequence_length(reordered, list(range(n)), start)) == []
+    # naczepa: dwa ładunki po 8 LDM nie mogą jechać razem (16 > 13,6), więc żaden załadunek nie następuje przed rozładunkiem poprzedniego
+    big = _ro_plan([("A", (52.52, 13.40), (48.86, 2.35), 8), ("B", (51.34, 12.37), (48.27, 2.70), 8)])
+    for _, s in ro.best_orders(big, start, 13.6, 24.0):
+        assert _ro_valid(big, s) and [big["stops"][i]["kind"] for i in s] in (["L", "U", "L", "U"],)
+
+
+def test_route_order_keeps_extra_points_in_place_and_handles_many_orders():
+    import random
+
+    from ltl import route_order as ro
+    start = (52.5, 13.4)
+    plan = _ro_plan([("A", (52.52, 13.40), (48.86, 2.35), 2), ("B", (51.34, 12.37), (48.27, 2.70), 2)], waypoints=[(2, (50.0, 8.0))])
+    wi = next(i for i, s in enumerate(plan["stops"]) if s["kind"] == "W")
+    got = ro.best_orders(plan, start, 13.6, 24.0)
+    assert got and all(s[wi] == wi for _, s in got) and all(_ro_valid(plan, s) for _, s in got)          # punkt dodatkowy na swojej pozycji
+    rnd = random.Random(7)
+    pts = [((rnd.uniform(46, 54), rnd.uniform(2, 20)), (rnd.uniform(46, 54), rnd.uniform(2, 20))) for _ in range(9)]
+    many = _ro_plan([(f"O{i}", s, e, 1.0) for i, (s, e) in enumerate(pts)])                                 # 9 zleceń: poprawianie lokalne
+    cur = ro.sequence_length(many, list(range(18)), start)
+    res = ro.best_orders(many, start, 13.6, 24.0, bound=cur)
+    assert res and res[0][0] < cur * 0.7 and _ro_valid(many, res[0][1])
+    assert abs(ro.sequence_length(many, res[0][1], start) - res[0][0]) < 1e-6
+
+
+def test_route_order_cheapest_insertion_matches_full_search():
+    import itertools
+
+    from ltl import route_order as ro
+    from ltl import workspace as ws
+    start = (52.5, 13.4)
+    plan = _ro_plan([("A", (52.52, 13.40), (48.86, 2.35), 5), ("B", (51.34, 12.37), (48.27, 2.70), 5)], waypoints=[(1, (50.0, 8.0))])
+    new = dict(start_lat=50.9, start_lon=7.0, end_lat=49.5, end_lon=3.0, ldm=6.0, weight_t=6.0)
+    got = ro.cheapest_insertion(plan, new, start, 13.6, 24.0)
+    n = len(plan["stops"])
+    base = ro.sequence_length(plan, list(range(n)), start)
+    best = None
+    for i in range(n + 1):
+        for k in range(i, n + 1):
+            p2 = ws.new_plan()
+            p2["orders"] = plan["orders"] + [ws.clean_order(dict(new, id="N", start_country="DE", start_postal="x", end_country="FR", end_postal="y", price_eur=1))]
+            stops = [dict(s) for s in plan["stops"]]
+            stops.insert(i, {"kind": "L", "order_id": "N"})
+            stops.insert(k + 1, {"kind": "U", "order_id": "N"})
+            p2["stops"] = stops
+            if not _ro_valid(p2, list(range(len(stops)))):
+                continue
+            d = ro.sequence_length(p2, list(range(len(stops))), start) - base
+            if best is None or d < best[0] - 1e-9:
+                best = (d, i, k)
+    assert got is not None and abs(got[0] - best[0]) < 1e-6 and got[1:] == best[1:]
+    huge = dict(new, ldm=13.0, weight_t=13.0)                 # 13 LDM mieści się tylko tam, gdzie naczepa jest pusta (przed pierwszym załadunkiem, między zleceniami, na końcu)
+    ins = ro.cheapest_insertion(plan, huge, start, 13.6, 24.0)
+    assert ins is not None and ins[1] == ins[2] and ins[1] in (0, 3, 5)
+    assert ro.cheapest_insertion(plan, dict(new, ldm=14.0), start, 13.6, 24.0) is None                        # 14 LDM nie zmieści się nigdzie

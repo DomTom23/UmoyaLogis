@@ -1,4 +1,4 @@
-import type { Account, CompareData, Config, MapData, PoolOrder, RegistrationMode, RegistrationSettings, RouteSheet, SavedView, Scope, SessionInfo, StopsData, TableView, Vehicle } from "./types";
+import type { Account, CompareData, Config, MapData, PoolOrder, RegistrationMode, RegistrationSettings, RouteSheet, SavedView, Scope, SessionInfo, StopsData, SuggestResult, TableView, Vehicle } from "./types";
 import type { AnalyzeResult, Ghost, HistoryFilter, HistoryResult, Origin, ParseResult, PointRow, Rule, SavedTable, SearchResult, SimMapData, SimOrder, SimSettings, TextSource, Workspace } from "./sim/types";
 
 export class ApiError extends Error {
@@ -47,6 +47,8 @@ export const api = {
   compare: (rid: number, fmt: string) => req<CompareData>("GET", `/api/routes/${rid}/compare` + q({ fmt })),
   map: (id: number, fmt: string) => req<MapData>("GET", `/api/variants/${id}/map` + q({ fmt })),
   stops: (id: number, fmt: string) => req<StopsData>("GET", `/api/variants/${id}/stops` + q({ fmt })),
+  optimizeStops: (id: number, fmt: string) =>
+    req<{ version: number; changed: boolean; order: number[] | null; saved_km: number; saved_eur: number; message: string }>("POST", `/api/variants/${id}/optimize`, { format: fmt }),
   setStops: (id: number, version: number, order: number[], remove: number[], notes: Record<string, string>, scope: Scope) =>
     req<{ version: number }>("PUT", `/api/variants/${id}/stops` + q({ scope }), { version, order, remove, notes }),
   recalc: (id: number) => req<{ ok: boolean }>("POST", `/api/variants/${id}/recalc`),
@@ -86,8 +88,9 @@ export const api = {
   editOrders: (id: number, version: number, edits: Record<string, unknown>[], scope: Scope) =>
     req<{ version: number }>("PATCH", `/api/variants/${id}/orders` + q({ scope }), { version, edits }),
   addOrders: (id: number, version: number, orderIds: string[], manual: Record<string, unknown>[], fmt: string, scope: Scope,
-              stops?: { kind: string; order_id: string }[]) =>
-    req<{ version: number }>("POST", `/api/variants/${id}/orders` + q({ scope }), { version, order_ids: orderIds, manual, format: fmt, stops: stops ?? [] }),
+              stops?: { kind: string; order_id: string }[], insert?: { order_id: string; load_at: number; unload_at: number }) =>
+    req<{ version: number }>("POST", `/api/variants/${id}/orders` + q({ scope }), { version, order_ids: orderIds, manual, format: fmt, stops: stops ?? [], insert: insert ?? null }),
+  suggest: (id: number, fmt: string, detour: number) => req<SuggestResult>("GET", `/api/variants/${id}/suggest` + q({ fmt, detour: String(detour) })),
   removeOrder: (id: number, orderId: string, version: number, scope: Scope) =>
     req<{ version: number; removed: Record<string, unknown> }>("DELETE", `/api/variants/${id}/orders/${encodeURIComponent(orderId)}` + q({ version: String(version), scope })),
   moveOrder: (fromVariant: number, toVariant: number, orderId: string, version: number, toVersion: number, scope: Scope, at?: { order: number; stop: number }) =>

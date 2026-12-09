@@ -131,6 +131,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
     qc.removeQueries({ queryKey: ["sim-analyze"] }); qc.removeQueries({ queryKey: ["sim-search"] });
   };
   const edit = (id: string, field: string, value: number | string | null) => work.update((w) => ({ base: w.base.map((r) => (r.id === id ? { ...r, [field]: value } : r)) }));
+  const editMany = (id: string, patch: Record<string, string | number | null>) => work.update((w) => ({ base: w.base.map((r) => (r.id === id ? { ...r, ...patch } : r)) }));      // kilka pól naraz = jedno przeliczenie
   const addOrder = (o: Partial<SimOrder>) => work.update((w) => {
     let n = 1;
     const taken = new Set(w.base.map((r) => r.id));
@@ -195,7 +196,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
             </>
           )}
           {stage === "zlecenia" && <OrdersStage result={analysis.data} loading={analysis.isFetching} removed={removed} source={source} fxNotice={fxNotice}
-                                                 onReparse={ws.reparsable && ws.sources.length ? reparse : null} onEdit={edit} onAdd={addOrder} onSaveTable={saveTable}
+                                                 onReparse={ws.reparsable && ws.sources.length ? reparse : null} onEdit={edit} onEditMany={editMany} onAdd={addOrder} onSaveTable={saveTable}
                                                  onRemove={(id) => work.update((w) => ({ removed: [...new Set([...w.removed, id])] }))}
                                                  onRestore={() => work.update({ removed: [] })} onRetryGeo={retryGeo} onTranseu={(o) => setTranseuFor(o)} notify={toast} />}
           {(stage === "ltl" || stage === "ftl") && (

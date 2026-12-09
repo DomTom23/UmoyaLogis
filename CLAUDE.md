@@ -128,11 +128,22 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   wydłuża trasę o setki km. Test: `tests/test_api.py` (`send_variant_keeps_stop_sequence...`, `vehicle_capacity_change...`), `tests/test_ltl.py` (`idle_days_are_charged_only...`).
 
 - **Użyteczność Kalkulatora (przegląd)**: menu w tabeli (wiersz „Więcej”, „Eksport”, „Kolumny”) rysuje `web/src/PopMenu.tsx` w `document.body` - menu wewnątrz komórki
-  (`.popover` w `td`) ucina przewijana tabela, a na ekranie dotykowym nie ma `mouseleave`; `PopMenu` zamyka Esc, kliknięcie poza nim, przewinięcie i zmiana rozmiaru okna. Układ domyślny
+  (`.popover` w `td`) ucina przewijana tabela, a na ekranie dotykowym nie ma `mouseleave`; `PopMenu` zamyka Esc, kliknięcie poza nim i wyjechanie przycisku poza ekran; przy przewijaniu podąża za przyciskiem (zamykanie przy każdym przewinięciu psuło menu na telefonie, bo tabela przewija się po kliknięciu). Układ domyślny
   ma 27 kolumn (3350 px), więc marża i koszty są za prawą krawędzią - „Widok” ma gotowe układy (`PRESETS` w `RoutesTable.tsx`: „Marża i koszty”, „Płatności”; suma szerokości kolumn
   musi mieścić się w ok. 1300 px, pilnuje tego test). Arkusz trasy niesie `assumptions` (stawki, z których policzono koszty) i `start` (własny / koniec poprzedniej trasy / baza), a
   „Podsumowanie” w szufladzie je pokazuje. Przyciski wyszarzone muszą mówić dlaczego (`title` + zdanie obok), a kontrolki mają nazwy dla czytników ekranu (`aria-label`: strzałki
   rozwijania, pola edycji w komórkach). Liczba mnoga: `plural` z `format.ts` (zwraca samą formę, liczbę dopisz przed nią). Test: `tests/e2e/test_usability.py`.
+
+- **Narzędzia trasy w Kalkulatorze** (`ltl/route_order.py`, `ws_service.optimize_stops/suggest_orders`, `SuggestDialog.tsx`, `CostsDialog.tsx`, `PlaceEditor.tsx`): **„Optymalizuj trasę”**
+  (przycisk w „Przebieg trasy” i pozycja menu trasy; `POST /api/variants/{id}/optimize` tylko PROPONUJE `order` + `version`, front zapisuje przez `PUT /stops` z kontrolą wersji i „Cofnij”): kandydatów daje
+  `route_order.best_orders` (macierz: linia prosta x `ROAD_FACTOR`; do 6 zleceń pełne przeszukiwanie z odcinaniem, więcej - lokalne poprawianie; załadunek przed rozładunkiem, limit LDM/t, **punkty
+  dodatkowe `W` zostają na swoich pozycjach**), a wybiera `optimize_stops` po prawdziwych trasach (zysk, przy oknach czasowych także mieszczenie się w terminach) - bez poprawy odpowiada „już najlepsza”.
+  **„Znajdź doładunek do tej trasy”** (`GET /api/variants/{id}/suggest`): zlecenia z puli (poza już zajętymi na trasach trybu pracy, w limicie objazdu, naczepy i `s_gap` dni od załadunków trasy), najtańsze
+  wstawienie L i U w środek kolejności (`route_order.cheapest_insertion`), dla ~10 najlepszych prawdziwy zysk po dołożeniu (`delta_profit`, `add_km`, `worsens_windows`); „Dodaj” = `POST /orders` z
+  `insert: {order_id, load_at, unload_at}` (`workspace.insert_order`), z `Cofnij`. **„Koszty…”** (przycisk w nagłówku Kalkulatora): te same pola kosztów i czasu co w Symulatorze (`Field` z `SettingsPanel`,
+  `useSimSettings`), autozapis, po zapisie odświeżenie tras/mapy/porównań/podpowiedzi. **Edycja wartości zleceń w tabeli**: LDM, waga, km, daty i miejsca (`Col.data` / `Col.place` w `columns.ts`) zapisują się
+  od razu przez `PATCH .../orders/{id}/data` (`ctx.onEditData`: serwer ustala położenie od nowa, czyści punkty pośrednie, trasa się przelicza; „Cofnij” przywraca poprzednie wartości); w Symulatorze
+  kody (kraj, kod, miejscowość) edytuje się w tabeli zleceń (`onEditMany` = jedna zmiana, jedno przeliczenie). Testy: `tests/e2e/test_route_tools.py`, `tests/test_ltl.py` (`route_order_*`), `tests/test_api.py` (`optimize_stops`, `suggest_orders`).
 
 ## Struktura
 - `app.py` - tylko router: logowanie kontami (`ltl.accounts`), CSS i jedna strona (`st.navigation` z ukrytym menu). Nie dodawaj tu logiki.
