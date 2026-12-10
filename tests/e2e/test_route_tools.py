@@ -32,7 +32,8 @@ def test_optimize_route_reorders_stops_and_can_be_undone(make_stack, page):
     assert poll(lambda: s.fleet()[0]["row"]["Km"] < km0 - 500, timeout=30)
     page.get_by_role("button", name="Cofnij").last.click()                                  # Cofnij przywraca dokładnie poprzednią kolejność
     assert poll(lambda: _kinds(s, var) == [("L", "T1"), ("U", "T1"), ("L", "T2"), ("U", "T2")], timeout=30)
-    page.get_by_role("button", name="Optymalizuj trasę").click()
+    page.get_by_text(re.compile("Cofnięto: kolejność punktów")).wait_for()                   # interfejs ma już nową wersję trasy (sam zapis w bazie to za wcześnie:
+    page.get_by_role("button", name="Optymalizuj trasę").click()                            # przy obciążonym komputerze front odmówiłby zapisu na starej wersji)
     assert poll(lambda: [k for k, _ in _kinds(s, var)] == ["L", "L", "U", "U"], timeout=30)
     page.get_by_role("button", name="Optymalizuj trasę").click()                            # już najlepsza kolejność: komunikat, bez zmian
     page.get_by_text(re.compile("już najlepsza")).wait_for()
