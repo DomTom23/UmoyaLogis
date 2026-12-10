@@ -134,6 +134,7 @@ export default function App() {
       qc.invalidateQueries({ queryKey: ["vehicles"] });
       qc.invalidateQueries({ queryKey: ["map"] });
       qc.invalidateQueries({ queryKey: ["compare"] });
+      qc.invalidateQueries({ queryKey: ["pool"] });                 // edycje zleceń wracają też na listę zleceń (pula), a dodane zlecenia znikają z podpowiedzi
     }
   }, [qc, toast]);
 
@@ -222,7 +223,7 @@ export default function App() {
   const ctx = useMemo(() => config.data && ({
     config: config.data,
     onEdit: (row: TRow, field: string, value: string | number | boolean | null) =>
-      mutate(row.route, (v) => api.editOrders(row.route.variant_id, v, [{ order_id: row.orderId, [field]: value }], scope)),
+      mutate(row.route, (v) => api.editOrders(row.route.variant_id, v, [{ order_id: row.orderId, [field]: value }], scope, effFmt)),
     onEditData: (row: TRow, fields: Record<string, string | number | null>) => {
       const r = row.route, oid = row.orderId!;
       const before = r.orders.find((x) => x.id === oid) ?? {};

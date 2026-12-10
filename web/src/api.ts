@@ -85,8 +85,8 @@ export const api = {
     req<{ variant_id: number }>("POST", `/api/routes/${rid}/variants` + q({ scope }), { copy_from: copyFrom }),
   activate: (rid: number, variantId: number) => req("POST", `/api/routes/${rid}/activate`, { variant_id: variantId }),
   deleteVariant: (id: number) => req("DELETE", `/api/variants/${id}`),
-  editOrders: (id: number, version: number, edits: Record<string, unknown>[], scope: Scope) =>
-    req<{ version: number }>("PATCH", `/api/variants/${id}/orders` + q({ scope }), { version, edits }),
+  editOrders: (id: number, version: number, edits: Record<string, unknown>[], scope: Scope, fmt?: string) =>
+    req<{ version: number }>("PATCH", `/api/variants/${id}/orders` + q({ scope }), { version, edits, format: fmt || null }),     // format: lista zleceń, na którą wrócą zmiany
   addOrders: (id: number, version: number, orderIds: string[], manual: Record<string, unknown>[], fmt: string, scope: Scope,
               stops?: { kind: string; order_id: string }[], insert?: { order_id: string; load_at: number; unload_at: number },
               start?: { country: string; postal: string; city: string } | null, startAt?: string | null) =>

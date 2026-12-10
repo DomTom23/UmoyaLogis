@@ -355,8 +355,16 @@ class WorkspaceService:
                          "pay_term_days": int, "cancelled": bool, "note": str}
 
     def edit_orders(self, variant_id: int, version: int, edits: list[dict], user: str) -> int:
+        return self.edit_orders_synced(variant_id, version, edits, user)[0]
+
+    def edit_orders_synced(self, variant_id: int, version: int, edits: list[dict], user: str, ctx: WsCtx | None = None) -> tuple[int, dict]:
+        """Edycja pól zleceń (zleceniodawca, cena, dyspozytor, płatności…) z kontrolą wersji. Zwraca (nowa wersja, ``{"pool": bool, "workspace": bool}``):
+        zmiany wspólnych pól zapisują się też na liście zleceń (patrz ``sync_order_lists``)."""
+        changes: list[tuple[dict, dict]] = []
+
         def mutate(plan: dict) -> None:
             by_id = {o["id"]: o for o in plan["orders"]}
+            before = {i: dict(by_id[i]) for i in {ed.get("order_id") for ed in edits} if i in by_id}
             for ed in edits:
                 o = by_id.get(ed.get("order_id"))
                 if o is None:
@@ -367,7 +375,71 @@ class WorkspaceService:
                             o["price_estimated"], o["price_note"], o["price_rule"] = False, "", ""     # cena wpisana ręcznie: to już nie szacunek
                         o[k] = v
             plan["orders"] = [ws.clean_order(o) for o in plan["orders"]]
-        return self.edit_variant(variant_id, version, mutate, user)
+            after = {o["id"]: o for o in plan["orders"]}
+            changes.extend((before[i], after[i]) for i in before if i in after)
+        v = self.edit_variant(variant_id, version, mutate, user)
+        return v, self._sync_changes(ctx, changes)
+
+    # Pola zlecenia, które są też na liście zleceń (pula „Zlecenia z wyszukiwania” i wczytane oferty Symulatora): edycja ich w Kalkulatorze zapisuje się
+    # na stałe także tam. Płatności, dyspozytor, dodatkowe wynagrodzenie, anulowanie i uwaga są tylko w Kalkulatorze.
+    LIST_FIELDS = ("client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city",
+                   "load_date", "unload_date", "ldm", "weight_t", "price_eur", "distance_km")
+
+    def _sync_changes(self, ctx: WsCtx | None, changes: list[tuple[dict, dict]]) -> dict:
+        out = {"pool": False, "workspace": False}
+        for before, after in changes:
+            got = self.sync_order_lists(ctx, before, after)
+            out = {k: out[k] or got.get(k, False) for k in out}
+        return out
+
+    def sync_order_lists(self, ctx: WsCtx | None, before: dict, after: dict, fmt: str | None = None) -> dict:
+        """Przenosi zmiany wspólnych pól zlecenia (``LIST_FIELDS``) na listę zleceń, z której ono pochodzi: do puli i do stanu roboczego Symulatora.
+        Lista = format ustawień zapisany w zleceniu (``pool_fmt``), a dla starszych zleceń bieżący format. Wiersz musi mieć ten sam numer i te same
+        kody (sprzed zmiany) - numery zleceń powtarzają się między wczytaniami ofert, więc inne zlecenie o tym numerze zostaje nietknięte.
+        Zwraca ``{"pool": bool, "workspace": bool}`` (co zaktualizowano)."""
+        changed = [f for f in self.LIST_FIELDS if before.get(f) != after.get(f)]
+        list_fmt = after.get("pool_fmt") or before.get("pool_fmt") or fmt or (ctx.fmt if ctx else "")
+        if not changed or not list_fmt:
+            return {"pool": False, "workspace": False}
+
+        def common(row: dict) -> dict:
+            patch = {f: after[f] for f in changed}
+            for f in ("start_country", "end_country"):
+                if f in patch:
+                    patch[f] = str(patch[f] or "").upper()
+            if "load_date" in changed:                              # zmiana daty unieważnia okno godzinowe z oferty (tak samo jak w trasie)
+                patch["load_from"] = patch["load_to"] = None
+            if "unload_date" in changed:
+                patch["unload_from"] = patch["unload_to"] = None
+            return patch
+
+        def ws_patch(row: dict) -> dict:
+            patch = common(row)
+            for f in ("price_eur", "distance_km"):                  # 0 = brak wartości (w Symulatorze: „do negocjacji” / dystans szacowany)
+                if f in patch and not patch[f]:
+                    patch[f] = None
+            return patch
+
+        def pool_patch(row: dict) -> dict:
+            from .costs import profit
+            from .geo import ROAD_FACTOR, haversine_km
+            patch = common(row)
+            if "price_eur" in changed:                              # cena wpisana w trasie to już cena „z oferty”, a nie szacunek
+                patch.update(price_used_eur=after["price_eur"], price_kind="oferta", price_note="", price_rule="")
+            for side in ("start", "end"):
+                if f"{side}_country" in changed or f"{side}_postal" in changed:
+                    patch[f"{side}_lat"], patch[f"{side}_lon"] = after.get(f"{side}_lat"), after.get(f"{side}_lon")
+            if any(f in changed for f in ("start_country", "start_postal", "end_country", "end_postal")):
+                pts = [after.get(k) for k in ("start_lat", "start_lon", "end_lat", "end_lon")]
+                if None not in pts:                                 # odległość szacunkowa z nowych współrzędnych (jak w analizie)
+                    patch["distance_est_km"] = round(float(haversine_km(*pts)) * ROAD_FACTOR)
+            if ctx is not None and any(f in changed for f in ("price_eur", "distance_km", "start_country", "start_postal", "end_country", "end_postal")):
+                price = patch.get("price_used_eur", row.get("price_used_eur"))
+                dist = after.get("distance_km") or patch.get("distance_est_km", row.get("distance_est_km"))
+                patch["profit_single_eur"] = round(profit(float(price), float(dist), 2, ctx.cost)["profit"], 0) if price and dist else None
+            return patch
+        return {"pool": self.store.patch_pool_order(list_fmt, after["id"], before, pool_patch),
+                "workspace": self.store.patch_sim_workspace_order(list_fmt, after["id"], before, ws_patch)}
 
     def set_paid_sections(self, variant_id: int, version: int, sections: list[dict], user: str) -> int:
         clean = rsh.clean_paid_sections(sections)
@@ -651,20 +723,27 @@ class WorkspaceService:
                          "load_date", "unload_date", "ldm", "weight_t", "price_eur", "note", "extra_pay_eur", "distance_km")
 
     def update_order_data(self, ctx: WsCtx, variant_id: int, version: int, order_id: str, fields: dict, user: str) -> dict:
-        """Poprawia dane zlecenia (kody, daty, LDM, waga…). Zmiana kraju/kodu ustala współrzędne od nowa i czyści punkty pośrednie."""
+        """Poprawia dane zlecenia (kody, daty, LDM, waga…). Zmiana kraju/kodu ustala współrzędne od nowa i czyści punkty pośrednie.
+        Zmiany wspólnych pól zapisują się też na liście zleceń (``lists`` w odpowiedzi)."""
         result: dict = {}
+        changes: list[tuple[dict, dict]] = []
 
         def mutate(plan: dict) -> None:
             if not any(o["id"] == order_id for o in plan["orders"]):
                 raise ValueError("Nie ma takiego zlecenia w wariancie.")
             rows = []
+            before = None
             for o in plan["orders"]:
                 if o["id"] == order_id:
+                    before = dict(o)
                     o = {**o, **{k: v for k, v in fields.items() if k in self.ORDER_DATA_FIELDS}}
                 rows.append(o)
             result.update(ws.update_orders(plan, rows, geocode=ctx.geocode))
+            after = next((o for o in plan["orders"] if o["id"] == order_id), None)
+            if before is not None and after is not None:
+                changes.append((before, after))
         v = self.edit_variant(variant_id, version, mutate, user)
-        return {"version": v, **result}
+        return {"version": v, **result, "lists": self._sync_changes(ctx, changes)}
 
     def clear_variant(self, variant_id: int, version: int, user: str) -> int:
         def mutate(plan: dict) -> None:

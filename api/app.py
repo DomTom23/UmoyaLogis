@@ -564,12 +564,15 @@ def variant_map(variant_id: int, request: Request, fmt: str | None = None):
 class OrderEdits(BaseModel):
     version: int
     edits: list[dict]
+    format: str | None = None
 
 
 @app.patch("/api/variants/{variant_id}/orders", dependencies=[Depends(auth)])
 def edit_orders(variant_id: int, b: OrderEdits, request: Request, scope: Scope = Depends()):
     _guard_variant(variant_id, request)
-    return {"version": service().edit_orders(variant_id, b.version, b.edits, scope.user or "—")}
+    svc = service()
+    version, lists = svc.edit_orders_synced(variant_id, b.version, b.edits, scope.user or "—", svc.ctx(b.format))
+    return {"version": version, "lists": lists}
 
 
 class PaidBody(BaseModel):
@@ -775,7 +778,7 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
         datetime.fromisoformat(b.start_at)
     wanted = {oid: n for n, oid in enumerate(b.order_ids)}
     rows = sorted((r for r in svc.store.get_pool(ctx.fmt)[0] if r.get("id") in wanted), key=lambda r: wanted[r["id"]])      # kolejność jak w prośbie (np. załadunków wariantu)
-    rows = [{**r, "price_eur": r.get("price_used_eur") or r.get("price_eur"), "dispatcher": scope.user,
+    rows = [{**r, "price_eur": r.get("price_used_eur") or r.get("price_eur"), "dispatcher": scope.user, "pool_fmt": ctx.fmt,       # skąd zlecenie: edycje wrócą na tę listę
              "price_estimated": r.get("price_kind") == "szacunek",           # cena szacunkowa z Symulatora zostaje oznaczona także w trasie
              "price_note": r.get("price_note") or "" if r.get("price_kind") == "szacunek" else "",
              "price_rule": r.get("price_rule") or "" if r.get("price_kind") == "szacunek" else ""} for r in rows]

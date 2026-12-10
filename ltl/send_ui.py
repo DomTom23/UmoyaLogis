@@ -53,6 +53,7 @@ def send_variant_ui(store: Store, variant, orders: pd.DataFrame, key: str, start
         plan = ws.from_variant(variant, orders, ws.new_plan(f"Wariant {' + '.join(variant.order_ids)}"), start_at=start_at)
         for o in plan["orders"]:
             o["dispatcher"] = o["dispatcher"] or user
+            o["pool_fmt"] = st.session_state.get("fmt_active", "")             # lista zleceń, z której pochodzi (edycje w Kalkulatorze wrócą na nią)
         try:
             if choice == 0:
                 store.create_route(scope, owner, vid, plan, by=user or "—")

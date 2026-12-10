@@ -498,6 +498,65 @@ def test_sim_estimate_cost_limit_and_pool_follow_the_latest_analysis(sim_client)
     assert {x["id"] for x in c.get("/api/pool").json()["orders"]} == {"E1"}
 
 
+def test_order_edits_in_the_calculator_are_saved_permanently_in_the_order_lists(sim_client):
+    """Zlecenie dodane z listy zleceń (pula Symulatora) i poprawione w Kalkulatorze (cena, zleceniodawca, LDM, waga, dystans, daty, kody) zostaje poprawione
+    na stałe także na tej liście: w puli i we wczytanych ofertach Symulatora. Pola tylko Kalkulatora (dyspozytor, płatności) tam nie trafiają,
+    a inne zlecenie o tym samym numerze (inne kody) zostaje nietknięte."""
+    c, store, vid = sim_client
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False}})
+    rows = _sim_rows()
+    store.save_sim_workspace("Domyślny", {"base": rows, "removed": ["X9"], "points": []})
+    c.post("/api/sim/analyze", json={"orders": rows, "online": False})
+    new = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    assert c.post(f"/api/variants/{new['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["A1"]}).status_code == 200
+    plan_order = store.get_variant(new["variant_id"])["data"]["orders"][0]
+    assert plan_order["pool_fmt"] == "Domyślny"                                          # zlecenie pamięta, z której listy pochodzi
+    rev0 = store.get_sim_workspace("Domyślny")["rev"] if store.get_sim_workspace("Domyślny").get("rev") else None
+    ver = c.get(f"/api/variants/{new['variant_id']}").json()["version"]
+
+    def pool(oid):
+        return next(r for r in c.get("/api/pool").json()["orders"] if r["id"] == oid)
+
+    def base(oid):
+        return next(r for r in store.get_sim_workspace("Domyślny")["base"] if r["id"] == oid)
+    # pola ze wspólnej listy + pola tylko Kalkulatora
+    r = c.patch(f"/api/variants/{new['variant_id']}/orders", json={"version": ver, "format": "Domyślny", "edits": [
+        {"order_id": "A1", "client": "Nowy Klient", "price_eur": 1700, "dispatcher": "Ola", "pay_status": "opłacone"}]})
+    assert r.status_code == 200 and r.json()["lists"] == {"pool": True, "workspace": True}
+    assert pool("A1")["client"] == "Nowy Klient" and pool("A1")["price_used_eur"] == 1700 and pool("A1")["price_eur"] == 1700 and pool("A1")["price_kind"] == "oferta"
+    assert base("A1")["client"] == "Nowy Klient" and base("A1")["price_eur"] == 1700
+    assert "dispatcher" not in base("A1") and "pay_status" not in base("A1") and pool("A1").get("dispatcher") in (None, "")
+    ws = store.get_sim_workspace("Domyślny")
+    assert ws["removed"] == ["X9"] and ws["rev"] and ws["rev"] != rev0                    # reszta stanu roboczego bez zmian, nowa wersja zapisu
+    assert pool("B2")["price_used_eur"] == 1200 and base("B2")["price_eur"] == 1200       # inne zlecenia nietknięte
+    # dane zlecenia: LDM, waga, dystans, daty i kod rozładunku (współrzędne i szacunkowy dystans liczone od nowa)
+    r = c.patch(f"/api/variants/{new['variant_id']}/orders/A1/data", json={
+        "version": r.json()["version"], "format": "Domyślny",
+        "fields": {"ldm": 7.5, "weight_t": 4.5, "distance_km": 1111, "load_date": "2026-12-11", "unload_date": "2026-12-14", "end_postal": "75002"}})
+    assert r.status_code == 200 and r.json()["lists"] == {"pool": True, "workspace": True}
+    for row in (pool("A1"), base("A1")):
+        assert row["ldm"] == 7.5 and row["weight_t"] == 4.5 and row["distance_km"] == 1111 and row["end_postal"] == "75002"
+        assert str(row["load_date"])[:10] == "2026-12-11" and str(row["unload_date"])[:10] == "2026-12-14"
+    assert pool("A1")["end_lat"] == 52.5 and pool("A1")["distance_est_km"] > 0 and pool("A1")["profit_single_eur"] is not None
+    # to samo zlecenie wpisane w trasie z inną treścią (ten sam numer, inne kody) nie rusza listy
+    other = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    c.post(f"/api/variants/{other['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": [], "manual": [
+        {"id": "B2", "client": "Obcy", "start_country": "DE", "start_postal": "99999", "end_country": "FR", "end_postal": "11111", "ldm": 2.0, "weight_t": 1.0, "price_eur": 100}]})
+    v2 = c.get(f"/api/variants/{other['variant_id']}").json()
+    r = c.patch(f"/api/variants/{other['variant_id']}/orders", json={"version": v2["version"], "format": "Domyślny", "edits": [{"order_id": "B2", "price_eur": 999, "client": "Zmieniony"}]})
+    assert r.json()["lists"] == {"pool": False, "workspace": False}
+    assert pool("B2")["price_used_eur"] == 1200 and pool("B2")["client"] == "Beta" and base("B2")["client"] == "Beta"
+    # starsze zlecenie bez znacznika pochodzenia: lista = bieżący format, o ile numer i kody się zgadzają
+    legacy = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    c.post(f"/api/variants/{legacy['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["B2"]})
+    plan = store.get_variant(legacy["variant_id"])["data"]
+    plan["orders"][0]["pool_fmt"] = ""
+    store.save_variant(legacy["variant_id"], plan, 2, "t")
+    vl = c.get(f"/api/variants/{legacy['variant_id']}").json()
+    r = c.patch(f"/api/variants/{legacy['variant_id']}/orders", json={"version": vl["version"], "format": "Domyślny", "edits": [{"order_id": "B2", "price_eur": 1350}]})
+    assert r.json()["lists"] == {"pool": True, "workspace": True} and pool("B2")["price_used_eur"] == 1350 and base("B2")["price_eur"] == 1350
+
+
 def test_sim_workspace_persists_per_format_and_tables(sim_client):
     c = sim_client[0]
     assert c.get("/api/sim/workspace").json() == {}                           # nic jeszcze nie wczytano
@@ -1021,7 +1080,10 @@ def test_estimated_price_is_kept_on_the_route_marked_exported_and_cleared_by_man
                           "price_used_eur": 300.0, "price_kind": "szacunek", "price_note": note, "price_rule": "krótka trasa do 300 km · 1–3,9 LDM"},
                          {"id": "Z2", "client": "N", "start_country": "DE", "start_postal": "20095", "end_country": "FR", "end_postal": "75001",
                           "start_lat": 53.5, "start_lon": 10.0, "end_lat": 48.8, "end_lon": 2.3, "ldm": 3.0, "weight_t": 3.0, "price_eur": 800.0,
-                          "price_used_eur": 800.0, "price_kind": "oferta", "price_note": "", "price_rule": ""}])
+                          "price_used_eur": 800.0, "price_kind": "oferta", "price_note": "", "price_rule": ""},
+                         {"id": "Z3", "client": "N", "start_country": "DE", "start_postal": "20095", "end_country": "FR", "end_postal": "75001",
+                          "start_lat": 53.5, "start_lon": 10.0, "end_lat": 48.8, "end_lon": 2.3, "ldm": 2.5, "weight_t": 3.0, "price_eur": 300.0,
+                          "price_used_eur": 300.0, "price_kind": "szacunek", "price_note": note, "price_rule": "krótka trasa do 300 km · 1–3,9 LDM"}])
     store.save_pool("Domyślny", pool)
     new = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
     assert c.post(f"/api/variants/{new['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["Z1", "Z2"]}).status_code == 200
@@ -1043,13 +1105,17 @@ def test_estimated_price_is_kept_on_the_route_marked_exported_and_cleared_by_man
     r = c.patch(f"/api/variants/{new['variant_id']}/orders", json={"version": r.json()["version"], "edits": [{"order_id": "Z1", "price_eur": 420}]})
     after = c.get(f"/api/variants/{new['variant_id']}").json()
     assert after["children"][0]["price_estimated"] is False and after["children"][0]["price_note"] == "" and after["estimated_orders"] == []
+    z1 = next(r for r in c.get("/api/pool").json()["orders"] if r["id"] == "Z1")                   # cena wpisana w trasie jest też na liście zleceń (na stałe)
+    assert z1["price_kind"] == "oferta" and z1["price_used_eur"] == 420 and z1["price_eur"] == 420 and z1["price_note"] == ""
     # to samo przez „Dane zleceń” (PATCH .../data)
     third = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
-    c.post(f"/api/variants/{third['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["Z1"]})
+    c.post(f"/api/variants/{third['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["Z3"]})
     v3 = c.get(f"/api/variants/{third['variant_id']}").json()
     assert v3["children"][0]["price_estimated"] is True
-    c.patch(f"/api/variants/{third['variant_id']}/orders/Z1/data", json={"version": v3["version"], "fields": {"price_eur": 350}})
+    c.patch(f"/api/variants/{third['variant_id']}/orders/Z3/data", json={"version": v3["version"], "fields": {"price_eur": 350}})
     assert c.get(f"/api/variants/{third['variant_id']}").json()["children"][0]["price_estimated"] is False
+    z3 = next(r for r in c.get("/api/pool").json()["orders"] if r["id"] == "Z3")
+    assert z3["price_kind"] == "oferta" and z3["price_used_eur"] == 350
 
 
 def test_optimize_stops_suggests_a_better_order_saves_with_version_check_and_is_stable(client):

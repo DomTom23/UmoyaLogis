@@ -822,6 +822,55 @@ class Store:
                       (owner, datetime.now().isoformat(timespec="seconds"), json.dumps(recs, ensure_ascii=False)))
         return len(recs)
 
+    @staticmethod
+    def _codes(row: dict) -> tuple:
+        """Kraje i kody załadunku i rozładunku zlecenia - to, po czym poznajemy, że wiersz listy to to samo zlecenie co w trasie (numery zleceń
+        powtarzają się między wczytaniami ofert, więc sam numer nie wystarcza)."""
+        g = lambda k: str(row.get(k) or "").strip()
+        return (g("start_country").upper(), g("start_postal"), g("end_country").upper(), g("end_postal"))
+
+    def patch_pool_order(self, owner: str, order_id: str, expect: dict, make_patch) -> bool:
+        """Poprawia jedno zlecenie w puli zleceń Symulatora (``pool_orders``) - np. po edycji w Kalkulatorze. ``expect`` = kody zlecenia sprzed zmiany
+        (wiersz musi mieć ten sam numer i kody), ``make_patch(wiersz) -> {pole: wartość}``. Zwraca, czy coś zmieniono."""
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT data FROM pool_orders WHERE owner=?", (owner,)).fetchone()
+            if not row:
+                return False
+            try:
+                recs = json.loads(row[0])
+            except ValueError:
+                return False
+            hit = next((r for r in recs if r.get("id") == order_id and self._codes(r) == self._codes(expect)), None)
+            if hit is None:
+                return False
+            hit.update(make_patch(hit))
+            c.execute("UPDATE pool_orders SET data=? WHERE owner=?", (json.dumps(recs, ensure_ascii=False), owner))
+        return True
+
+    def patch_sim_workspace_order(self, key: str, order_id: str, expect: dict, make_patch) -> bool:
+        """To samo dla wczytanych ofert stanu roboczego Symulatora (``base`` w ``sim_ws:<format>``): zmiana dostaje nowy ``rev``, więc otwarty Symulator
+        przyjmie ją po powrocie do okna (jeśli nie ma własnych niezapisanych zmian)."""
+        import uuid
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT value FROM meta WHERE key=?", (f"sim_ws:{key}",)).fetchone()
+            if not row:
+                return False
+            try:
+                data = json.loads(row[0])
+            except ValueError:
+                return False
+            base = data.get("base")
+            hit = next((r for r in base if isinstance(r, dict) and r.get("id") == order_id and self._codes(r) == self._codes(expect)), None) \
+                if isinstance(base, list) else None
+            if hit is None:
+                return False
+            hit.update(make_patch(hit))
+            data["rev"] = uuid.uuid4().hex
+            c.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(data, ensure_ascii=False, default=str), f"sim_ws:{key}"))
+        return True
+
     def get_pool(self, owner: str) -> tuple[list[dict], str]:
         with self._conn() as c:
             row = c.execute("SELECT data, saved_at FROM pool_orders WHERE owner=?", (owner,)).fetchone()
