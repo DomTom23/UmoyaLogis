@@ -440,7 +440,7 @@ class WorkspaceService:
         now = datetime.now().isoformat(timespec="seconds")
         record = arch.build_record(route, vehicle, sheet, plan, ctx.fmt, len(self.store.list_variants(route_id)), now, user)
         return self.store.finish_route(route_id, vrow["id"], user, ("draft", "active"), record, arch.build_orders(sheet, plan), sheet, plan,
-                                       sheet.get("assumptions"))
+                                       sheet.get("assumptions"), expected_version=vrow["version"])
 
     def done_routes(self, ctx: WsCtx, vehicle: dict, scope: str, owner: str) -> list[dict]:
         """Zakończone trasy auta, najnowsza pierwsza - z zamrożonych migawek archiwum (bez liczenia tras po drogach). Zakończona trasa bez migawki

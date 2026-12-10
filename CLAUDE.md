@@ -84,7 +84,7 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   przy przeciąganiu, wiersze punktów w szufladzie. **Pułapki**: bieżący ładunek czytaj `getDrag()` (nie ze stanu - `dragover` bywa szybszy niż rerender), a rerender po `dragstart` odkładaj
   (`setTimeout`), bo zmiana DOM w jego trakcie przerywa przeciąganie w Chromium; pasek „Nowa trasa” nie może przesuwać układu. **Cofnij** (przycisk w komunikacie i Ctrl+Z, stos do 10): dodanie
   z puli, usunięcie zlecenia (`DELETE .../orders/{oid}` zwraca `removed`, „Cofnij” dodaje je przez `manual`), przeniesienie (z `at`), kolejność tras i punktów (odwrócona permutacja `undoOrder`).
-  Wersje do odwróceń: `verOf`/`setVer` (świeżo z odpowiedzi serwera, nie ze starej listy). **Skróty**: `?` pomoc, `/` szukaj (`globalFilter` tabeli), `N` nowa trasa, `A` dodaj zlecenie, `1`-`4` zakładki,
+  Wersje do odwróceń: `verOf`/`setVer` (świeżo z odpowiedzi serwera, nie ze starej listy). **Skróty**: `?` pomoc, `/` szukaj (`globalFilter` tabeli), `N` nowa trasa, `A` dodaj zlecenie, `1`-`5` zakładki,
   poza polami tekstowymi. Test: `tests/e2e/test_kalkulator_dnd.py` (Playwright `drag_to` wysyła zdarzenia bardzo szybko - dobry test odporności).
 - **Edycje zleceń wracają na listę zleceń** (`WorkspaceService.sync_order_lists`, `edit_orders_synced`, `update_order_data`): zmiana wspólnych pól zlecenia w Kalkulatorze (`LIST_FIELDS`: zleceniodawca, cena, LDM,
   waga, dystans, daty, kraje/kody/miejscowości) zapisuje się na stałe w puli („Zlecenia z wyszukiwania”, z ceną „oferta”, współrzędnymi i zyskiem pojedynczego zlecenia przeliczonymi) i we wczytanych ofertach stanu
@@ -97,6 +97,30 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   dodatki, opis, termin płatności z karty), trafia do formularza (wspólnego z „Ręcznie”: dodatkowo km, termin płatności, uwaga, opis, okna), a brakujące (`missing`: zleceniodawca, fracht, daty) są podświetlone
   („dopisz”). Kilka ofert w tekście = wybór. **Ctrl+V poza polami** (`App.tsx`) otwiera okno z wklejoną ofertą, ale tylko gdy parser ją rozpozna. Numeru z giełdy nie przenosimy (zlecenie dostaje M1, M2…). Test:
   `tests/test_api.py` (`exchange_offer_is_read...`), `tests/e2e/test_exchange_paste.py`.
+- **Statusy tras i archiwum** (`routes.status` = `draft` / `active` / `done`, UI: **Robocze / W trakcie / Zakończone**; `ltl/storage.py`, `ltl/archive.py`, `ws_service.py`, `web/src/RoutesTable.tsx`, `StatusDialog.tsx`, `ArchiveTab.tsx`):
+  **Lista** (po wyborze auta) to trzy sekcje jednej tabeli - robocze u góry (białe, jak dotąd), w trakcie (jasna zieleń), zakończone (ciemniejsza zieleń, zwinięte domyślnie, zapamiętane w `localStorage` `ltl_sections`);
+  wspólne kolumny, filtry, sortowanie i widoki, ale każda sekcja ma własną tabelę react-table (`Section` w `RoutesTable.tsx`, wspólny nagłówek to tabela bez wierszy), stronicowanie i rozwinięcia (`rows.defaultExpanded`; ręczne
+  zmiany w `toggled` po id wiersza). **Trasa robocza**: po rozwinięciu wiersz „Warianty trasy” (`row-vhead`: **Porównaj warianty** zaraz pod trasą, „Nowy wariant (kopia wybranego)”, „Pusty wariant”), potem wiersze wariantów
+  (`row-variant`: ⭐ = wybrany, **nazwa edytowana w komórce** - `PUT /api/variants/{id}/label` bez wersji planu, więc `variant_sheet` nadpisuje `label` świeżą wartością z bazy mimo pamięci arkuszy) i ich zlecenia; arkusze
+  niewybranych wariantów dochodzą z `GET /api/routes/{id}/compare` (`useQueries` w `App.tsx`, wiersz pokazuje „liczenie…”, dopóki ich nie ma). **W trakcie / zakończona**: jeden wariant (wybrany), zlecenia od razu pod wierszem trasy,
+  reszta wariantów jest **schowana, nie usunięta** (`variants_hidden`; wracają po cofnięciu do roboczych). Przejścia (`POST /api/routes/{id}/status` `{status, variant_id?, force?}`; w wierszu ▶ rozpocznij, ✓ zakończ, ↺ wznów; menu „Więcej”):
+  draft -> active (`start_route`, wybór wariantu, pusta trasa odrzucona), active/draft -> done (`finish_route`), done -> active/draft (`reopen_route`, trasa wypada z archiwum), active -> draft. `Store.set_route_status/finish_route` są atomowe
+  (`StatusConflict` przy zmienionym statusie), trasa po zmianie statusu ląduje na końcu swojej grupy (`seq`).
+  **Kolejność jazdy auta** (`CHAIN_ORDER`, `Store.list_routes`): zakończone -> w trakcie -> robocze, w grupie wg `seq`; na niej opiera się start kolejnej trasy (koniec poprzedniej), niezależnie od kolejności na ekranie.
+  Kolejność tras (`move`/`reorder`) działa tylko w obrębie statusu (`reorder_route` liczy indeks wśród tras o tym samym statusie). **Blokady** (`WorkspaceService.check_editable`, wyjątek `Locked` -> 409 `code: "locked"`): zakończona jest
+  zamrożona (zmieniają się tylko `arch.DONE_EDITABLE` = status i termin płatności, dyspozytor, uwaga zlecenia - w komórkach tabeli; reszta komórek jest tylko do odczytu), w trasie w trakcie edytuje się tylko wybrany wariant, warianty
+  dodaje/usuwa/wybiera się tylko w roboczej (`add_variant`, `delete_variant`, `activate_variant`; `Store.add_variant` też odmawia), zakończonej nie usuwa się (najpierw „Wznów”). Nowe miejsca zapisu planu zawsze przez `edit_variant`.
+  **Zamrożona migawka**: `finish_route` liczy arkusz wariantu ostatni raz (start wg poprzednio zakończonych tras) i zapisuje `sheet` + `plan` w `archive_routes`; `fleet()` pomija zakończone, `done_routes` / `GET /api/vehicles/{vid}/done` czytają migawki
+  (bez Valhalli i bez wpływu późniejszych zmian stawek), `variant_sheet` zakończonej też oddaje migawkę; poprawka płatności zakończonej trasy (`_sync_done`) nanosi zmianę na migawkę (`archive.patch_payments`) i archiwum. Gdy trasy nie dało się
+  wyznaczyć po drogach (odcinki linią prostą / brak danych), zakończenie wymaga potwierdzenia (`NeedsForce` -> 409 `code: "routing"`, przycisk „Zakończ mimo to”, `routing_ok = 0` w archiwum). Zakończone nie wchodzą do `used_order_ids`
+  (numery zleceń powtarzają się między wczytaniami ofert), `routes_overview` liczy `n_routes` (robocze + w trakcie) i `n_done` osobno, Excel auta zawiera też zakończone (kolumna „Status” w „Podsumowaniu”, w CSV widoku status jest ostatnią kolumną).
+  **Archiwum** (do dalszych analiz; tabele `archive_routes` = jedna trasa na wiersz z kosztami, km, marżą, założeniami i znacznikami jakości, `archive_orders` = jedno zlecenie na wiersz z kosztem i marżą zlecenia, płatnościami;
+  `ltl/archive.py`: `build_record`, `build_orders`, `totals`, eksport): `GET /api/archive?vehicle_id&date_from&date_to&orders` (tryb pracy jak reszta: grupowe / osobiste), `/api/archive/export.xlsx` (arkusze Trasy, Zlecenia, Założenia, Informacje) i
+  `/api/archive/export.csv?kind=routes|orders` (średniki, BOM); zakładka **Archiwum** w Kalkulatorze (klawisz 5) z filtrami (auto, daty zakończenia, tekst), sumami i przełącznikiem Trasy/Zlecenia. Wznowienie albo usunięcie trasy kasuje jej wpis.
+  Symulator: `SendDialog` ma „Dodaj jako: Nowa trasa / Nowy wariant w trasie X” (`GET /api/vehicles/{vid}/routes?status=draft` - lekka lista bez liczenia), Streamlit (`send_ui`) wysyła tylko do tras roboczych. `selected` w `/fleet` zostaje w API, ale front go
+  nie używa (wiersz trasy zawsze pokazuje wariant wybrany ⭐; podgląd innych to wiersze wariantów, „Wybierz wariant” w porównaniu = `POST /routes/{id}/activate`). Testy: `tests/test_route_status.py` (blokady, migawka, archiwum, eksport, łańcuch tras),
+  `tests/e2e/test_route_status.py` (sekcje i odcienie, start/zakończ/wznów, lista wariantów, archiwum, wysyłka do istniejącej trasy), `test_layout.py` (sekcje, archiwum, okno zakończenia). Testy przeciągania ustawiają wyższe okno (wiersze wariantów
+  wydłużają listę, a cel upuszczenia na dolnej krawędzi okna bywa nieosiągalny dla Playwrighta).
 - **Widoki tabeli** (`table_views`, `/api/views`): kolumny, filtry, sortowanie, rozmiar strony zapisane per konto (w trybie otwartym per imię),
   jeden widok startowy. **Eksport**: `GET /api/vehicles/{id}/export.xlsx` (`ltl/export.py`: arkusze „Trasy i zlecenia”, „Podsumowanie”,
   „Płatne odcinki”) i CSV bieżącego widoku po stronie przeglądarki.
@@ -105,7 +129,7 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
 - **Zakładka „Zlecenia z wyszukiwania”** (`OffersTab.tsx`): cała pula z Symulatora (`/api/pool`, tylko oferty spełniające warunki) z filtrami
   i sortowaniem; „Dodaj” jedno kliknięcie do wybranej trasy (przez kolejkę `mutate`) albo do nowej. **Porównanie wariantów**
   (`CompareDialog.tsx`, `GET /api/routes/{id}/compare` = arkusze wszystkich wariantów trasy): tabela z najlepszym/najsłabszym w wierszu,
-  zalety i wady, wykresy; otwierane z menu trasy i z panelu szczegółów.
+  zalety i wady, wykresy; otwierane z wiersza „Warianty trasy” (przycisk „Porównaj warianty”), z menu trasy i z panelu szczegółów; „Wybierz wariant” ustawia ⭐ (`/activate`).
 - **Edytor przebiegu trasy** (`RouteEditor.tsx`, okno z mapą jednej trasy; otwierany z menu trasy, z panelu „Przebieg trasy” i z zakładki Mapa):
   jak w Symulatorze - przeciągnięcie fragmentu linii na inną drogę dodaje punkt pośredni (`/vias`), po czym trasa i koszty przeliczają się
   od razu; punkty przesuwa się przeciągnięciem, usuwa dwuklikiem/PPM; „Przelicz trasę ponownie” (`POST /variants/{id}/recalc`) czyści

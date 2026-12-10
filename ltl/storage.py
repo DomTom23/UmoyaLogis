@@ -285,7 +285,11 @@ class Store:
             for col, ddl in (("status", "TEXT NOT NULL DEFAULT 'draft'"), ("started_at", "TEXT"), ("finished_at", "TEXT"),
                              ("finished_by", "TEXT NOT NULL DEFAULT ''")):
                 if col not in have:
-                    c.execute(f"ALTER TABLE routes ADD COLUMN {col} {ddl}")
+                    try:
+                        c.execute(f"ALTER TABLE routes ADD COLUMN {col} {ddl}")
+                    except sqlite3.OperationalError as e:                    # drugi proces (Streamlit i API startują razem) zdążył pierwszy
+                        if "duplicate column" not in str(e).lower():
+                            raise
 
         self._migrate_plans_to_routes()
 
@@ -938,9 +942,10 @@ class Store:
                       [[int(route_id)] + [o.get(k) for k in self.ARCHIVE_ORDER_COLS] for o in orders])
 
     def finish_route(self, route_id: int, variant_id: int, by: str, expect: tuple[str, ...], record: dict, orders: list[dict], sheet: dict,
-                     plan: dict, assumptions: dict | None = None) -> dict:
+                     plan: dict, assumptions: dict | None = None, expected_version: int | None = None) -> dict:
         """Kończy trasę: status „zakończona” z wybranym wariantem końcowym i zapis do archiwum (rekord trasy, jej zlecenia i zamrożona migawka
-        ``sheet`` + ``plan``) w jednej transakcji. ``record`` musi mieć ``finished_at``; ``expect`` = dozwolone dotychczasowe statusy."""
+        ``sheet`` + ``plan``) w jednej transakcji. ``record`` musi mieć ``finished_at``; ``expect`` = dozwolone dotychczasowe statusy;
+        ``expected_version`` = wersja wariantu, z której policzono migawkę (inna wersja = ``PlanConflict``: ktoś zmienił plan w trakcie liczenia)."""
         now = record.get("finished_at") or datetime.now().isoformat(timespec="seconds")
         with self._conn() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -950,8 +955,13 @@ class Store:
             scope, owner, vehicle_id, current, started = row
             if current not in expect:
                 raise StatusConflict(current)
-            if c.execute("SELECT 1 FROM variants WHERE id=? AND route_id=?", (int(variant_id), int(route_id))).fetchone() is None:
+            vr = c.execute("SELECT id, route_id, label, data, version, updated_at, updated_by FROM variants WHERE id=? AND route_id=?",
+                           (int(variant_id), int(route_id))).fetchone()
+            if vr is None:
                 raise ValueError("Ten wariant nie należy do trasy.")
+            if expected_version is not None and vr[4] != expected_version:
+                raise PlanConflict({"id": vr[0], "route_id": vr[1], "label": vr[2], "data": json.loads(vr[3]), "version": vr[4],
+                                    "updated_at": vr[5], "updated_by": vr[6]})
             c.execute("UPDATE routes SET status='done', active_variant_id=?, finished_at=?, finished_by=?, seq=?, updated_at=? WHERE id=?",
                       (int(variant_id), now, by, self._end_of_chain(c, scope, owner, vehicle_id), now, int(route_id)))
             self._write_archive(c, route_id, {**record, "started_at": started, "finished_at": now, "finished_by": by}, orders, sheet, plan, assumptions)

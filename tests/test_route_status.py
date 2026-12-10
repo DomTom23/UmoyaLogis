@@ -374,3 +374,22 @@ def test_status_change_is_checked_against_the_current_state(client):
     assert _status(c, rid, "done").status_code == 409                                                     # już zakończona
     assert _status(c, rid, "bogus").status_code == 422
     assert _status(c, 99999, "active").status_code == 404                                                 # nieistniejąca trasa
+
+
+def test_finish_refuses_a_snapshot_when_the_plan_changed_meanwhile(client):
+    c, store, vid = client
+    svc = api_app.service()
+    route = _fleet(c, vid)[0]
+    real = svc.base_sheet
+
+    def racing(ctx, vehicle, rt, vrow, prev):
+        sheet = real(ctx, vehicle, rt, vrow, prev)
+        row = store.get_variant(vrow["id"])
+        store.save_variant(vrow["id"], row["data"], row["version"], "Ola")                # ktoś zapisał plan, gdy liczyliśmy arkusz
+        return sheet
+    svc.base_sheet = racing
+    r = _status(c, route["route_id"], "done")
+    assert r.status_code == 409 and r.json()["code"] == "conflict"                         # migawka nie odpowiada zapisanemu planowi - nie trafia do archiwum
+    assert store.get_route(route["route_id"])["status"] == "draft" and c.get("/api/archive").json()["routes"] == []
+    svc.base_sheet = real
+    assert _status(c, route["route_id"], "done").status_code == 200                        # ponowna próba po odświeżeniu przechodzi

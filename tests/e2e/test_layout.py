@@ -32,9 +32,17 @@ def test_workspace_has_no_clipped_text_or_horizontal_scroll(make_stack, browser)
             p.wait_for_timeout(350)
             problems.extend(f"{w}px {name}: {x}" for x in p.evaluate(OVERFLOW_JS))
         check("lista")
-        for tab in ("Zlecenia z wyszukiwania", "Kalendarz", "Mapa", "Lista"):
-            p.get_by_role("button", name=tab).click()
+        for tab in ("Zlecenia z wyszukiwania", "Kalendarz", "Mapa", "Archiwum", "Lista"):
+            p.locator(".tabs").get_by_role("button", name=tab).click()
             check(tab)
+        p.locator("tbody.sec-head button.chev").last.click()                 # sekcja „Zakończone” zwinięta/rozwinięta
+        check("sekcje")
+        p.locator("tr.row-route").first.get_by_title("Więcej").click()        # okno zakończenia trasy: układ i Esc
+        p.get_by_role("button", name="Zakończ trasę (zamroź liczby i zapisz w archiwum)").click()
+        p.get_by_role("dialog", name="Zakończ trasę").wait_for()
+        check("zakończenie trasy")
+        p.keyboard.press("Escape")
+        p.get_by_role("dialog", name="Zakończ trasę").wait_for(state="hidden")
         p.get_by_title("Szczegóły trasy").first.click()
         p.wait_for_selector(".drawer")
         for t in ("Podsumowanie", "Przebieg trasy", "Dane zleceń", "Ustawienia"):

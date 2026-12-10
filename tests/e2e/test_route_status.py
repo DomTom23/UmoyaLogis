@@ -48,6 +48,10 @@ def test_three_sections_start_finish_pay_and_resume(make_stack, page):
     assert [r["route_id"] for r in s.fleet()] == [second["route_id"]]
     page.wait_for_selector("tbody.sec-body.st-done", state="detached")                              # sekcja zakończonych jest zwinięta
     assert "1" in page.locator("tbody.sec-head.st-done .sec-count").inner_text()
+    page.get_by_label("Szukaj w trasach i zleceniach").fill("Knubben")                              # wyszukiwanie otwiera same sekcje z wynikami, także zwiniętą „Zakończone”
+    page.wait_for_selector("tbody.sec-body.st-done tr.row-route")
+    page.get_by_label("Szukaj w trasach i zleceniach").fill("")
+    page.wait_for_selector("tbody.sec-body.st-done", state="detached")
     page.get_by_role("button", name="Rozwiń sekcję Zakończone").click()
     done_row = page.locator("tbody.sec-body.st-done tr.row-route")
     done_row.wait_for()

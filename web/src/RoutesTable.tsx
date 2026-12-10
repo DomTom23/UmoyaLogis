@@ -135,7 +135,7 @@ function Section(p: SectionProps) {
   };
   const toggleRow = (id: string, now: boolean) => shared.setToggled((t) => ({ ...t, [id]: !now }));
 
-  const shown = open && (!searching || filteredTop > 0);
+  const shown = searching ? filteredTop > 0 : open;                  // przy wyszukiwaniu sekcje z wynikami otwierają się same (też zwinięta „Zakończone”)
   const total = rows.length;
   const from = filteredTop === 0 ? 0 : page * shared.pageSize + 1, to = Math.min(filteredTop, (page + 1) * shared.pageSize);
   return (
@@ -211,8 +211,8 @@ function Section(p: SectionProps) {
                                 title={t.route.variants.length < 2 ? "Trasa ma jeden wariant - dodaj drugi, aby je porównać" : "Zalety i wady wariantów tej trasy: tabela i wykresy"}>
                           <GitCompare size={13} /> Porównaj warianty</button>
                         <button className="btn-sm" onClick={() => p.variants!.onNew(t.route.route_id, t.route.active_variant_id)} title="Nowy wariant jako kopia wybranego (⭐) - zmienisz w nim zlecenia lub kolejność"><Plus size={13} /> Nowy wariant (kopia wybranego)</button>
-                        <button className="btn-sm" onClick={() => p.variants!.onNew(t.route.route_id, null)} title="Pusty wariant - dodasz do niego zlecenia z listy wyszukiwania">Pusty wariant</button>
-                        <span className="small muted vhead-tip">⭐ = wariant wybrany · kliknij nazwę wariantu, aby ją zmienić · warianty możesz też wysłać z Symulatora</span>
+                        <button className="btn-sm" onClick={() => p.variants!.onNew(t.route.route_id, null)} title="Pusty wariant - dodasz do niego zlecenia z listy wyszukiwania (warianty możesz też wysłać z Symulatora)">Pusty wariant</button>
+                        <span className="small muted vhead-tip">⭐ = wariant wybrany · kliknij nazwę, aby ją zmienić</span>
                       </div>
                     </td>
                   </tr>
