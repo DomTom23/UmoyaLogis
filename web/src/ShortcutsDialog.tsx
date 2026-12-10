@@ -3,10 +3,12 @@ import { X } from "lucide-react";
 
 const KEYS: [string, string][] = [
   ["?", "Ta lista skrótów"], ["/", "Szukaj w trasach i zleceniach"], ["N", "Nowa trasa"], ["A", "Dodaj zlecenie"],
-  ["1 … 4", "Lista · Zlecenia z wyszukiwania · Kalendarz · Mapa"], ["Ctrl + Z", "Cofnij ostatnią zmianę (dodanie, usunięcie, przeniesienie, kolejność)"],
+  ["1 … 5", "Lista · Zlecenia z wyszukiwania · Kalendarz · Mapa · Archiwum"], ["Ctrl + Z", "Cofnij ostatnią zmianę (dodanie, usunięcie, przeniesienie, kolejność)"],
   ["Esc", "Zamknij okno albo szufladę"],
 ];
 const TIPS = [
+  "Trasa przechodzi przez trzy statusy: robocza (plan z wariantami) → w trakcie (jedzie wybrany wariant, nadal edytowalny) → zakończona (liczby zamrożone, zapis w archiwum). Przyciski ▶ i ✓ są w wierszu trasy.",
+  "W trasie roboczej rozwiń strzałkę: zobaczysz listę wariantów (kliknij nazwę, aby ją zmienić, ⭐ wybiera wariant) i przycisk „Porównaj warianty”.",
   "Przeciągnij uchwyt ⠿ zlecenia na inną trasę, żeby je przenieść; upuść na pasek „Nowa trasa”, żeby utworzyć trasę.",
   "Przeciągnij uchwyt ⠿ trasy na inną trasę, żeby zmienić kolejność tras (przy wyłączonym sortowaniu i filtrach).",
   "W „Zlecenia z wyszukiwania” przeciągnij wiersz (albo zaznaczone) na kartę trasy po prawej - zlecenia zostaną dodane.",

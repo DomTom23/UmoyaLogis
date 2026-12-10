@@ -10,6 +10,7 @@ def ids(s, vid=1):
 
 
 def open_list(page, s):
+    page.set_viewport_size({"width": 1650, "height": 1500})                 # lista ma wiersze wariantów - wyższy ekran, żeby cele upuszczania nie leżały na brzegu okna
     page.goto(s.api_url + "/")
     page.wait_for_selector("tr.row-route")
 

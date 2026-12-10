@@ -4,7 +4,7 @@ import { OrdersPanel } from "./OrdersPanel";
 import { PaidEditor } from "./PaidEditor";
 import { StopsPanel, type StopActions } from "./StopsPanel";
 import { fmtDec1, fmtInt, fmtMoney } from "./format";
-import type { Config, PaidSection, RouteSheet, Scope } from "./types";
+import { STATUS_NAMES, type Config, type PaidSection, type RouteSheet, type Scope } from "./types";
 
 export interface DrawerActions extends StopActions {
   onSavePaid: (sections: PaidSection[]) => void;
@@ -28,6 +28,10 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
   const c = route.cost, s = route.schedule, info = route.route_info;
   const margin = c?.profit ?? null;
   const other: Scope = scope === "group" ? "personal" : "group";
+  const frozen = route.status === "done";                                  // zakończona trasa: liczby i dane zamrożone (zmieniają się tylko płatności - w tabeli)
+  const dateOnly = (iso: string | null | undefined) => (iso ? iso.slice(0, 10).split("-").reverse().join(".") : "");
+  const FrozenNote = () => <div className="alert info">Trasa jest zakończona: liczby, przebieg i dane zleceń są zamrożone (zapisane w archiwum). Płatności i dyspozytora zmienisz w tabeli tras;
+    aby zmienić resztę, wznów trasę („Więcej” → „Wznów trasę”).</div>;
   return (
     <div className="drawer-shade" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <aside className="drawer">
@@ -35,10 +39,13 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
           <div>
             <div className="small muted">Trasa</div>
             <h2>{route.code}</h2>
-            <div className="small muted">Wariant „{route.label}” · wersja {route.version} · zmiana: {route.updated_by || "—"}, {route.updated_at.replace("T", " ").slice(0, 16)}</div>
+            <div className="small muted"><span className={`status-pill st-${route.status}`}>{STATUS_NAMES[route.status]}</span>{" "}
+              Wariant „{route.label}” · wersja {route.version} · zmiana: {route.updated_by || "—"}, {route.updated_at.replace("T", " ").slice(0, 16)}
+              {frozen && route.finished_at ? ` · zakończona ${dateOnly(route.finished_at)}${route.finished_by ? ` (${route.finished_by})` : ""}` : ""}
+              {route.status === "active" && route.started_at ? ` · w trakcie od ${dateOnly(route.started_at)}` : ""}</div>
           </div>
           <div className="row-actions" style={{ alignItems: "center" }}>
-            {route.variants.length > 1 && <button className="btn-sm" onClick={onCompare} title="Zalety i wady wariantów tej trasy: tabela i wykresy"><GitCompare size={13} /> Porównanie wariantów</button>}
+            {route.status === "draft" && route.variants.length > 1 && <button className="btn-sm" onClick={onCompare} title="Zalety i wady wariantów tej trasy: tabela i wykresy"><GitCompare size={13} /> Porównanie wariantów</button>}
             <button className="icon-btn" onClick={onClose}><X size={18} /></button>
           </div>
         </header>
@@ -86,12 +93,21 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
             {s && s.late.length > 0 && <div className="alert warn">Plan nie mieści się w oknach czasowych: {s.late.map((l) => `${l.order_id} ${l.kind === "L" ? "załadunek" : "rozładunek"} (+${l.late_h.toFixed(1)} h)`).join("; ")}.</div>}
             {route.crossings.length > 0 && <p className="small">Wykryte na trasie: {route.crossings.map((x) => x.name).join("; ")}.</p>}
             <h3>Płatne odcinki trasy (prom / pociąg / tunel / inne)</h3>
-            <p className="small muted">Koszt zwiększa kolumnę Prom/tunel i koszty trasy. Przeprawy wykryte automatycznie są wliczone osobno.</p>
-            <PaidEditor sections={route.paid_sections} kinds={config.paid_kinds} onSave={actions.onSavePaid} />
+            {frozen ? (
+              route.paid_sections.length
+                ? <ul className="small">{route.paid_sections.map((x, i) => <li key={i}>{x.kind}: {x.name || "—"} · {eur(x.cost_eur)}</li>)}</ul>
+                : <p className="small muted">Brak płatnych odcinków.</p>
+            ) : (
+              <>
+                <p className="small muted">Koszt zwiększa kolumnę Prom/tunel i koszty trasy. Przeprawy wykryte automatycznie są wliczone osobno.</p>
+                <PaidEditor sections={route.paid_sections} kinds={config.paid_kinds} onSave={actions.onSavePaid} />
+              </>
+            )}
           </>
         )}
 
-        {tab === "stops" && (
+        {tab === "stops" && frozen && <FrozenNote />}
+        {tab === "stops" && !frozen && (
           <>
             <div className="edit-roads">
               <div><b>Drogi, którymi jedziemy</b><div className="small muted">Przeciągnij fragment trasy na mapie na inną drogę - trasa i koszty przeliczą się od razu.</div></div>
@@ -100,14 +116,19 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
             <StopsPanel route={route} fmt={fmt} actions={actions} />
           </>
         )}
-        {tab === "orders" && <OrdersPanel route={route} onSave={actions.onOrderData} />}
+        {tab === "orders" && frozen && <FrozenNote />}
+        {tab === "orders" && !frozen && <OrdersPanel route={route} onSave={actions.onOrderData} />}
 
         {tab === "settings" && (
           <>
-            <label className="field">Nazwa wariantu<input value={label} maxLength={60} onChange={(e) => setLabel(e.target.value)} /></label>
-            <p className="small muted">Punkt startowy i datę wyjazdu ustawisz w zakładce „Przebieg trasy”.</p>
-            <label className="field">Notatka<textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} /></label>
-            <div className="row-actions"><button className="btn-sm primary" onClick={() => actions.onSaveSettings({ label, note, start_at: route.start_at })}>Zapisz ustawienia</button></div>
+            {frozen ? <FrozenNote /> : (
+              <>
+                <label className="field">Nazwa wariantu<input value={label} maxLength={60} onChange={(e) => setLabel(e.target.value)} /></label>
+                <p className="small muted">Punkt startowy i datę wyjazdu ustawisz w zakładce „Przebieg trasy”.</p>
+                <label className="field">Notatka<textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} /></label>
+                <div className="row-actions"><button className="btn-sm primary" onClick={() => actions.onSaveSettings({ label, note, start_at: route.start_at })}>Zapisz ustawienia</button></div>
+              </>
+            )}
 
             <h3>Kopiowanie</h3>
             <p className="small muted">Kopia tego wariantu jako nowa trasa tego samego auta w {other === "group" ? "pracy grupowej (widocznej dla wszystkich)" : "pracy osobistej (widocznej tylko dla Ciebie)"}.</p>
@@ -118,11 +139,15 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
               {other === "personal" && !canPersonal && <span className="small muted">Wpisz swoje imię w pasku u góry, aby korzystać z pracy osobistej.</span>}
             </div>
 
-            <h3>Wyczyść wariant</h3>
-            <p className="small muted">Usuwa wszystkie zlecenia i punkty tego wariantu (trasa i inne warianty zostają).</p>
-            <div className="row-actions" style={{ justifyContent: "flex-start" }}>
-              <button className="btn-sm danger" onClick={() => confirm(`Usunąć wszystkie zlecenia i punkty wariantu „${route.label}”?`) && actions.onClear()}>Wyczyść wariant</button>
-            </div>
+            {!frozen && (
+              <>
+                <h3>Wyczyść wariant</h3>
+                <p className="small muted">Usuwa wszystkie zlecenia i punkty tego wariantu (trasa i inne warianty zostają).</p>
+                <div className="row-actions" style={{ justifyContent: "flex-start" }}>
+                  <button className="btn-sm danger" onClick={() => confirm(`Usunąć wszystkie zlecenia i punkty wariantu „${route.label}”?`) && actions.onClear()}>Wyczyść wariant</button>
+                </div>
+              </>
+            )}
           </>
         )}
       </aside>

@@ -90,25 +90,26 @@ def fleet_to_xlsx(vehicle: dict, routes: list[dict], scope_label: str, user: str
     sm.append(["Wygenerowano", datetime.now().strftime("%d.%m.%Y %H:%M")])
     sm.append(["Użytkownik", user or "—"])
     sm.append([])
-    sm.append(["Trasa", "Wariant", "Zleceń", "Km", "Łącznie (€)", "Koszt razem (€)", "Marża łącznie (€)", "Marża €/km"])
+    sm.append(["Trasa", "Wariant", "Status", "Zleceń", "Km", "Łącznie (€)", "Koszt razem (€)", "Marża łącznie (€)", "Marża €/km"])
     for c in sm[6]:
         c.font = Font(bold=True, color="FFFFFF")
         c.fill = HEADER_FILL
     first = sm.max_row + 1
+    status = {"draft": "robocza", "active": "w trakcie", "done": "zakończona"}
     for route in routes:
         row = route["row"]
-        sm.append([route["code"], route["label"], len(route["children"]), row.get("Km"), row.get("Łącznie (€)"),
+        sm.append([route["code"], route["label"], status.get(route.get("status"), ""), len(route["children"]), row.get("Km"), row.get("Łącznie (€)"),
                    row.get("Koszt razem (€)"), row.get("Marża łącznie (€)"), row.get("Marża €/km")])
     last = sm.max_row
     if last >= first:
-        sm.append(["RAZEM", "", f"=SUM(C{first}:C{last})", f"=SUM(D{first}:D{last})", f"=SUM(E{first}:E{last})",
-                   f"=SUM(F{first}:F{last})", f"=SUM(G{first}:G{last})", None])
+        sm.append(["RAZEM", "", "", f"=SUM(D{first}:D{last})", f"=SUM(E{first}:E{last})", f"=SUM(F{first}:F{last})",
+                   f"=SUM(G{first}:G{last})", f"=SUM(H{first}:H{last})", None])
         for c in sm[sm.max_row]:
             c.font = Font(bold=True)
     for rr in range(first, sm.max_row + 1):
-        for cc, fmt in ((4, "#,##0"), (5, "#,##0.00"), (6, "#,##0.00"), (7, "#,##0.00;[Red]-#,##0.00"), (8, "0.00;[Red]-0.00")):
+        for cc, fmt in ((5, "#,##0"), (6, "#,##0.00"), (7, "#,##0.00"), (8, "#,##0.00;[Red]-#,##0.00"), (9, "0.00;[Red]-0.00")):
             sm.cell(row=rr, column=cc).number_format = fmt
-    for letter, w in zip("ABCDEFGH", (26, 24, 9, 10, 14, 16, 18, 12)):
+    for letter, w in zip("ABCDEFGHI", (26, 24, 12, 9, 10, 14, 16, 18, 12)):
         sm.column_dimensions[letter].width = w
 
     pd_ = wb.create_sheet("Płatne odcinki")

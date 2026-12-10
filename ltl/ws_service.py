@@ -23,9 +23,14 @@ from .route_edit import apply_edit
 from .schedule import ScheduleParams, from_h
 from .variant_detail import stop_table
 from .settings import DEFAULT_FORMAT, load_global
-from .storage import PlanConflict, Store
+from . import archive as arch
+from .storage import Locked, PlanConflict, StatusConflict, Store
 from . import route_order
 from .ws_eval import Eval, calendar_days, end_point, evaluate_plan, make_route_fn
+
+class NeedsForce(Exception):
+    """Zakończenie trasy wymaga potwierdzenia: trasy nie udało się dokładnie policzyć (do archiwum trafiłyby przybliżone liczby)."""
+
 
 _GEOCODERS: dict[bool, Geocoder] = {}
 _GEO_LOCK = threading.Lock()
@@ -136,7 +141,7 @@ class WorkspaceService:
                 break
             before.append(r)
         for r in reversed(before):
-            vid = (selected or {}).get(r["id"]) or r["active_variant_id"]
+            vid = self._shown_variant(r, selected)
             row = self.store.get_variant(vid) if vid else None
             if not row:
                 continue
@@ -145,6 +150,12 @@ class WorkspaceService:
             if end["place"] != "—":
                 return {**end, "start": end_point(plan, ctx.geocode)}
         return {"place": self._vehicle_place(ctx, vehicle), "date": None, "start": None}
+
+    @staticmethod
+    def _shown_variant(route: dict, selected: dict | None) -> int | None:
+        """Wariant trasy, który liczy się w jej planie: wybrany (``selected``, tylko trasa robocza) albo aktywny. Trasa w trakcie i zakończona ma jeden wariant."""
+        pick = (selected or {}).get(route["id"]) if route.get("status", "draft") == "draft" else None
+        return pick or route["active_variant_id"]
 
     def _chain(self, ctx: WsCtx, vehicle: dict, routes: list[dict] | None, route: dict | None, plan: dict,
                selected: dict | None = None) -> dict | None:
@@ -164,7 +175,17 @@ class WorkspaceService:
 
     def variant_sheet(self, ctx: WsCtx, vehicle: dict, routes: list[dict], route: dict, vrow: dict,
                       prev: dict | None = None, selected: dict | None = None) -> dict:
+        if route.get("status") == "done" and vrow["id"] == route["active_variant_id"]:        # zakończona: zamrożona migawka, bez liczenia od nowa
+            frozen = self.store.get_archive_snapshot(route["id"])
+            if frozen is not None:
+                return self.route_fields(dict(frozen[0]), route, self.store.list_variants(route["id"]))
         prev = prev or self.prev_end(ctx, vehicle, routes, route, selected)
+        out = dict(self.base_sheet(ctx, vehicle, route, vrow, prev))     # płytka kopia: poniżej nadpisujemy tylko pola najwyższego poziomu, a zagnieżdżone dane są tylko do odczytu
+        out["label"] = vrow["label"]                      # nazwę wariantu da się zmienić bez zmiany wersji planu - arkusz z pamięci miałby starą
+        return self.route_fields(out, route, self.store.list_variants(route["id"]))
+
+    def base_sheet(self, ctx: WsCtx, vehicle: dict, route: dict, vrow: dict, prev: dict) -> dict:
+        """Arkusz wariantu bez pól trasy (z pamięci podręcznej, a gdy go tam nie ma - policzony i zapamiętany)."""
         key = self._sheet_key(ctx, vehicle, vrow, prev)
         with self._lock:
             hit = self._sheet_cache.get(key)
@@ -175,12 +196,19 @@ class WorkspaceService:
                     if len(self._sheet_cache) > 400:
                         self._sheet_cache.clear()
                     self._sheet_cache[key] = hit
-        out = dict(hit)          # płytka kopia: poniżej nadpisujemy tylko pola najwyższego poziomu, a zagnieżdżone dane są tylko do odczytu
-        variants = self.store.list_variants(route["id"])
+        return hit
+
+    @staticmethod
+    def route_fields(out: dict, route: dict, variants: list[dict]) -> dict:
+        """Pola trasy (numer, status, wariant wybrany i lista wariantów) dołożone do arkusza wariantu. Trasa w trakcie i zakończona pokazuje
+        tylko wybrany wariant (``variants_hidden`` = ile innych zostało w bazie, schowanych do czasu cofnięcia do roboczych)."""
         out["route_id"], out["code"], out["seq"] = route["id"], route["code"], route["seq"]
         out["active_variant_id"] = route["active_variant_id"]
-        out["variants"] = [{"id": v["id"], "label": v["label"], "n_orders": v["n_orders"],
-                            "active": v["id"] == route["active_variant_id"]} for v in variants]
+        out["status"] = route.get("status", "draft")
+        out["started_at"], out["finished_at"], out["finished_by"] = route.get("started_at"), route.get("finished_at"), route.get("finished_by", "")
+        shown = [v for v in variants if out["status"] == "draft" or v["id"] == route["active_variant_id"]]
+        out["variants"] = [{"id": v["id"], "label": v["label"], "n_orders": v["n_orders"], "active": v["id"] == route["active_variant_id"]} for v in shown]
+        out["variants_hidden"] = len(variants) - len(shown)
         return out
 
     def _build_sheet(self, ctx: WsCtx, vehicle: dict, route: dict, vrow: dict, plan: dict, prev: dict) -> dict:
@@ -263,13 +291,15 @@ class WorkspaceService:
         return dict(info) if info else None
 
     def fleet(self, ctx: WsCtx, vehicle: dict, scope: str, owner: str, selected: dict | None = None) -> list[dict]:
-        """Wszystkie trasy auta (kolejność jazdy) - dla każdej wybrany lub aktywny wariant; koniec trasy = początek następnej.
+        """Trasy robocze i w trakcie (kolejność jazdy; zakończone: ``done_routes``) - dla każdej wybrany lub aktywny wariant; koniec trasy = początek następnej.
         Start każdej trasy wynika tylko z planów poprzednich (``_end_info``), dlatego arkusze - a z nimi zapytania do serwera tras - liczą się równolegle;
         wynik jest taki sam jak przy liczeniu po kolei."""
         routes = self.store.list_routes(scope, owner, vehicle["id"])
         items = []
         for r in routes:
-            vid = (selected or {}).get(r["id"]) or r["active_variant_id"]
+            if r["status"] == "done":                         # zakończone trasy są zamrożone (``done_routes``) - nie liczymy ich od nowa
+                continue
+            vid = self._shown_variant(r, selected)
             vrow = self.store.get_variant(vid) if vid else None
             if vrow is not None:
                 items.append((r, vrow))
@@ -308,16 +338,172 @@ class WorkspaceService:
                          "straight_legs": list(e.route.straight_legs), "error": e.route.error, "notes": e.route.notes, "why": ""})
 
     # ------------------------------------------------------------ edycje z kontrolą wersji
-    def edit_variant(self, variant_id: int, version: int, mutate: Callable[[dict], None], user: str) -> int:
-        """Wczytuje wariant, stosuje zmianę i zapisuje z kontrolą wersji. Zwraca nową wersję; PlanConflict przy konflikcie."""
+    @staticmethod
+    def check_editable(row: dict, payments_only: bool = False) -> None:
+        """Blokady wg statusu trasy (``Locked``): zakończona jest zamrożona (zmienia się w niej tylko płatności - ``payments_only``), a w trasie w trakcie
+        edytuje się wyłącznie wybrany wariant (pozostałe są schowane)."""
+        status = row.get("route_status", "draft")
+        if status == "done" and not payments_only:
+            raise Locked("Trasa jest zakończona - zmienisz w niej tylko płatności, dyspozytora i uwagi. Aby zmienić resztę, wznów trasę.")
+        if status != "draft" and row["id"] != row.get("route_active"):
+            raise Locked("Trasa w trakcie i zakończona ma jeden, wybrany wariant - ten wariant jest schowany (cofnij trasę do roboczych, aby go zmienić).")
+
+    def require_status(self, route_id: int, *allowed: str, what: str = "Ta zmiana") -> dict:
+        """Trasa o jednym z dozwolonych statusów albo ``Locked`` (``StatusConflict(None)``, gdy trasy nie ma)."""
+        route = self.store.get_route(route_id)
+        if route is None:
+            raise StatusConflict(None)
+        if route["status"] not in allowed:
+            names = {"draft": "roboczej", "active": "w trakcie", "done": "zakończonej"}
+            raise Locked(f"{what} jest możliwa tylko w trasie {' lub '.join(names[a] for a in allowed)} (ta trasa jest {self.status_name(route['status'])}).")
+        return route
+
+    @staticmethod
+    def status_name(status: str) -> str:
+        return {"draft": "robocza", "active": "w trakcie", "done": "zakończona"}.get(status, status)
+
+    def edit_variant(self, variant_id: int, version: int, mutate: Callable[[dict], None], user: str, payments_only: bool = False) -> int:
+        """Wczytuje wariant, stosuje zmianę i zapisuje z kontrolą wersji. Zwraca nową wersję; PlanConflict przy konflikcie, Locked przy zmianie
+        niedozwolonej w statusie trasy (``payments_only`` = zmiana tylko pól, które wolno poprawiać także po zakończeniu trasy)."""
         row = self.store.get_variant(variant_id)
         if row is None:
             raise PlanConflict(None)
         if row["version"] != version:
             raise PlanConflict(row)
+        self.check_editable(row, payments_only)
         plan = self._plan(row)
         mutate(plan)
-        return self.store.save_variant(variant_id, plan, version, user)
+        new_version = self.store.save_variant(variant_id, plan, version, user)
+        if row["route_status"] == "done":
+            self._sync_done(row["route_id"], plan, new_version, user)
+        return new_version
+
+    def _sync_done(self, route_id: int, plan: dict, version: int, user: str) -> None:
+        """Po poprawce płatności w zakończonej trasie: ta sama zmiana w zamrożonej migawce i w archiwum (liczby trasy zostają)."""
+        frozen = self.store.get_archive_snapshot(route_id)
+        if frozen is None:
+            return
+        at = datetime.now().isoformat(timespec="seconds")
+        sheet = arch.patch_payments(frozen[0], plan, version, user, at)
+        self.store.update_archive(route_id, sheet, plan, arch.build_orders(sheet, plan))
+
+    # ------------------------------------------------------------ status trasy: robocza -> w trakcie -> zakończona (i z powrotem)
+    def start_route(self, route_id: int, user: str, variant_id: int | None = None) -> dict:
+        """„Rozpocznij trasę”: robocza -> w trakcie. Wybrany wariant (``variant_id`` albo dotychczas aktywny) zostaje jedynym widocznym, edytowalnym;
+        pozostałe chowają się do czasu cofnięcia trasy do roboczych."""
+        route = self.require_status(route_id, "draft", what="Rozpoczęcie trasy")
+        vid = variant_id or route["active_variant_id"]
+        vrow = self.store.get_variant(vid) if vid else None
+        if vrow is None or vrow["route_id"] != route_id:
+            raise ValueError("Wybierz wariant tej trasy.")
+        if not vrow["data"].get("orders"):
+            raise ValueError("Wybrany wariant nie ma zleceń - nie da się rozpocząć pustej trasy.")
+        return self.store.set_route_status(route_id, "active", ("draft",), user, variant_id=vrow["id"])
+
+    def reopen_route(self, route_id: int, user: str, to: str = "draft") -> dict:
+        """Cofnięcie statusu: w trakcie -> robocza albo zakończona -> robocza / w trakcie. Zakończona trasa wypada z archiwum (wróci do niego po
+        ponownym zakończeniu, z nowo policzonymi liczbami)."""
+        if to not in ("draft", "active"):
+            raise ValueError("Można wrócić do statusu: robocza albo w trakcie.")
+        self.store.get_route(route_id) or self._gone()
+        return self.store.set_route_status(route_id, to, ("done", "active") if to == "draft" else ("done",), user)
+
+    @staticmethod
+    def _gone():
+        raise StatusConflict(None)
+
+    def finish_route(self, ctx: WsCtx, route_id: int, user: str, variant_id: int | None = None, force: bool = False) -> dict:
+        """„Zakończ trasę”: robocza / w trakcie -> zakończona. Arkusz wariantu końcowego liczy się ostatni raz (z bieżącymi stawkami) i zamraża razem z planem
+        w archiwum - dalsze zmiany stawek nie ruszają historii, a lista „Zakończone” nie liczy tras od nowa. Gdy trasy nie dało się wyznaczyć po drogach
+        (odcinki liczone linią prostą albo brak kompletnych danych), zakończenie wymaga ``force`` - inaczej do archiwum trafiłyby przybliżone liczby."""
+        route = self.store.get_route(route_id) or self._gone()
+        if route["status"] == "done":
+            raise StatusConflict("done")
+        vehicle = self.vehicle(route["vehicle_id"])
+        vid = variant_id or route["active_variant_id"]
+        vrow = self.store.get_variant(vid) if vid else None
+        if vehicle is None or vrow is None or vrow["route_id"] != route_id:
+            raise ValueError("Wybierz wariant tej trasy.")
+        plan = self._plan(vrow)
+        if not plan["orders"]:
+            raise ValueError("Wybrany wariant nie ma zleceń - nie da się zakończyć pustej trasy.")
+        # start liczymy tak, jak będzie w historii: po poprzednio zakończonych trasach auta (zakończona trasa ląduje na końcu zakończonych)
+        done = [r for r in self.store.list_routes(route["scope"], route["owner"], route["vehicle_id"], status="done") if r["id"] != route_id]
+        chain = done + [route]
+        sheet = self.base_sheet(ctx, vehicle, route, vrow, self.prev_end(ctx, vehicle, chain, route))
+        info = sheet.get("route_info") or {}
+        if not force and (not sheet.get("evaluated") or not info.get("real") or info.get("straight_legs")):
+            raise NeedsForce("Trasy nie udało się wyznaczyć po drogach" + (
+                f" (odcinki {', '.join(str(i + 1) for i in info['straight_legs'])} liczone linią prostą" + (f": {info['error']}" if info.get("error") else "") + ")"
+                if info.get("straight_legs") else " (brak kompletnych danych do policzenia kosztów)" if not sheet.get("evaluated") else "") +
+                ". Do archiwum trafiłyby przybliżone liczby - spróbuj ponownie później albo zakończ mimo to.")
+        now = datetime.now().isoformat(timespec="seconds")
+        record = arch.build_record(route, vehicle, sheet, plan, ctx.fmt, len(self.store.list_variants(route_id)), now, user)
+        return self.store.finish_route(route_id, vrow["id"], user, ("draft", "active"), record, arch.build_orders(sheet, plan), sheet, plan,
+                                       sheet.get("assumptions"))
+
+    def done_routes(self, ctx: WsCtx, vehicle: dict, scope: str, owner: str) -> list[dict]:
+        """Zakończone trasy auta, najnowsza pierwsza - z zamrożonych migawek archiwum (bez liczenia tras po drogach). Zakończona trasa bez migawki
+        (np. po ręcznej poprawce bazy) jest liczona na bieżąco."""
+        routes = self.store.list_routes(scope, owner, vehicle["id"])
+        done = [r for r in routes if r["status"] == "done"]
+        if not done:
+            return []
+        frozen = self.store.done_sheets(scope, owner, vehicle["id"])
+        out = []
+        for r in done:
+            sheet = frozen.get(r["id"])
+            if sheet is not None:
+                out.append(self.route_fields(dict(sheet), r, self.store.list_variants(r["id"])))
+                continue
+            vrow = self.store.get_variant(r["active_variant_id"]) if r["active_variant_id"] else None
+            if vrow is not None:
+                out.append(self.variant_sheet(ctx, vehicle, routes, r, vrow))
+        out.sort(key=lambda x: (x.get("finished_at") or "", x["route_id"]), reverse=True)
+        return out
+
+    def rename_variant(self, variant_id: int, label: str) -> str:
+        """Nowa nazwa wariantu (zmiana nie podnosi wersji planu). Zakończona trasa jest zamrożona, a w trasie w trakcie nazwę ma tylko wybrany wariant."""
+        row = self.store.get_variant(variant_id)
+        if row is None:
+            raise PlanConflict(None)
+        self.check_editable(row)
+        label = " ".join(str(label or "").split())[:60]
+        if not label:
+            raise ValueError("Podaj nazwę wariantu.")
+        self.store.rename_variant(variant_id, label)
+        return label
+
+    def activate_variant(self, route_id: int, variant_id: int) -> None:
+        """Wariant wybrany (⭐) trasy roboczej - to jego plan liczy się dla trasy, a po rozpoczęciu trasy zostaje jedynym widocznym."""
+        self.require_status(route_id, "draft", what="Wybór wariantu")
+        row = self.store.get_variant(variant_id)
+        if row is None or row["route_id"] != route_id:
+            raise ValueError("Ten wariant nie należy do trasy.")
+        self.store.set_active_variant(route_id, variant_id)
+
+    def add_variant(self, route_id: int, copy_from: int | None, label: str, user: str) -> int:
+        """Nowy wariant trasy roboczej: pusty albo kopia wariantu ``copy_from`` (tej samej trasy)."""
+        self.require_status(route_id, "draft", what="Dodanie wariantu")
+        data = None
+        if copy_from:
+            src = self.store.get_variant(copy_from)
+            if src is None or src["route_id"] != route_id:
+                raise ValueError("Nie ma wariantu do skopiowania.")
+            data = src["data"]
+        return self.store.add_variant(route_id, data, label=label, by=user or "—")
+
+    def delete_variant(self, variant_id: int) -> bool:
+        row = self.store.get_variant(variant_id)
+        if row is None:
+            return False
+        self.require_status(row["route_id"], "draft", what="Usunięcie wariantu")
+        return self.store.delete_variant(variant_id)
+
+    def delete_route(self, route_id: int) -> None:
+        """Usuwa trasę robocza albo w trakcie; zakończonej nie usuwamy (to historia i archiwum) - najpierw trzeba ją wznowić."""
+        self.require_status(route_id, "draft", "active", what="Usunięcie trasy")
+        self.store.delete_route(route_id)
 
     def move_order(self, from_variant: int, to_variant: int, order_id: str, from_version: int, to_version: int, user: str,
                    at: dict | None = None) -> tuple[int, int, dict]:
@@ -333,6 +519,7 @@ class WorkspaceService:
         for row, ver in ((a, from_version), (b, to_version)):
             if row["version"] != ver:
                 raise PlanConflict(row)
+            self.check_editable(row)                              # zakończonej trasy nie ruszamy, a w trasie w trakcie tylko wybrany wariant
         src, dst = self._plan(a), self._plan(b)
         order = next((o for o in src["orders"] if o["id"] == order_id), None)
         if order is None:
@@ -361,6 +548,10 @@ class WorkspaceService:
         """Edycja pól zleceń (zleceniodawca, cena, dyspozytor, płatności…) z kontrolą wersji. Zwraca (nowa wersja, ``{"pool": bool, "workspace": bool}``):
         zmiany wspólnych pól zapisują się też na liście zleceń (patrz ``sync_order_lists``)."""
         changes: list[tuple[dict, dict]] = []
+        row = self.store.get_variant(variant_id)
+        done = row is not None and row["route_status"] == "done"
+        if done and any(k != "order_id" and k not in arch.DONE_EDITABLE for ed in edits for k in ed):
+            raise Locked("Trasa jest zakończona - zmienisz w niej tylko płatności, dyspozytora i uwagę zlecenia. Aby zmienić resztę, wznów trasę.")
 
         def mutate(plan: dict) -> None:
             by_id = {o["id"]: o for o in plan["orders"]}
@@ -377,7 +568,7 @@ class WorkspaceService:
             plan["orders"] = [ws.clean_order(o) for o in plan["orders"]]
             after = {o["id"]: o for o in plan["orders"]}
             changes.extend((before[i], after[i]) for i in before if i in after)
-        v = self.edit_variant(variant_id, version, mutate, user)
+        v = self.edit_variant(variant_id, version, mutate, user, payments_only=done)
         return v, self._sync_changes(ctx, changes)
 
     # Pola zlecenia, które są też na liście zleceń (pula „Zlecenia z wyszukiwania” i wczytane oferty Symulatora): edycja ich w Kalkulatorze zapisuje się
@@ -585,10 +776,13 @@ class WorkspaceService:
         return {**base, "changed": True, "order": list(perm), "saved_km": round(saved_km, 1), "saved_eur": round(saved_eur, 2), "message": msg}
 
     def used_order_ids(self, scope: str, owner: str) -> set[str]:
-        """Numery zleceń leżących na trasach (aktywne warianty) wszystkich aut danego trybu pracy - takich nie podpowiadamy drugi raz."""
+        """Numery zleceń leżących na trasach roboczych i w trakcie (aktywne warianty) wszystkich aut danego trybu pracy - takich nie podpowiadamy drugi raz.
+        Zakończone trasy nie liczą się: numery zleceń powtarzają się między wczytaniami ofert, a ich ładunki są już dawno rozwiezione."""
         used: set[str] = set()
         for veh in self.vehicles():
             for r in self.store.list_routes(scope, owner, veh["id"]):
+                if r["status"] == "done":
+                    continue
                 row = self.store.get_variant(r["active_variant_id"]) if r["active_variant_id"] else None
                 if row:
                     used.update(o["id"] for o in row["data"].get("orders", []))
@@ -708,6 +902,7 @@ class WorkspaceService:
             raise PlanConflict(None)
         if row["version"] != version:
             raise PlanConflict(row)
+        self.check_editable(row)                                  # nie liczymy trasy, jeśli zmiana i tak jest zablokowana
         plan = self._plan(row)
         chain = self._chain(ctx, vehicle, routes, route, plan)
         e, why, _ = evaluate_plan(ctx, plan, vehicle, chain) if plan["orders"] else (None, "empty", [])

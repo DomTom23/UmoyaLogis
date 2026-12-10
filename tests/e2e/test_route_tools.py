@@ -205,7 +205,7 @@ def test_new_dialogs_have_no_clipped_text_or_horizontal_scroll_at_all_widths(mak
         p.keyboard.press("Escape")
         dlg.wait_for(state="hidden")
         if w >= 800:                                         # na telefonie kolumna „Skąd” jest przysłonięta przez przypięte kolumny tabeli (przewija się poziomo)
-            p.locator("tbody tr").nth(1).locator("td").nth(1).locator(".place-edit").click()
+            p.locator("tr.row-child").first.locator("td").nth(1).locator(".place-edit").click()
             p.get_by_role("menu", name=re.compile("Zmień Skąd")).wait_for()
             check("miejsce")
             p.keyboard.press("Escape")

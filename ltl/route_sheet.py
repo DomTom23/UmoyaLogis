@@ -61,6 +61,15 @@ def place_label(country: str, postal: str, city: str, namer: Callable[[str, str]
     return f"{country} · {name}" if country and name else (country or name or "—")
 
 
+def payment_cells(o: dict) -> dict:
+    """Komórki płatności wiersza zlecenia (dyspozytor, status, termin, data zapłaty) - wspólne dla arkusza i dla poprawek zamrożonej migawki
+    zakończonej trasy (po zakończeniu zmieniają się tylko płatności)."""
+    ud = _d(o.get("unload_date"))
+    due = fmt_date(ud + timedelta(days=o["pay_term_days"])) if ud and o.get("pay_term_days") else None
+    return {"Dyspozytor": o.get("dispatcher") or None, "Płatność status": o.get("pay_status") or PAY_STATUSES[0],
+            "Termin płatności": term_label(o.get("pay_term_days")), "Płatność do": due}
+
+
 def paid_total(plan: dict) -> float:
     return float(sum(float(s.get("cost_eur") or 0) for s in plan.get("paid_sections", [])))
 
@@ -139,7 +148,6 @@ def build_sheet(code: str, plan: dict, ev: dict | None, km: float | None, calend
         share = k / km if km and k and cost_total is not None else None
         o_cost = round(cost_total * share, 2) if share is not None else None
         o_days = (ud - ld).days + 1 if ld and ud and ud >= ld else None
-        due = fmt_date(ud + timedelta(days=o["pay_term_days"])) if ud and o.get("pay_term_days") else None
         order_rows.append({
             "Nr trasy/zlecenia": order_code(code, i),
             "Skąd": place_label(o["start_country"], o["start_postal"], o["start_city"], namer),
@@ -149,8 +157,7 @@ def build_sheet(code: str, plan: dict, ev: dict | None, km: float | None, calend
             "Zleceniodawca": o["client"] or None,
             "Frachty (€)": o["price_eur"], "Anulowane": bool(o.get("cancelled")),
             "Dodatkowe wynagrodzenie (€)": o.get("extra_pay_eur") or 0.0, "Łącznie (€)": line,
-            "Dyspozytor": o.get("dispatcher") or None, "Płatność status": o.get("pay_status") or PAY_STATUSES[0],
-            "Termin płatności": term_label(o.get("pay_term_days")), "Płatność do": due,
+            **payment_cells(o),
             "price_estimated": bool(o.get("price_estimated")), "price_note": o.get("price_note", ""), "price_rule": o.get("price_rule", ""),
             "Km": round(k) if k else None, "Stawka €/km": _ratio(line, k), "LDM": o["ldm"] or None,
             "€/LDM": _ratio(line, o["ldm"]), "Waga (t)": o["weight_t"] or None,

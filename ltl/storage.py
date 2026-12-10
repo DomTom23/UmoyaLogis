@@ -43,6 +43,26 @@ class PlanConflict(Exception):
         self.current = current
 
 
+class Locked(Exception):
+    """Zmiana niedozwolona w obecnym stanie trasy: zakończona trasa jest zamrożona (zmienia się tylko płatności), a w trasie w trakcie
+    edytuje się wyłącznie wybrany wariant."""
+
+
+class StatusConflict(Exception):
+    """Trasa ma już inny status, niż zakładał wywołujący (ktoś zmienił go w międzyczasie) albo jej nie ma (``current`` = None)."""
+
+    def __init__(self, current: str | None):
+        super().__init__("status trasy został zmieniony")
+        self.current = current
+
+
+STATUSES = ("draft", "active", "done")              # trasa robocza / w trakcie / zakończona
+STATUS_NAMES = {"draft": "robocza", "active": "w trakcie", "done": "zakończona"}
+# Kolejność jazdy auta: najpierw trasy zakończone, potem w trakcie, na końcu robocze (w grupie wg ``seq``). Tak liczy się start kolejnej trasy
+# (koniec poprzedniej), niezależnie od tego, jak lista jest pokazana na ekranie.
+CHAIN_ORDER = "CASE status WHEN 'done' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, seq, id"
+
+
 def db_path() -> Path:
     return Path(os.environ.get("LTL_DB_PATH") or DEFAULT_DB)
 
@@ -132,7 +152,11 @@ class Store:
                     active_variant_id INTEGER,
                     note TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'draft',
+                    started_at TEXT,
+                    finished_at TEXT,
+                    finished_by TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS variants (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -191,6 +215,54 @@ class Store:
                     updated_by TEXT NOT NULL DEFAULT '',
                     UNIQUE (scope, owner, vehicle_id)
                 );
+                -- Archiwum zakończonych tras (do analiz): płaskie tabele trasy i jej zleceń, zapisywane w chwili zakończenia trasy.
+                -- ``sheet`` i ``plan`` to zamrożona migawka (arkusz trasy i plan wariantu) - lista „Zakończone” czyta ją zamiast liczyć trasę od nowa.
+                CREATE TABLE IF NOT EXISTS archive_routes (
+                    route_id INTEGER PRIMARY KEY,
+                    code TEXT NOT NULL,
+                    scope TEXT NOT NULL DEFAULT 'group',
+                    owner TEXT NOT NULL DEFAULT '',
+                    vehicle_id INTEGER NOT NULL,
+                    vehicle TEXT NOT NULL DEFAULT '',
+                    variant_id INTEGER,
+                    variant_label TEXT NOT NULL DEFAULT '',
+                    n_variants INTEGER NOT NULL DEFAULT 1,
+                    format_name TEXT NOT NULL DEFAULT '',
+                    started_at TEXT,
+                    finished_at TEXT NOT NULL,
+                    finished_by TEXT NOT NULL DEFAULT '',
+                    start_date TEXT, end_date TEXT, from_place TEXT, to_place TEXT,
+                    n_orders INTEGER NOT NULL DEFAULT 0,
+                    n_cancelled INTEGER NOT NULL DEFAULT 0,
+                    days INTEGER, km REAL, loaded_km REAL, empty_km REAL, drive_h REAL,
+                    freight_eur REAL, extra_eur REAL, revenue_eur REAL,
+                    cost_eur REAL, fuel_eur REAL, tolls_eur REAL, labor_eur REAL, fees_eur REAL, idle_eur REAL,
+                    profit_eur REAL, margin_pct REAL, profit_per_km REAL, profit_per_day REAL,
+                    peak_ldm REAL, peak_weight_t REAL, max_ldm REAL, max_weight_t REAL,
+                    evaluated INTEGER NOT NULL DEFAULT 0,
+                    routing_ok INTEGER NOT NULL DEFAULT 1,
+                    in_windows INTEGER,
+                    late_h REAL,
+                    assumptions TEXT,
+                    sheet TEXT NOT NULL,
+                    plan TEXT NOT NULL,
+                    archived_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_archive_routes_vehicle ON archive_routes(vehicle_id, finished_at);
+                CREATE TABLE IF NOT EXISTS archive_orders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    route_id INTEGER NOT NULL REFERENCES archive_routes(route_id) ON DELETE CASCADE,
+                    pos INTEGER NOT NULL,
+                    order_code TEXT, order_id TEXT, client TEXT, dispatcher TEXT,
+                    from_country TEXT, from_postal TEXT, from_city TEXT, to_country TEXT, to_postal TEXT, to_city TEXT,
+                    load_date TEXT, unload_date TEXT,
+                    ldm REAL, weight_t REAL, km REAL,
+                    price_eur REAL, extra_eur REAL, total_eur REAL,
+                    cancelled INTEGER NOT NULL DEFAULT 0, estimated INTEGER NOT NULL DEFAULT 0,
+                    cost_eur REAL, fuel_eur REAL, tolls_eur REAL, fees_eur REAL, margin_eur REAL, margin_per_km REAL, rate_per_km REAL,
+                    pay_status TEXT, pay_term_days INTEGER, pay_due TEXT, note TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_archive_orders_route ON archive_orders(route_id);
             """)
             # migracja baz utworzonych we wcześniejszych wersjach (nowe kolumny dopisujemy na końcu)
             for table, new_cols in (("saved_orders", ("client", "load_type", "vehicles", "body", "extras", "description",
@@ -208,6 +280,12 @@ class Store:
 
             if "pending" not in {r[1] for r in c.execute("PRAGMA table_info(users)")}:      # konta czekające na zatwierdzenie
                 c.execute("ALTER TABLE users ADD COLUMN pending INTEGER NOT NULL DEFAULT 0")
+
+            have = {r[1] for r in c.execute("PRAGMA table_info(routes)")}                      # status trasy: robocza / w trakcie / zakończona
+            for col, ddl in (("status", "TEXT NOT NULL DEFAULT 'draft'"), ("started_at", "TEXT"), ("finished_at", "TEXT"),
+                             ("finished_by", "TEXT NOT NULL DEFAULT ''")):
+                if col not in have:
+                    c.execute(f"ALTER TABLE routes ADD COLUMN {col} {ddl}")
 
         self._migrate_plans_to_routes()
 
@@ -501,6 +579,7 @@ class Store:
         """Trwale usuwa pojazd razem z jego planami (osobistymi i grupowymi)."""
         with self._conn() as c:
             c.execute("DELETE FROM plans WHERE vehicle_id=?", (int(vehicle_id),))
+            c.execute("DELETE FROM archive_routes WHERE vehicle_id=?", (int(vehicle_id),))
             c.execute("DELETE FROM variants WHERE route_id IN (SELECT id FROM routes WHERE vehicle_id=?)", (int(vehicle_id),))
             c.execute("DELETE FROM routes WHERE vehicle_id=?", (int(vehicle_id),))
             c.execute("DELETE FROM vehicles WHERE id=?", (int(vehicle_id),))
@@ -633,12 +712,26 @@ class Store:
             c.execute("DELETE FROM meta WHERE key=?", (f"sim_ws:{key}",))
 
     # ------------------------------------------------------------ trasy i warianty (workspace)
-    def list_routes(self, scope: str, owner: str, vehicle_id: int) -> list[dict]:
+    def list_routes(self, scope: str, owner: str, vehicle_id: int, status: str | None = None) -> list[dict]:
+        """Trasy auta w kolejności jazdy (zakończone, w trakcie, robocze; w grupie wg ``seq``) - to na niej opiera się start kolejnej trasy
+        (koniec poprzedniej). ``status`` zawęża do jednego statusu."""
         owner = owner if scope == "personal" else ""
         with self._conn() as c:
-            rows = c.execute("SELECT id, code, seq, active_variant_id, note, created_at FROM routes "
-                             "WHERE scope=? AND owner=? AND vehicle_id=? ORDER BY seq, id", (scope, owner, int(vehicle_id))).fetchall()
-        return [{"id": r[0], "code": r[1], "seq": r[2], "active_variant_id": r[3], "note": r[4], "created_at": r[5]} for r in rows]
+            rows = c.execute("SELECT id, code, seq, active_variant_id, note, created_at, status, started_at, finished_at, finished_by FROM routes "
+                             "WHERE scope=? AND owner=? AND vehicle_id=?" + (" AND status=?" if status else "") + f" ORDER BY {CHAIN_ORDER}",
+                             (scope, owner, int(vehicle_id)) + ((status,) if status else ())).fetchall()
+        return [{"id": r[0], "code": r[1], "seq": r[2], "active_variant_id": r[3], "note": r[4], "created_at": r[5], "status": r[6],
+                 "started_at": r[7], "finished_at": r[8], "finished_by": r[9] or ""} for r in rows]
+
+    def get_route(self, route_id: int) -> dict | None:
+        """Jedna trasa (z zakresem i pojazdem) albo None."""
+        with self._conn() as c:
+            r = c.execute("SELECT id, scope, owner, vehicle_id, code, seq, active_variant_id, note, created_at, status, started_at, finished_at, finished_by "
+                          "FROM routes WHERE id=?", (int(route_id),)).fetchone()
+        if r is None:
+            return None
+        return {"id": r[0], "scope": r[1], "owner": r[2], "vehicle_id": r[3], "code": r[4], "seq": r[5], "active_variant_id": r[6], "note": r[7],
+                "created_at": r[8], "status": r[9], "started_at": r[10], "finished_at": r[11], "finished_by": r[12] or ""}
 
     def create_route(self, scope: str, owner: str, vehicle_id: int, data: dict | None = None, by: str = "") -> tuple[int, int]:
         """Nowa trasa pojazdu z pierwszym wariantem. -> (id trasy, id wariantu)."""
@@ -660,16 +753,17 @@ class Store:
 
     def delete_route(self, route_id: int) -> None:
         with self._conn() as c:
+            c.execute("DELETE FROM archive_routes WHERE route_id=?", (int(route_id),))        # zlecenia archiwum znikają kaskadowo
             c.execute("DELETE FROM variants WHERE route_id=?", (int(route_id),))
             c.execute("DELETE FROM routes WHERE id=?", (int(route_id),))
 
     def move_route(self, route_id: int, delta: int) -> None:
-        """Przesuwa trasę w kolejności pojazdu (delta -1 = wcześniej, +1 = później)."""
+        """Przesuwa trasę w kolejności pojazdu w obrębie jej statusu (delta -1 = wcześniej, +1 = później)."""
         with self._conn() as c:
-            row = c.execute("SELECT scope, owner, vehicle_id FROM routes WHERE id=?", (int(route_id),)).fetchone()
+            row = c.execute("SELECT scope, owner, vehicle_id, status FROM routes WHERE id=?", (int(route_id),)).fetchone()
             if not row:
                 return
-            ids = [r[0] for r in c.execute("SELECT id FROM routes WHERE scope=? AND owner=? AND vehicle_id=? ORDER BY seq, id", row)]
+            ids = [r[0] for r in c.execute("SELECT id FROM routes WHERE scope=? AND owner=? AND vehicle_id=? AND status=? ORDER BY seq, id", row)]
             i = ids.index(int(route_id))
             j = i + delta
             if 0 <= j < len(ids):
@@ -678,12 +772,13 @@ class Store:
                     c.execute("UPDATE routes SET seq=? WHERE id=?", (n, rid))
 
     def reorder_route(self, route_id: int, index: int) -> None:
-        """Przenosi trasę na wskazane miejsce (0 = pierwsza) w kolejności pojazdu; pozostałe się przesuwają (przeciąganie wierszy)."""
+        """Przenosi trasę na wskazane miejsce (0 = pierwsza) w kolejności pojazdu, w obrębie jej statusu (``index`` liczy się wśród tras o tym
+        samym statusie); pozostałe się przesuwają (przeciąganie wierszy)."""
         with self._conn() as c:
-            row = c.execute("SELECT scope, owner, vehicle_id FROM routes WHERE id=?", (int(route_id),)).fetchone()
+            row = c.execute("SELECT scope, owner, vehicle_id, status FROM routes WHERE id=?", (int(route_id),)).fetchone()
             if not row:
                 return
-            ids = [r[0] for r in c.execute("SELECT id FROM routes WHERE scope=? AND owner=? AND vehicle_id=? ORDER BY seq, id", row)]
+            ids = [r[0] for r in c.execute("SELECT id FROM routes WHERE scope=? AND owner=? AND vehicle_id=? AND status=? ORDER BY seq, id", row)]
             ids.remove(int(route_id))
             ids.insert(max(0, min(int(index), len(ids))), int(route_id))
             for n, rid in enumerate(ids, start=1):
@@ -708,13 +803,14 @@ class Store:
         return out
 
     def get_variant(self, variant_id: int) -> dict | None:
+        """Wariant z danymi planu; ``route_status`` i ``route_active`` to status trasy i jej wybrany wariant (do blokad edycji)."""
         with self._conn() as c:
-            row = c.execute("SELECT id, route_id, label, data, version, updated_at, updated_by FROM variants WHERE id=?",
-                            (int(variant_id),)).fetchone()
+            row = c.execute("SELECT v.id, v.route_id, v.label, v.data, v.version, v.updated_at, v.updated_by, r.status, r.active_variant_id "
+                            "FROM variants v LEFT JOIN routes r ON r.id = v.route_id WHERE v.id=?", (int(variant_id),)).fetchone()
         if not row:
             return None
         return {"id": row[0], "route_id": row[1], "label": row[2], "data": json.loads(row[3]), "version": row[4],
-                "updated_at": row[5], "updated_by": row[6]}
+                "updated_at": row[5], "updated_by": row[6], "route_status": row[7] or "draft", "route_active": row[8]}
 
     def add_variant(self, route_id: int, data: dict | None = None, label: str = "", by: str = "") -> int:
         now = datetime.now().isoformat(timespec="seconds")
@@ -722,6 +818,9 @@ class Store:
                              ensure_ascii=False, default=str)
         with self._conn() as c:
             c.execute("BEGIN IMMEDIATE")
+            status = c.execute("SELECT status FROM routes WHERE id=?", (int(route_id),)).fetchone()
+            if status is not None and status[0] != "draft":                 # warianty dokłada się tylko do trasy roboczej (w trakcie i zakończona mają jeden)
+                raise Locked("Nowy wariant można dodać tylko do trasy roboczej.")
             seq = c.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM variants WHERE route_id=?", (int(route_id),)).fetchone()[0]
             vid = c.execute("INSERT INTO variants (route_id, seq, label, data, version, updated_at, updated_by) "
                             "VALUES (?,?,?,?,?,?,?)", (int(route_id), seq, label or f"Wariant {seq}", payload, 1, now, by)).lastrowid
@@ -786,13 +885,169 @@ class Store:
                       (others[0], row[0], int(variant_id)))
         return True
 
-    def routes_overview(self, scope: str, owner: str) -> dict[int, dict]:
-        """{pojazd: {"n_routes", "n_orders" (w aktywnych wariantach), "updated_at", "updated_by"}} - do listy pojazdów."""
+    # ------------------------------------------------------------ status trasy (robocza / w trakcie / zakończona) i archiwum
+    @staticmethod
+    def _end_of_chain(c, scope: str, owner: str, vehicle_id: int) -> int:
+        """Najwyższy ``seq`` tras auta + 1: trasa, która zmienia status, ląduje na końcu swojej nowej grupy (a zakończona - jako ostatnio zakończona)."""
+        return c.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM routes WHERE scope=? AND owner=? AND vehicle_id=?",
+                         (scope, owner, int(vehicle_id))).fetchone()[0]
+
+    def set_route_status(self, route_id: int, status: str, expect: tuple[str, ...], by: str = "", variant_id: int | None = None) -> dict:
+        """Zmienia status trasy (robocza <-> w trakcie, zakończona -> robocza/w trakcie) atomowo: ``expect`` = dozwolone dotychczasowe statusy
+        (inaczej ``StatusConflict``). ``variant_id`` ustawia wybrany wariant (musi należeć do trasy). Przejście z „zakończona” kasuje wpis w archiwum.
+        Zwraca trasę po zmianie. Zakończenie trasy robi ``finish_route`` (razem z zapisem do archiwum)."""
+        if status not in STATUSES or status == "done":
+            raise ValueError("status: draft albo active (zakończenie: finish_route)")
+        now = datetime.now().isoformat(timespec="seconds")
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT scope, owner, vehicle_id, status, started_at FROM routes WHERE id=?", (int(route_id),)).fetchone()
+            if row is None:
+                raise StatusConflict(None)
+            scope, owner, vehicle_id, current, started = row
+            if current not in expect:
+                raise StatusConflict(current)
+            if variant_id is not None:
+                if c.execute("SELECT 1 FROM variants WHERE id=? AND route_id=?", (int(variant_id), int(route_id))).fetchone() is None:
+                    raise ValueError("Ten wariant nie należy do trasy.")
+                c.execute("UPDATE routes SET active_variant_id=? WHERE id=?", (int(variant_id), int(route_id)))
+            c.execute("UPDATE routes SET status=?, started_at=?, finished_at=NULL, finished_by='', seq=?, updated_at=? WHERE id=?",
+                      (status, (started or now) if status == "active" else None, self._end_of_chain(c, scope, owner, vehicle_id), now, int(route_id)))
+            c.execute("DELETE FROM archive_routes WHERE route_id=?", (int(route_id),))        # trasa przestaje być zakończona -> wypada z archiwum
+        return self.get_route(route_id)
+
+    ARCHIVE_ROUTE_COLS = ("code", "scope", "owner", "vehicle_id", "vehicle", "variant_id", "variant_label", "n_variants", "format_name", "started_at",
+                          "finished_at", "finished_by", "start_date", "end_date", "from_place", "to_place", "n_orders", "n_cancelled", "days", "km",
+                          "loaded_km", "empty_km", "drive_h", "freight_eur", "extra_eur", "revenue_eur", "cost_eur", "fuel_eur", "tolls_eur",
+                          "labor_eur", "fees_eur", "idle_eur", "profit_eur", "margin_pct", "profit_per_km", "profit_per_day", "peak_ldm",
+                          "peak_weight_t", "max_ldm", "max_weight_t", "evaluated", "routing_ok", "in_windows", "late_h")
+    ARCHIVE_ORDER_COLS = ("pos", "order_code", "order_id", "client", "dispatcher", "from_country", "from_postal", "from_city", "to_country", "to_postal",
+                          "to_city", "load_date", "unload_date", "ldm", "weight_t", "km", "price_eur", "extra_eur", "total_eur", "cancelled", "estimated",
+                          "cost_eur", "fuel_eur", "tolls_eur", "fees_eur", "margin_eur", "margin_per_km", "rate_per_km", "pay_status", "pay_term_days",
+                          "pay_due", "note")
+
+    def _write_archive(self, c, route_id: int, record: dict, orders: list[dict], sheet: dict, plan: dict, assumptions: dict | None) -> None:
+        c.execute("DELETE FROM archive_routes WHERE route_id=?", (int(route_id),))                 # zlecenia archiwum znikają kaskadowo
+        cols = ("route_id",) + self.ARCHIVE_ROUTE_COLS + ("assumptions", "sheet", "plan", "archived_at")
+        vals = [int(route_id)] + [record.get(k) for k in self.ARCHIVE_ROUTE_COLS] + [
+            json.dumps(assumptions, ensure_ascii=False) if assumptions else None, json.dumps(sheet, ensure_ascii=False, default=str),
+            json.dumps(plan, ensure_ascii=False, default=str), datetime.now().isoformat(timespec="seconds")]
+        c.execute(f"INSERT INTO archive_routes ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", vals)
+        ocols = ("route_id",) + self.ARCHIVE_ORDER_COLS
+        c.executemany(f"INSERT INTO archive_orders ({','.join(ocols)}) VALUES ({','.join('?' * len(ocols))})",
+                      [[int(route_id)] + [o.get(k) for k in self.ARCHIVE_ORDER_COLS] for o in orders])
+
+    def finish_route(self, route_id: int, variant_id: int, by: str, expect: tuple[str, ...], record: dict, orders: list[dict], sheet: dict,
+                     plan: dict, assumptions: dict | None = None) -> dict:
+        """Kończy trasę: status „zakończona” z wybranym wariantem końcowym i zapis do archiwum (rekord trasy, jej zlecenia i zamrożona migawka
+        ``sheet`` + ``plan``) w jednej transakcji. ``record`` musi mieć ``finished_at``; ``expect`` = dozwolone dotychczasowe statusy."""
+        now = record.get("finished_at") or datetime.now().isoformat(timespec="seconds")
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT scope, owner, vehicle_id, status, started_at FROM routes WHERE id=?", (int(route_id),)).fetchone()
+            if row is None:
+                raise StatusConflict(None)
+            scope, owner, vehicle_id, current, started = row
+            if current not in expect:
+                raise StatusConflict(current)
+            if c.execute("SELECT 1 FROM variants WHERE id=? AND route_id=?", (int(variant_id), int(route_id))).fetchone() is None:
+                raise ValueError("Ten wariant nie należy do trasy.")
+            c.execute("UPDATE routes SET status='done', active_variant_id=?, finished_at=?, finished_by=?, seq=?, updated_at=? WHERE id=?",
+                      (int(variant_id), now, by, self._end_of_chain(c, scope, owner, vehicle_id), now, int(route_id)))
+            self._write_archive(c, route_id, {**record, "started_at": started, "finished_at": now, "finished_by": by}, orders, sheet, plan, assumptions)
+        return self.get_route(route_id)
+
+    def update_archive(self, route_id: int, sheet: dict, plan: dict, orders: list[dict]) -> bool:
+        """Poprawia w archiwum to, co wolno zmienić po zakończeniu trasy (płatności, dyspozytor, uwagi): migawkę ``sheet`` i ``plan`` oraz kolumny
+        płatności zleceń (dopasowanie po ``pos``). Liczby trasy (koszty, km, przychód) zostają zamrożone. Zwraca, czy trasa jest w archiwum."""
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if c.execute("SELECT 1 FROM archive_routes WHERE route_id=?", (int(route_id),)).fetchone() is None:
+                return False
+            c.execute("UPDATE archive_routes SET sheet=?, plan=? WHERE route_id=?",
+                      (json.dumps(sheet, ensure_ascii=False, default=str), json.dumps(plan, ensure_ascii=False, default=str), int(route_id)))
+            for o in orders:
+                c.execute("UPDATE archive_orders SET dispatcher=?, pay_status=?, pay_term_days=?, pay_due=?, note=? WHERE route_id=? AND pos=?",
+                          (o.get("dispatcher"), o.get("pay_status"), o.get("pay_term_days"), o.get("pay_due"), o.get("note"), int(route_id), o["pos"]))
+        return True
+
+    def get_archive_snapshot(self, route_id: int) -> tuple[dict, dict] | None:
+        """(arkusz, plan) zamrożone przy zakończeniu trasy albo None, gdy trasy nie ma w archiwum."""
+        with self._conn() as c:
+            row = c.execute("SELECT sheet, plan FROM archive_routes WHERE route_id=?", (int(route_id),)).fetchone()
+        if not row:
+            return None
+        try:
+            return json.loads(row[0]), json.loads(row[1])
+        except ValueError:
+            return None
+
+    def done_sheets(self, scope: str, owner: str, vehicle_id: int) -> dict[int, dict]:
+        """{id trasy: zamrożony arkusz} zakończonych tras auta (z archiwum)."""
         owner = owner if scope == "personal" else ""
         out: dict[int, dict] = {}
         with self._conn() as c:
-            for vid, rid, active in c.execute("SELECT vehicle_id, id, active_variant_id FROM routes WHERE scope=? AND owner=?", (scope, owner)).fetchall():
-                o = out.setdefault(vid, {"n_routes": 0, "n_orders": 0, "updated_at": "", "updated_by": ""})
+            for rid, sheet in c.execute("SELECT a.route_id, a.sheet FROM archive_routes a JOIN routes r ON r.id = a.route_id "
+                                        "WHERE r.scope=? AND r.owner=? AND r.vehicle_id=? AND r.status='done'", (scope, owner, int(vehicle_id))):
+                try:
+                    out[rid] = json.loads(sheet)
+                except ValueError:
+                    continue
+        return out
+
+    def archive_routes(self, scope: str, owner: str, vehicle_id: int | None = None, date_from: str | None = None, date_to: str | None = None) -> list[dict]:
+        """Rekordy archiwum (kolumny płaskie, bez migawki) zakończonych tras trybu pracy, od najnowszej; opcjonalnie jedno auto i zakres dat
+        zakończenia (RRRR-MM-DD)."""
+        owner = owner if scope == "personal" else ""
+        sql = "SELECT route_id, " + ", ".join(self.ARCHIVE_ROUTE_COLS) + ", archived_at, assumptions FROM archive_routes WHERE scope=? AND owner=?"
+        args: list = [scope, owner]
+        if vehicle_id is not None:
+            sql += " AND vehicle_id=?"
+            args.append(int(vehicle_id))
+        if date_from:
+            sql += " AND substr(finished_at,1,10) >= ?"
+            args.append(date_from)
+        if date_to:
+            sql += " AND substr(finished_at,1,10) <= ?"
+            args.append(date_to)
+        sql += " ORDER BY finished_at DESC, route_id DESC"
+        with self._conn() as c:
+            rows = c.execute(sql, args).fetchall()
+        keys = ("route_id",) + self.ARCHIVE_ROUTE_COLS + ("archived_at",)
+        out = []
+        for r in rows:
+            rec = dict(zip(keys, r[:-1]))
+            try:
+                rec["assumptions"] = json.loads(r[-1]) if r[-1] else None
+            except ValueError:
+                rec["assumptions"] = None
+            out.append(rec)
+        return out
+
+    def archive_orders(self, route_ids: list[int]) -> list[dict]:
+        """Zlecenia z archiwum podanych tras (po trasie i kolejności w trasie)."""
+        if not route_ids:
+            return []
+        out = []
+        with self._conn() as c:
+            for i in range(0, len(route_ids), 500):                                              # limit zmiennych SQLite
+                chunk = [int(x) for x in route_ids[i:i + 500]]
+                rows = c.execute(f"SELECT route_id, {', '.join(self.ARCHIVE_ORDER_COLS)} FROM archive_orders WHERE route_id IN ({','.join('?' * len(chunk))}) "
+                                 "ORDER BY route_id, pos", chunk).fetchall()
+                out += [dict(zip(("route_id",) + self.ARCHIVE_ORDER_COLS, r)) for r in rows]
+        return out
+
+    def routes_overview(self, scope: str, owner: str) -> dict[int, dict]:
+        """{pojazd: {"n_routes" (robocze i w trakcie), "n_done" (zakończone), "n_orders" (w aktywnych wariantach tras niezakończonych),
+        "updated_at", "updated_by"}} - do listy pojazdów."""
+        owner = owner if scope == "personal" else ""
+        out: dict[int, dict] = {}
+        with self._conn() as c:
+            for vid, rid, active, status in c.execute("SELECT vehicle_id, id, active_variant_id, status FROM routes WHERE scope=? AND owner=?", (scope, owner)).fetchall():
+                o = out.setdefault(vid, {"n_routes": 0, "n_done": 0, "n_orders": 0, "updated_at": "", "updated_by": ""})
+                if status == "done":
+                    o["n_done"] += 1
+                    continue
                 o["n_routes"] += 1
                 row = c.execute("SELECT data, updated_at, updated_by FROM variants WHERE id=?", (active,)).fetchone() if active else None
                 if row:

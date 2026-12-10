@@ -90,8 +90,10 @@ def test_interactive_controls_have_accessible_names(make_stack, page):
         return !n && e.offsetParent !== null && e.type !== 'hidden';
     }).map(e => e.outerHTML.slice(0, 120))""")
     assert unnamed == [], unnamed                                                                   # np. strzałki rozwijania tras i pola edycji w komórkach
-    page.locator("tbody tr").nth(1).locator("td").nth(6).locator(".editable").click()
+    page.locator("tr.row-child").first.locator("td").nth(6).locator(".editable").click()
     assert page.locator(".cell-input").get_attribute("aria-label").startswith("Zleceniodawca, zlecenie ")
     page.keyboard.press("Escape")
-    chev = page.locator("button.chev").first
-    assert chev.get_attribute("aria-label").startswith("Zwiń zlecenia trasy") and chev.get_attribute("aria-expanded") == "true"
+    chev = page.locator("tr.row-route button.chev").first                                           # strzałka trasy roboczej rozwija jej warianty
+    assert chev.get_attribute("aria-label").startswith("Zwiń warianty trasy") and chev.get_attribute("aria-expanded") == "true"
+    sec = page.locator("tbody.sec-head button.chev").first                                          # strzałki sekcji (Robocze / W trakcie / Zakończone) też mają nazwy
+    assert sec.get_attribute("aria-label").startswith("Zwiń sekcję Robocze") and sec.get_attribute("aria-expanded") == "true"

@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, Calculator, HelpCircle, Inbox, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, SlidersHorizontal, Truck, User, Users } from "lucide-react";
+import { useIsFetching, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Archive, CalendarDays, Calculator, HelpCircle, Inbox, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, SlidersHorizontal, Truck, User, Users } from "lucide-react";
 import { ApiError, api, setApiUser } from "./api";
 import { AccountsDialog, PasswordDialog } from "./AccountsDialog";
 import { AddDialog } from "./AddDialog";
@@ -13,11 +13,13 @@ import { Ctx } from "./ctx";
 import { RouteDrawer } from "./Drawer";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import type { DragPayload } from "./dnd";
-import { RoutesTable } from "./RoutesTable";
+import { RoutesTable, type RowAction } from "./RoutesTable";
+import { StatusDialog } from "./StatusDialog";
 import { VehiclesDialog } from "./VehiclesDialog";
 import { buildRows, type TRow } from "./rows";
 import { initials } from "./format";
 import type { PaidSection, RouteSheet, Scope, Suggestion } from "./types";
+import { ArchiveTab } from "./ArchiveTab";
 
 // ciężkie widoki z mapą (Leaflet) i wykresami ładują się dopiero przy pierwszym użyciu - lista tras startuje szybciej
 const MapTab = lazy(() => import("./MapTab").then((m) => ({ default: m.MapTab })));
@@ -38,7 +40,7 @@ interface ToastAction { label: string; fn: () => void }
 interface Toast { id: number; level: "ok" | "warn" | "err"; text: string; action?: ToastAction }
 /** Odwrócenie zmiany („Cofnij”): opis do komunikatu i wywołanie przywracające poprzedni stan. */
 interface UndoItem { label: string; run: () => Promise<unknown> }
-type Tab = "lista" | "zlecenia" | "kalendarz" | "mapa";
+type Tab = "lista" | "zlecenia" | "kalendarz" | "mapa" | "archiwum";
 
 /** „Odświeżanie…” przy pobieraniu tras. Osobny komponent: gdyby ``App`` czytał ``fleet.isFetching``, każde odpytanie (co 8 s) przerysowywałoby
  *  całą tabelę dwa razy (start i koniec pobierania) - bez żadnej zmiany danych. */
@@ -54,9 +56,10 @@ export default function App() {
   const [scope, setScope] = usePersisted<Scope>("ltl_scope", "group");
   const [fmt, setFmt] = usePersisted<string>("ltl_fmt", "");
   const [vehicleId, setVehicleId] = usePersisted<number | null>("ltl_vehicle", null);
-  const [selected, setSelected] = useState<Record<number, number>>({});
   const [tab, setTab] = useState<Tab>("lista");
   const [drawerRoute, setDrawerRoute] = useState<number | null>(null);
+  const [drawerVariant, setDrawerVariant] = useState<number | null>(null);          // wariant pokazany w szufladzie (null = wybrany wariant trasy)
+  const [statusFor, setStatusFor] = useState<{ mode: "start" | "finish"; routeId: number } | null>(null);   // okno rozpoczęcia / zakończenia trasy
   const [addFor, setAddFor] = useState<number | "new" | null>(null);
   const [pasteText, setPasteText] = useState<string | undefined>(undefined);        // oferta wklejona poza oknem: „Dodaj zlecenie” otwiera się z nią od razu
   const [compareRoute, setCompareRoute] = useState<number | null>(null);
@@ -96,18 +99,40 @@ export default function App() {
     refetchInterval: 15000 });
   const vehicleList = vehicles.data ?? [];
   const vid = vehicleList.find((v) => v.id === vehicleId)?.id ?? vehicleList[0]?.id ?? null;
-  const selStr = Object.entries(selected).map(([r, v]) => `${r}:${v}`).join(",");
   const fleet = useQuery({
-    queryKey: ["fleet", vid, scope, user, effFmt, selStr],
-    queryFn: () => api.fleet(vid!, scope, effFmt, selStr),
+    queryKey: ["fleet", vid, scope, user, effFmt],
+    queryFn: () => api.fleet(vid!, scope, effFmt, ""),
     enabled: authed && !needName && vid !== null && !!config.data && mode === "calc",
     // poprzednie dane zostają na ekranie tylko przy odświeżeniu tego samego auta i trybu (nie pokazujemy tras z innego trybu/auta)
     placeholderData: (prev, prevQuery) => (prevQuery && prevQuery.queryKey[1] === vid && prevQuery.queryKey[2] === scope && prevQuery.queryKey[3] === user ? prev : undefined),
     refetchInterval: 8000,                                    // zmiany innych osób (praca grupowa) pojawiają się same
   });
-  const routes: RouteSheet[] = fleet.data?.routes ?? [];
+  const routes: RouteSheet[] = fleet.data?.routes ?? [];                  // trasy robocze i w trakcie (kolejność jazdy)
   routesRef.current = routes;
-  const rows = useMemo(() => buildRows(routes), [routes]);
+  // zakończone trasy to zamrożone migawki z archiwum - osobne zapytanie, bez odpytywania co kilka sekund (odświeża je każda zmiana i powrót do okna)
+  const doneQ = useQuery({
+    queryKey: ["done", vid, scope, user, effFmt],
+    queryFn: () => api.done(vid!, scope, effFmt),
+    enabled: authed && !needName && vid !== null && !!config.data && mode === "calc",
+    staleTime: 30000,
+    placeholderData: (prev, prevQuery) => (prevQuery && prevQuery.queryKey[1] === vid && prevQuery.queryKey[2] === scope && prevQuery.queryKey[3] === user ? prev : undefined),
+  });
+  const doneRoutes: RouteSheet[] = doneQ.data?.routes ?? [];
+  const draftRoutes = useMemo(() => routes.filter((r) => r.status === "draft"), [routes]);
+  const activeRoutes = useMemo(() => routes.filter((r) => r.status === "active"), [routes]);
+  // arkusze pozostałych wariantów tras roboczych (wiersze wariantów) - liczą się osobno, żeby lista tras pojawiała się od razu
+  const multi = useMemo(() => draftRoutes.filter((r) => r.variants.length > 1), [draftRoutes]);
+  const cmp = useQueries({
+    queries: multi.map((r) => ({ queryKey: ["compare", r.route_id, effFmt], queryFn: () => api.compare(r.route_id, effFmt), enabled: authed && tab === "lista", staleTime: 4000, refetchInterval: 15000 })),
+  });
+  const cmpSig = cmp.map((q) => q.dataUpdatedAt).join(",");
+  const variantSheets = useMemo(() => Object.fromEntries(multi.map((r, i) => [r.route_id, cmp[i]?.data?.variants ?? []])) as Record<number, RouteSheet[]>,
+    [multi, cmpSig]);    // eslint-disable-line react-hooks/exhaustive-deps
+  const sections = useMemo(() => [
+    { status: "draft" as const, rows: buildRows(draftRoutes, variantSheets) },
+    { status: "active" as const, rows: buildRows(activeRoutes) },
+    { status: "done" as const, rows: buildRows(doneRoutes) },
+  ], [draftRoutes, activeRoutes, doneRoutes, variantSheets]);
   const vehicle = vehicleList.find((v) => v.id === vid);
 
   useEffect(() => { document.title = `${mode === "sim" ? "Symulator" : "Kalkulator"} - Symulator tras LTL`; }, [mode]);
@@ -115,6 +140,12 @@ export default function App() {
   useEffect(() => { if (account) setFmt(account.format_name); }, [account?.username]);   // eslint-disable-line react-hooks/exhaustive-deps
   // strona /login otwarta przez zalogowanego (np. z linku w Symulatorze): wróć od razu pod adres z ?next=
   useEffect(() => { if (authed && location.pathname === "/login") location.href = nextUrl() ?? "/"; }, [authed]);
+
+  /** Trasa, do której domyślnie dodajemy zlecenie: ostatnia robocza, a bez niej ostatnia w trakcie (null = nowa trasa). */
+  const lastRouteId = () => {
+    const rs = routesRef.current;
+    return ([...rs].reverse().find((r) => r.status === "draft") ?? [...rs].reverse().find((r) => r.status === "active"))?.route_id ?? null;
+  };
 
   /** Wykonuje zmianę; konflikt wersji (ktoś zapisał wcześniej) = ostrzeżenie i odświeżenie. */
   const undoStack = useRef<UndoItem[]>([]);
@@ -135,6 +166,8 @@ export default function App() {
       qc.invalidateQueries({ queryKey: ["vehicles"] });
       qc.invalidateQueries({ queryKey: ["map"] });
       qc.invalidateQueries({ queryKey: ["compare"] });
+      qc.invalidateQueries({ queryKey: ["done"] });                 // zakończone trasy (płatności) i archiwum
+      qc.invalidateQueries({ queryKey: ["archive"] });
       qc.invalidateQueries({ queryKey: ["pool"] });                 // edycje zleceń wracają też na listę zleceń (pula), a dodane zlecenia znikają z podpowiedzi
     }
   }, [qc, toast]);
@@ -199,8 +232,10 @@ export default function App() {
     void run(async () => { was = await go(from, to); }, `Przeniesiono ${p.orderId}: ${from.code} → ${to.code}.`, { label: `przeniesienie ${p.orderId}`, run: () => go(to, from, was) });
   }, [run, scope]);          // eslint-disable-line react-hooks/exhaustive-deps
   const reorderRoute = useCallback((routeId: number, index: number) => {
-    const old = routesRef.current.findIndex((x) => x.route_id === routeId);
-    const code = routesRef.current[old]?.code ?? "";
+    const status = routesRef.current.find((x) => x.route_id === routeId)?.status;
+    const group = routesRef.current.filter((x) => x.status === status);          // kolejność dotyczy tras o tym samym statusie (robocze, w trakcie)
+    const old = group.findIndex((x) => x.route_id === routeId);
+    const code = group[old]?.code ?? "";
     if (old < 0 || old === index) return;
     void run(() => api.reorderRoute(routeId, index), `Przeniesiono trasę ${code} na pozycję ${index + 1}.`, { label: `kolejność tras (${code})`, run: () => api.reorderRoute(routeId, old) });
   }, [run]);
@@ -232,11 +267,12 @@ export default function App() {
       return mutate(r, (v) => api.orderData(r.variant_id, oid, v, fields, effFmt, scope), `Zapisano zlecenie ${oid} - trasa przeliczona.`,
         { label: `zmianę zlecenia ${oid}`, run: async () => { setVer(r.variant_id, (await api.orderData(r.variant_id, oid, verOf(r.variant_id), prev, effFmt, scope)).version); } });
     },
-    onOpenRoute: (row: TRow) => setDrawerRoute(row.route.route_id),
+    onOpenRoute: (row: TRow) => { setDrawerRoute(row.route.route_id); setDrawerVariant(row.kind === "variant" ? row.variant!.id : null); },
     onSavePaid: (r: RouteSheet, sections: PaidSection[]) =>
       mutate(r, (v) => api.paidSections(r.variant_id, v, sections, scope), "Zapisano płatne odcinki."),
     dispatchers: [...new Set(routes.flatMap((r) => r.children.map((c) => String(c["Dyspozytor"] ?? ""))).concat(user.trim() ? [user.trim()] : []).filter(Boolean))],
-    onSelectVariant: (routeId: number, variantId: number) => setSelected((s) => ({ ...s, [routeId]: variantId })),
+    onRenameVariant: (variantId: number, label: string) => void run(() => api.renameVariant(variantId, label), "Zmieniono nazwę wariantu."),
+    onChooseVariant: (routeId: number, variantId: number) => void run(() => api.activate(routeId, variantId), "Wybrano wariant trasy (⭐)."),
   }), [config.data, run, mutate, scope, routes, user, effFmt]);
 
   // Esc zamyka najwyższe okno: edytor trasy, porównanie, dodawanie, pojazdy, konta, hasło albo szufladę trasy
@@ -244,6 +280,7 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || (e.target as HTMLElement | null)?.closest?.(".leaflet-container")) return;
       if (helpOpen) setHelpOpen(false);
+      else if (statusFor !== null) setStatusFor(null);
       else if (editRoute !== null) setEditRoute(null);
       else if (compareRoute !== null) setCompareRoute(null);
       else if (costsOpen) setCostsOpen(false);
@@ -256,7 +293,7 @@ export default function App() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [helpOpen, editRoute, compareRoute, addFor, suggestFor, costsOpen, vehiclesOpen, accountsOpen, passwordOpen, drawerRoute]);
+  }, [helpOpen, statusFor, editRoute, compareRoute, addFor, suggestFor, costsOpen, vehiclesOpen, accountsOpen, passwordOpen, drawerRoute]);
 
   useEffect(() => { if (addFor === null) setPasteText(undefined); }, [addFor]);          // zamknięcie okna (też Esc) zapomina wklejony tekst
 
@@ -266,16 +303,16 @@ export default function App() {
     const onPaste = (e: ClipboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
-      if (helpOpen || addFor !== null || suggestFor !== null || costsOpen || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
+      if (helpOpen || statusFor !== null || addFor !== null || suggestFor !== null || costsOpen || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
       const text = e.clipboardData?.getData("text") ?? "";
       if (text.trim().length < 25 || !vid) return;
       void api.parseOrderText(text, effFmt).then((r) => {
-        if (r.orders.length) { setPasteText(text); setAddFor(routesRef.current[routesRef.current.length - 1]?.route_id ?? "new"); }
+        if (r.orders.length) { setPasteText(text); setAddFor(lastRouteId() ?? "new"); }
       }).catch(() => undefined);
     };
     document.addEventListener("paste", onPaste);
     return () => document.removeEventListener("paste", onPaste);
-  }, [mode, authed, vid, effFmt, helpOpen, addFor, suggestFor, costsOpen, editRoute, compareRoute, vehiclesOpen, accountsOpen, passwordOpen]);
+  }, [mode, authed, vid, effFmt, helpOpen, statusFor, addFor, suggestFor, costsOpen, editRoute, compareRoute, vehiclesOpen, accountsOpen, passwordOpen]);
 
   // Skróty klawiszowe Kalkulatora (poza polami tekstowymi): ? pomoc, / szukaj, N nowa trasa, A dodaj zlecenie, 1-4 zakładki, Ctrl+Z cofnij
   useEffect(() => {
@@ -287,22 +324,24 @@ export default function App() {
         if (typing) return;                                         // w polu tekstowym Ctrl+Z cofa wpisywanie
         e.preventDefault(); void undoLast(); return;
       }
-      if (typing || e.ctrlKey || e.metaKey || e.altKey || helpOpen || addFor !== null || suggestFor !== null || costsOpen || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
+      if (typing || e.ctrlKey || e.metaKey || e.altKey || helpOpen || statusFor !== null || addFor !== null || suggestFor !== null || costsOpen || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
       const k = e.key;
       if (k === "?") { e.preventDefault(); setHelpOpen(true); }
       else if (k === "/") { e.preventDefault(); setTab("lista"); setTimeout(() => document.getElementById("global-search")?.focus(), 0); }
       else if (k === "n" || k === "N") { if (vid !== null) { e.preventDefault(); void run(() => api.createRoute(vid, scope), "Utworzono nową trasę."); } }
-      else if (k === "a" || k === "A") { if (vid !== null) { e.preventDefault(); setAddFor(routesRef.current[routesRef.current.length - 1]?.route_id ?? "new"); } }
-      else if (k >= "1" && k <= "4") setTab((["lista", "zlecenia", "kalendarz", "mapa"] as const)[Number(k) - 1]!);
+      else if (k === "a" || k === "A") { if (vid !== null) { e.preventDefault(); setAddFor(lastRouteId() ?? "new"); } }
+      else if (k >= "1" && k <= "5") setTab((["lista", "zlecenia", "kalendarz", "mapa", "archiwum"] as const)[Number(k) - 1]!);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [mode, undoLast, helpOpen, addFor, editRoute, compareRoute, vehiclesOpen, accountsOpen, passwordOpen, vid, scope, run]);
+  }, [mode, undoLast, helpOpen, statusFor, addFor, editRoute, compareRoute, vehiclesOpen, accountsOpen, passwordOpen, vid, scope, run]);
 
   if (session.isLoading) return <div className="boot">Ładowanie…</div>;
   if (session.data && !authed) return <AuthScreen session={session.data} onDone={() => qc.invalidateQueries({ queryKey: ["session"] })} />;
 
-  const drawer = routes.find((r) => r.route_id === drawerRoute);
+  const drawerBase = [...routes, ...doneRoutes].find((r) => r.route_id === drawerRoute);
+  const drawer = drawerBase && drawerVariant !== null && drawerVariant !== drawerBase.variant_id
+    ? (variantSheets[drawerBase.route_id] ?? []).find((v) => v.variant_id === drawerVariant) ?? drawerBase : drawerBase;          // wiersz wariantu: szuflada tego wariantu
   // Symulator to osobna aplikacja (Streamlit, port 8501 - ten sam serwer); format ustawień przekazujemy w adresie
   const calcBase = config.data?.calculator_url || `${location.protocol}//${location.hostname}:8501`;
   const calcUrl = `${calcBase.replace(/\/$/, "")}/?f=${encodeURIComponent(effFmt || "")}`;
@@ -331,13 +370,33 @@ export default function App() {
     qc.invalidateQueries({ queryKey: ["pool"] });
   };
 
+  // ---- status trasy: rozpocznij / zakończ / wznów / cofnij do roboczych
+  const startRoute = (r: RouteSheet) => {
+    if (r.variants.length > 1) { setStatusFor({ mode: "start", routeId: r.route_id }); return; }        // kilka wariantów: najpierw wybór, który jedzie
+    void run(() => api.setStatus(r.route_id, "active", { fmt: effFmt }), `Trasa ${r.code} jest w trakcie.`,
+             { label: `rozpoczęcie trasy ${r.code}`, run: async () => { await api.setStatus(r.route_id, "draft", { fmt: effFmt }); } });
+  };
+  const reopenRoute = (r: RouteSheet, to: "draft" | "active") => {
+    const back = r.status === "done" ? "wznowiona" : "cofnięta do roboczych";
+    void run(() => api.setStatus(r.route_id, to, { fmt: effFmt }), to === "active" ? `Trasa ${r.code} wznowiona (w trakcie).` : `Trasa ${r.code} ${back}.`,
+             r.status === "active" ? { label: `cofnięcie trasy ${r.code} do roboczych`, run: async () => { await api.setStatus(r.route_id, "active", { fmt: effFmt }); } } : undefined);
+  };
+  const rowAction = (t: TRow): RowAction | null => {
+    const r = t.route;
+    if (t.kind !== "route") return null;
+    if (r.status === "draft") return r.children.length ? { label: "Rozpocznij trasę (przenieś do „W trakcie”)", icon: "start", run: () => startRoute(r) } : null;
+    if (r.status === "active") return { label: "Zakończ trasę (zamroź liczby i zapisz w archiwum)", icon: "finish", run: () => setStatusFor({ mode: "finish", routeId: r.route_id }) };
+    return { label: "Wznów trasę (wróć do „W trakcie”)", icon: "resume", run: () => reopenRoute(r, "active") };
+  };
+
   const rowMenu = (t: TRow, close: () => void) => {
     const r = t.route;
     const item = (label: string, fn: () => void, danger = false) =>
       <button key={label} className={`menu-item ${danger ? "danger" : ""}`} onClick={() => { close(); fn(); }}>{label}</button>;
     if (t.kind === "order") {
+      if (t.status === "done") return [item("Szczegóły trasy", () => setDrawerRoute(r.route_id))];            // zakończona: płatności zmieniasz w komórkach, reszta jest zamrożona
       return [
-        item("Szczegóły trasy", () => setDrawerRoute(r.route_id)),
+        item("Szczegóły trasy", () => { setDrawerRoute(r.route_id); setDrawerVariant(r.variant_id); }),
         item("Usuń zlecenie z trasy", () => {                       // bez pytania o potwierdzenie: jest „Cofnij” (przywraca zlecenie z danymi)
           let removed: Record<string, unknown> = {};
           void mutate(r, async (v) => { const res = await api.removeOrder(r.variant_id, t.orderId!, v, scope); removed = res.removed; return res; },
@@ -346,27 +405,46 @@ export default function App() {
         }, true),
       ];
     }
-    const pos = routes.findIndex((x) => x.route_id === r.route_id);
+    if (t.kind === "variant") {
+      const v = t.variant!;
+      const base = routes.find((x) => x.route_id === r.route_id);
+      return [
+        item("Szczegóły wariantu", () => { setDrawerRoute(r.route_id); setDrawerVariant(v.id); }),
+        !v.chosen ? item("Wybierz ten wariant (⭐)", () => void run(() => api.activate(r.route_id, v.id), `Wybrano wariant „${v.label}”.`)) : null,
+        item("Nowy wariant (kopia tego)", () => void run(() => api.addVariant(r.route_id, v.id, scope), "Dodano wariant.")),
+        (base?.variants.length ?? 0) > 1 ? item("Porównaj warianty", () => setCompareRoute(r.route_id)) : null,
+        (base?.variants.length ?? 0) > 1 ? item("Usuń ten wariant", () => confirm(`Usunąć wariant „${v.label}”?`) && void run(() => api.deleteVariant(v.id), "Usunięto wariant."), true) : null,
+      ];
+    }
+    const group = routes.filter((x) => x.status === r.status);
+    const pos = group.findIndex((x) => x.route_id === r.route_id);
+    if (r.status === "done") {
+      return [
+        item("Szczegóły i koszty", () => setDrawerRoute(r.route_id)),
+        item("Wznów trasę (wróć do „W trakcie”)", () => reopenRoute(r, "active")),
+        item("Cofnij do roboczych (wznów edycję)", () => reopenRoute(r, "draft")),
+        item("Kopiuj jako nową trasę roboczą", () => void run(() => api.copyVariant(r.variant_id, scope, scope), "Skopiowano do nowej trasy roboczej.")),
+      ];
+    }
     return [
       item("Szczegóły i koszty", () => setDrawerRoute(r.route_id)),
       item("Dodaj zlecenie do tej trasy", () => setAddFor(r.route_id)),
       item("Optymalizuj trasę (kolejność punktów)", () => void optimizeRoute(r)),
       item("Znajdź doładunek do tej trasy", () => setSuggestFor(r.route_id)),
       item("Edytuj przebieg trasy (drogi na mapie)", () => setEditRoute(r.route_id)),
-      item("Porównanie wariantów", () => setCompareRoute(r.route_id)),
-      item("Nowy wariant (kopia tego)", () => run(async () => {
-        const v = await api.addVariant(r.route_id, r.variant_id, scope);
-        setSelected((s) => ({ ...s, [r.route_id]: v.variant_id }));
-      }, "Dodano wariant.")),
-      r.variant_id !== r.active_variant_id ? item("Ustaw ten wariant jako aktywny", () => run(() => api.activate(r.route_id, r.variant_id), "Wariant aktywny.")) : null,
-      r.variants.length > 1 ? item("Usuń ten wariant", () => confirm(`Usunąć wariant „${r.label}”?`) &&
-        run(async () => { await api.deleteVariant(r.variant_id); setSelected((s) => { const n = { ...s }; delete n[r.route_id]; return n; }); }, "Usunięto wariant."), true) : null,
+      r.status === "draft" && r.variants.length > 1 ? item("Porównaj warianty", () => setCompareRoute(r.route_id)) : null,
+      r.status === "draft" ? item("Nowy wariant (kopia wybranego)", () => void run(() => api.addVariant(r.route_id, r.variant_id, scope), "Dodano wariant.")) : null,
+      r.status === "draft" && r.children.length ? item("Rozpocznij trasę (przenieś do „W trakcie”)", () => startRoute(r)) : null,
+      item("Zakończ trasę (zamroź liczby i zapisz w archiwum)", () => setStatusFor({ mode: "finish", routeId: r.route_id })),
+      r.status === "active" ? item("Cofnij do roboczych", () => reopenRoute(r, "draft")) : null,
       pos > 0 ? item("Przesuń trasę wcześniej", () => run(() => api.moveRoute(r.route_id, -1))) : null,
-      pos < routes.length - 1 ? item("Przesuń trasę później", () => run(() => api.moveRoute(r.route_id, 1))) : null,
-      item("Usuń trasę", () => confirm(`Usunąć trasę ${r.code} razem ze wszystkimi wariantami?`) &&
+      pos < group.length - 1 ? item("Przesuń trasę później", () => run(() => api.moveRoute(r.route_id, 1))) : null,
+      item("Usuń trasę", () => confirm(r.status === "active" ? `Trasa ${r.code} jest w trakcie. Usunąć ją razem ze zleceniami?` : `Usunąć trasę ${r.code} razem ze wszystkimi wariantami?`) &&
         run(() => api.deleteRoute(r.route_id), "Usunięto trasę."), true),
     ];
   };
+
+  const statusRoute = statusFor ? routes.find((x) => x.route_id === statusFor.routeId) : undefined;
 
   return (
     <div className="shell">
@@ -426,14 +504,14 @@ export default function App() {
             <button className="btn" onClick={() => setCostsOpen(true)} title="Stawki kosztów (paliwo, myto, dzień pracy…) i czas pracy - zmiana przelicza wszystkie trasy"><SlidersHorizontal size={16} /> Koszty…</button>
             <button className="btn" onClick={() => setVehiclesOpen(true)}><Truck size={16} /> Pojazdy</button>
             <button className="btn" disabled={!vehicle} onClick={() => run(() => api.createRoute(vid!, scope), "Utworzono nową trasę.")}><Plus size={16} /> Nowa trasa</button>
-            <button className="btn primary" disabled={!vehicle} onClick={() => setAddFor(routes[routes.length - 1]?.route_id ?? "new")}><Plus size={16} /> Dodaj zlecenie</button>
+            <button className="btn primary" disabled={!vehicle} onClick={() => setAddFor(lastRouteId() ?? "new")}><Plus size={16} /> Dodaj zlecenie</button>
           </div>
         </div>
 
         <div className="vehicle-bar">
           <label>Auto
-            <select className="sel wide" value={vid ?? ""} onChange={(e) => { setVehicleId(Number(e.target.value)); setSelected({}); }}>
-              {vehicleList.map((v) => <option key={v.id} value={v.id}>{v.name} · tras: {v.n_routes} · zleceń: {v.n_orders}</option>)}
+            <select className="sel wide" value={vid ?? ""} onChange={(e) => setVehicleId(Number(e.target.value))}>
+              {vehicleList.map((v) => <option key={v.id} value={v.id}>{v.name} · tras: {v.n_routes} · zleceń: {v.n_orders}{v.n_done ? ` · zakończonych: ${v.n_done}` : ""}</option>)}
             </select>
           </label>
           {vehicle && <span className="small muted">Limit {vehicle.max_ldm} LDM / {vehicle.max_weight_t} t · start: {[vehicle.start_country, vehicle.start_postal, vehicle.start_city].filter(Boolean).join(" ") || "—"}</span>}
@@ -446,6 +524,7 @@ export default function App() {
           <button className={tab === "zlecenia" ? "on" : ""} onClick={() => setTab("zlecenia")}><Inbox size={15} /> Zlecenia z wyszukiwania</button>
           <button className={tab === "kalendarz" ? "on" : ""} onClick={() => setTab("kalendarz")}><CalendarDays size={15} /> Kalendarz</button>
           <button className={tab === "mapa" ? "on" : ""} onClick={() => setTab("mapa")}><MapIcon size={15} /> Mapa</button>
+          <button className={tab === "archiwum" ? "on" : ""} onClick={() => setTab("archiwum")} title="Zakończone trasy z danymi do analiz i eksportem"><Archive size={15} /> Archiwum</button>
         </div>
 
         {needName ? <div className="card"><div className="empty">Wpisz swoje imię (u góry), aby korzystać z pracy osobistej.</div></div>
@@ -457,11 +536,13 @@ export default function App() {
               {tab === "lista" && ctx && (
                 <Ctx.Provider value={ctx}>
                   <datalist id="dispatchers">{ctx.dispatchers.map((d) => <option key={d} value={d} />)}</datalist>
-                  {routes.length === 0 && fleet.isSuccess && <div className="hint">To auto nie ma jeszcze tras. Użyj „Nowa trasa” albo „Dodaj zlecenie”.</div>}
-                  <RoutesTable rows={rows} onOpen={(t) => setDrawerRoute(t.route.route_id)} rowMenu={rowMenu} notify={toast}
+                  {routes.length === 0 && doneRoutes.length === 0 && fleet.isSuccess && doneQ.isSuccess && <div className="hint">To auto nie ma jeszcze tras. Użyj „Nowa trasa” albo „Dodaj zlecenie”.</div>}
+                  <RoutesTable sections={sections} onOpen={(t) => { setDrawerRoute(t.route.route_id); setDrawerVariant(t.kind === "variant" ? t.variant!.id : null); }} rowMenu={rowMenu} rowAction={rowAction} notify={toast}
+                    onArchive={() => setTab("archiwum")}
+                    variants={{ onCompare: setCompareRoute, onNew: (rid, copyFrom) => void run(() => api.addVariant(rid, copyFrom, scope), copyFrom ? "Dodano wariant (kopia wybranego)." : "Dodano pusty wariant.") }}
                     dnd={{ onMoveOrder: moveOrder, onAddPool: (ids, rid) => { void addFromPool(rid, ids); }, onReorder: reorderRoute, onNewRoute: (p) => { void dropNewRoute(p); } }}
                     onExportXlsx={() => run(async () => {
-                      const blob = await api.exportFleet(vid!, scope, effFmt, selStr);
+                      const blob = await api.exportFleet(vid!, scope, effFmt, "");
                       const a = document.createElement("a");
                       a.href = URL.createObjectURL(blob);
                       a.download = `trasy_${(vehicle?.name ?? "auto").replace(/[^A-Za-z0-9]+/g, "_")}_${new Date().toISOString().slice(0, 10)}.xlsx`;
@@ -471,8 +552,9 @@ export default function App() {
                 </Ctx.Provider>
               )}
               {tab === "zlecenia" && <OffersTab routes={routes} fmt={effFmt} busy={!vehicle} onAdd={addFromPool} />}
-              {tab === "kalendarz" && <CalendarTab routes={routes} />}
+              {tab === "kalendarz" && <CalendarTab routes={[...routes, ...doneRoutes]} />}
               {tab === "mapa" && <Suspense fallback={<Loading />}><MapTab routes={routes} fmt={effFmt} onEdit={setEditRoute} /></Suspense>}
+              {tab === "archiwum" && <ArchiveTab scope={scope} vehicles={vehicleList} vehicleId={vid} notify={toast} />}
             </>
           )}
       </main>
@@ -480,7 +562,7 @@ export default function App() {
 
       {drawer && config.data && (
         <RouteDrawer route={drawer} config={config.data} fmt={effFmt} scope={scope} canPersonal={!!account || !!user.trim()}
-          onClose={() => setDrawerRoute(null)} onCompare={() => { setDrawerRoute(null); setCompareRoute(drawer.route_id); }}
+          onClose={() => { setDrawerRoute(null); setDrawerVariant(null); }} onCompare={() => { setDrawerRoute(null); setCompareRoute(drawer.route_id); }}
           onEditRoute={() => { setDrawerRoute(null); setEditRoute(drawer.route_id); }}
           actions={{
             onSavePaid: (s) => mutate(drawer, (v) => api.paidSections(drawer.variant_id, v, s, scope), "Zapisano płatne odcinki."),
@@ -495,6 +577,10 @@ export default function App() {
             onClear: () => mutate(drawer, (v) => api.clearVariant(drawer.variant_id, v, scope), "Wyczyszczono wariant."),
             onCopy: (to) => run(() => api.copyVariant(drawer.variant_id, to, scope), to === "group" ? "Skopiowano do pracy grupowej." : "Skopiowano do pracy osobistej."),
           }} />
+      )}
+      {statusFor && statusRoute && (
+        <StatusDialog mode={statusFor.mode} route={statusRoute} fmt={effFmt} onClose={() => setStatusFor(null)}
+                      onDone={(m) => { setStatusFor(null); toast("ok", m); for (const k of ["fleet", "done", "vehicles", "compare", "archive", "map"]) qc.invalidateQueries({ queryKey: [k] }); }} />
       )}
       {costsOpen && <CostsDialog fmt={effFmt} onClose={() => setCostsOpen(false)} />}
       {suggestFor !== null && (() => {
@@ -526,7 +612,7 @@ export default function App() {
       {compareRoute !== null && (
         <Suspense fallback={<div className="modal-shade"><div className="modal"><Loading /></div></div>}>
           <CompareDialog routeId={compareRoute} code={routes.find((r) => r.route_id === compareRoute)?.code ?? ""} fmt={effFmt}
-            onClose={() => setCompareRoute(null)} onSelect={(variantId) => setSelected((s) => ({ ...s, [compareRoute]: variantId }))} /></Suspense>
+            onClose={() => setCompareRoute(null)} onSelect={(variantId) => void run(() => api.activate(compareRoute, variantId), "Wybrano wariant trasy (⭐).")} /></Suspense>
       )}
       {vehiclesOpen && (
         <VehiclesDialog vehicles={vehicleList} onClose={() => setVehiclesOpen(false)}

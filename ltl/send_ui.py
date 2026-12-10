@@ -42,7 +42,7 @@ def send_variant_ui(store: Store, variant, orders: pd.DataFrame, key: str, start
     ids = list(vehicles["id"])
     names = {v.id: _vehicle_label(v, overview) for v in vehicles.itertuples()}
     vid = c2.selectbox("Auto", ids, key=f"send_vehicle_{key}", format_func=names.get)
-    routes = store.list_routes(scope, owner, vid)
+    routes = store.list_routes(scope, owner, vid, status="draft")                 # nowy wariant można dodać tylko do trasy roboczej
     target = {0: "➕ Nowa trasa"}
     for r in routes:
         target[r["id"]] = f"Nowy wariant w trasie {r['code']}"

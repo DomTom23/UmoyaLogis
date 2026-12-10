@@ -69,8 +69,9 @@ def test_compare_variants_dialog(make_stack, page):
     assert page.locator(".cmp-table td.best").count() > 0
     assert page.locator(".chart").count() >= 4
     assert page.get_by_text("Najwyższy zysk").count() >= 1
-    page.get_by_role("button", name="Pokaż w tabeli").last.click()
+    page.get_by_role("button", name="Wybierz wariant").last.click()           # ⭐ przechodzi na wariant 2 i okno się zamyka
     page.wait_for_selector(".cmp-table", state="detached")
+    assert poll(lambda: s.fleet()[0]["active_variant_id"] == new_variant)
 
 
 def test_edit_route_start_point_and_departure(make_stack, page):

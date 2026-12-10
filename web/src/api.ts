@@ -1,4 +1,4 @@
-import type { Account, CompareData, Config, MapData, ParsedOffer, PoolOrder, RegistrationMode, RegistrationSettings, RouteSheet, SavedView, Scope, SessionInfo, StopsData, SuggestResult, TableView, Vehicle } from "./types";
+import type { Account, ArchiveData, CompareData, Config, MapData, ParsedOffer, PoolOrder, RegistrationMode, RegistrationSettings, RouteBrief, RouteSheet, RouteStatus, SavedView, Scope, SessionInfo, StopsData, SuggestResult, TableView, Vehicle } from "./types";
 import type { AnalyzeResult, Ghost, HistoryFilter, HistoryResult, Origin, ParseResult, PointRow, Rule, SavedTable, SearchResult, SimMapData, SimOrder, SimSettings, TextSource, Workspace } from "./sim/types";
 
 export class ApiError extends Error {
@@ -43,6 +43,23 @@ export const api = {
   vehicles: (scope: Scope) => req<Vehicle[]>("GET", "/api/vehicles" + q({ scope })),
   fleet: (vid: number, scope: Scope, fmt: string, selected: string) =>
     req<{ routes: RouteSheet[] }>("GET", `/api/vehicles/${vid}/fleet` + q({ scope, fmt, selected })),
+  /** Zakończone trasy auta (zamrożone migawki z archiwum, najnowsza pierwsza). */
+  done: (vid: number, scope: Scope, fmt: string) => req<{ routes: RouteSheet[] }>("GET", `/api/vehicles/${vid}/done` + q({ scope, fmt })),
+  routeList: (vid: number, scope: Scope, status?: RouteStatus) => req<RouteBrief[]>("GET", `/api/vehicles/${vid}/routes` + q({ scope, status })),
+  /** Zmiana statusu trasy: ``active`` = rozpocznij / wznów, ``done`` = zakończ (zamraża liczby, zapis do archiwum), ``draft`` = cofnij do roboczych. */
+  setStatus: (rid: number, status: RouteStatus, o: { variantId?: number; force?: boolean; fmt?: string } = {}) =>
+    req<{ status: RouteStatus; route_id: number; active_variant_id: number | null }>("POST", `/api/routes/${rid}/status`, { status, variant_id: o.variantId ?? null, force: !!o.force, format: o.fmt || null }),
+  renameVariant: (id: number, label: string) => req<{ label: string }>("PUT", `/api/variants/${id}/label`, { label }),
+  archive: (f: { vehicleId?: number | null; from?: string; to?: string; orders?: boolean }, scope: Scope) =>
+    req<ArchiveData>("GET", "/api/archive" + q({ scope, vehicle_id: f.vehicleId ? String(f.vehicleId) : undefined, date_from: f.from, date_to: f.to, orders: f.orders ? "true" : undefined })),
+  /** Pobiera plik z archiwum (xlsx albo csv) z nagłówkiem tożsamości jak pozostałe zapytania. */
+  archiveFile: async (kind: "xlsx" | "routes" | "orders", f: { vehicleId?: number | null; from?: string; to?: string }, scope: Scope): Promise<Blob> => {
+    const headers: Record<string, string> = user ? { "X-User": encodeURIComponent(user) } : {};
+    const path = kind === "xlsx" ? "/api/archive/export.xlsx" : "/api/archive/export.csv";
+    const res = await fetch(path + q({ scope, kind: kind === "xlsx" ? undefined : kind, vehicle_id: f.vehicleId ? String(f.vehicleId) : undefined, date_from: f.from, date_to: f.to }), { headers });
+    if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => ({})));
+    return res.blob();
+  },
   variant: (id: number, fmt: string) => req<RouteSheet>("GET", `/api/variants/${id}` + q({ fmt })),
   compare: (rid: number, fmt: string) => req<CompareData>("GET", `/api/routes/${rid}/compare` + q({ fmt })),
   map: (id: number, fmt: string) => req<MapData>("GET", `/api/variants/${id}/map` + q({ fmt })),
@@ -81,8 +98,8 @@ export const api = {
     req<{ route_id: number; variant_id: number }>("POST", `/api/vehicles/${vid}/routes` + q({ scope })),
   deleteRoute: (rid: number) => req("DELETE", `/api/routes/${rid}`),
   moveRoute: (rid: number, delta: number) => req("POST", `/api/routes/${rid}/move`, { delta }),
-  addVariant: (rid: number, copyFrom: number | null, scope: Scope) =>
-    req<{ variant_id: number }>("POST", `/api/routes/${rid}/variants` + q({ scope }), { copy_from: copyFrom }),
+  addVariant: (rid: number, copyFrom: number | null, scope: Scope, label = "") =>
+    req<{ variant_id: number }>("POST", `/api/routes/${rid}/variants` + q({ scope }), { copy_from: copyFrom, label }),
   activate: (rid: number, variantId: number) => req("POST", `/api/routes/${rid}/activate`, { variant_id: variantId }),
   deleteVariant: (id: number) => req("DELETE", `/api/variants/${id}`),
   editOrders: (id: number, version: number, edits: Record<string, unknown>[], scope: Scope, fmt?: string) =>

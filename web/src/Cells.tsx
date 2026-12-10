@@ -6,7 +6,7 @@ import { PlaceEditor } from "./PlaceEditor";
 import type { Col } from "./columns";
 import { displayText } from "./columns";
 import { useTableCtx } from "./ctx";
-import { fmtDec1, fmtInt, fmtMoney, initials, splitPlace } from "./format";
+import { fmtDec1, fmtInt, fmtMoney, initials, plural, splitPlace } from "./format";
 import type { TRow } from "./rows";
 import type { Cell } from "./types";
 
@@ -82,6 +82,7 @@ function PaidCell({ row }: { row: TRow }) {
   const total = row.cells["Prom/tunel (€)"];
   const rect = open ? btn.current?.getBoundingClientRect() : undefined;
   const n = r.paid_sections.length;
+  if (row.status === "done") return <span title="Trasa zakończona - płatne odcinki są zamrożone (wznów trasę, aby je zmienić)">{typeof total === "number" ? fmtMoney(total) : "—"}{n ? <small className="muted"> · {n} odc.</small> : null}</span>;
   return (
     <>
       <button ref={btn} className="paid-btn" onClick={() => setOpen(!open)} title="Płatne odcinki trasy: prom, pociąg, tunel, inne">
@@ -101,11 +102,16 @@ function PaidCell({ row }: { row: TRow }) {
   );
 }
 
+/** Po zakończeniu trasy zmieniają się tylko płatności, dyspozytor (i uwaga); reszta jest zamrożona razem z liczbami trasy. */
+const DONE_EDITABLE = ["pay_status", "pay_term_days", "dispatcher"];
+
 export function CellView({ col, row }: { col: Col; row: TRow }) {
   const ctx = useTableCtx();
   const v = row.cells[col.key] ?? null;
   const isOrder = row.kind === "order";
-  const canEdit = isOrder && col.edit;
+  const readOnly = isOrder && row.status === "done" && !DONE_EDITABLE.includes(col.field ?? "");       // zakończona trasa: bez edycji liczb, miejsc, dat, zleceniodawcy
+  const canEdit = isOrder && col.edit && !readOnly;
+  if (row.kind === "variant" && !row.variant?.loaded && col.kind !== "code") return <span className="muted">…</span>;    // arkusz wariantu jeszcze się liczy
 
   if (col.kind === "paid") {
     if (!isOrder) return <PaidCell row={row} />;
@@ -128,11 +134,11 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
 
   if (col.kind === "code") return <CodeCell row={row} />;
   if (col.kind === "check") {
-    if (!isOrder) return <span className="muted">{(v as boolean) ? "✓" : ""}</span>;
+    if (!isOrder || readOnly) return <span className="muted">{(v as boolean) ? "✓" : ""}</span>;
     return <CheckCell value={Boolean(v)} onChange={(b) => ctx.onEdit(row, "cancelled", b)} />;
   }
   if (col.kind === "place") {
-    const o = isOrder && col.place ? orderOf(row) : null;
+    const o = isOrder && col.place && !readOnly ? orderOf(row) : null;
     if (!o || !col.place) return <PlaceChip value={v} />;
     const side = col.place;
     return (
@@ -160,7 +166,7 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
   } else if (col.kind === "term") node = v ? displayText(v) : <span className="muted">—</span>;
   else node = displayText(v) || <span className="muted">—</span>;
 
-  if (isOrder && col.data) {                                                       // liczba lub data zlecenia: edycja w komórce, zapis i przeliczenie trasy od razu
+  if (isOrder && col.data && !readOnly) {                                          // liczba lub data zlecenia: edycja w komórce, zapis i przeliczenie trasy od razu
     const o = orderOf(row);
     const field = col.data.field;
     const rawVal = o ? o[field] : null;
@@ -198,7 +204,32 @@ function estimateOf(row: TRow): { title: string; badge: string } | null {
   return e.length ? { title: `We frachcie trasy są ceny szacunkowe (nie z ofert): ${e.map((x) => `${x.id} ~${Math.round(x.price)} € - ${x.note || x.rule}`).join(" | ")}`, badge: `szac. ${e.length}` } : null;
 }
 
-/** Pierwsza kolumna: trasa (z wyborem wariantu) albo zlecenie ("Z oferty …") jak na liście Trasy/Zlecenia. */
+/** Nazwa wariantu edytowana w tabeli: klik -> pole, Enter zapisuje, Esc anuluje (bez zmiany wersji planu, więc nie koliduje z edycją zleceń). */
+function VariantName({ variantId, label, editable, className }: { variantId: number; label: string; editable: boolean; className?: string }) {
+  const ctx = useTableCtx();
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState(label);
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (editing) { ref.current?.focus(); ref.current?.select(); } }, [editing]);
+  useEffect(() => { setVal(label); }, [label]);
+  if (!editable) return <span className={className} title="Nazwa wariantu">{label}</span>;
+  const done = (commit: boolean) => {
+    setEditing(false);
+    const next = val.trim();
+    if (commit && next && next !== label) ctx.onRenameVariant(variantId, next);
+    else setVal(label);
+  };
+  if (!editing) {
+    return <span className={`editable ${className ?? ""}`} role="button" tabIndex={0} title="Kliknij, aby zmienić nazwę wariantu" aria-label={`Nazwa wariantu: ${label}. Kliknij, aby zmienić`}
+                 onClick={() => setEditing(true)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setEditing(true); } }}>{label}</span>;
+  }
+  return <input ref={ref} className="cell-input variant-input" value={val} maxLength={60} aria-label="Nazwa wariantu" onChange={(e) => setVal(e.target.value)} onBlur={() => done(true)}
+                onKeyDown={(e) => { if (e.key === "Enter") done(true); if (e.key === "Escape") { e.stopPropagation(); done(false); } }} />;
+}
+
+const dateOnly = (iso: string | null | undefined) => (iso ? iso.slice(0, 10).split("-").reverse().join(".") : "");
+
+/** Pierwsza kolumna: trasa (numer, wariant i status), wariant trasy roboczej (gwiazdka = wybrany, nazwa do edycji) albo zlecenie ("z oferty …"). */
 function CodeCell({ row }: { row: TRow }) {
   const ctx = useTableCtx();
   const code = displayText(row.cells["Nr trasy/zlecenia"]);
@@ -213,15 +244,34 @@ function CodeCell({ row }: { row: TRow }) {
       </div>
     );
   }
+  if (row.kind === "variant") {
+    const v = row.variant!;
+    return (
+      <div className="code-variant">
+        <button className={`star-btn ${v.chosen ? "on" : ""}`} disabled={v.chosen} aria-label={v.chosen ? `Wariant ${v.label} jest wybrany` : `Wybierz wariant ${v.label}`}
+                title={v.chosen ? "Wariant wybrany dla trasy (to on liczy się w trasie i pojedzie po jej rozpoczęciu)" : "Wybierz ten wariant dla trasy"}
+                onClick={() => ctx.onChooseVariant(row.route.route_id, v.id)}><Star size={14} className={v.chosen ? "star" : ""} /></button>
+        <div>
+          <VariantName variantId={v.id} label={v.label} editable className="variant-name" />
+          <div className="small muted">{v.n_orders} {plural(v.n_orders, "zlecenie", "zlecenia", "zleceń")}{v.loaded ? "" : " · liczenie…"}</div>
+        </div>
+      </div>
+    );
+  }
   const r = row.route;
+  const n = r.variants.length;
   return (
     <div>
       <a className="link strong" onClick={() => ctx.onOpenRoute(row)}>{code}</a>
-      <div className="variant-pick">
-        <select value={r.variant_id} onChange={(e) => ctx.onSelectVariant(r.route_id, Number(e.target.value))} title="Wariant trasy">
-          {r.variants.map((v) => <option key={v.id} value={v.id}>{v.label}{v.active ? " ⭐" : ""} ({v.n_orders})</option>)}
-        </select>
-        {r.variant_id === r.active_variant_id && <Star size={13} className="star" />}
+      <div className="route-sub">
+        {row.status === "draft"
+          ? <span className="small muted" title="Warianty rozwiniesz strzałką - tam zmienisz nazwy i porównasz warianty">{n} {plural(n, "wariant", "warianty", "wariantów")}</span>
+          : <span className="variant-tag" title={row.status === "done" ? "Wariant końcowy trasy" : "Wariant, którym jedzie trasa"}>
+              <Star size={12} className="star" /> <VariantName variantId={r.variant_id} label={r.label} editable={row.status === "active"} />
+            </span>}
+        {row.status === "active" && r.started_at && <span className="small muted"> · od {dateOnly(r.started_at)}</span>}
+        {row.status === "done" && r.finished_at && <span className="small muted" title={r.finished_by ? `Zakończył(a): ${r.finished_by}` : undefined}> · zakończona {dateOnly(r.finished_at)}</span>}
+        {r.variants_hidden > 0 && <span className="small muted" title="Pozostałe warianty wrócą po cofnięciu trasy do roboczych"> · +{r.variants_hidden} schowane</span>}
       </div>
     </div>
   );

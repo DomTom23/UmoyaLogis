@@ -68,7 +68,7 @@ def test_variants_routes_drawer_calendar_map_and_manual_add(make_stack, page):
     s = make_stack()
     open_list(page, s)
     page.get_by_title("Więcej").first.click()
-    page.get_by_text("Nowy wariant (kopia tego)").click()
+    page.get_by_role("menu", name="Akcje trasy").get_by_text("Nowy wariant (kopia wybranego)").click()
     assert poll(lambda: len(s.fleet()[0]["variants"]) == 2)
     page.get_by_title("Szczegóły trasy").first.click()
     assert "MARŻA ŁĄCZNIE" in page.locator(".drawer").inner_text().upper()

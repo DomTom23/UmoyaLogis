@@ -18,10 +18,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ltl import workspace as ws
+from ltl import archive as arch
 from ltl.export import fleet_to_xlsx
 from ltl.accounts import COOKIE, SESSION_DAYS, Accounts, AuthError, owner_of
-from ltl.storage import InvalidName, NameExists, PlanConflict, Store
-from ltl.ws_service import WorkspaceService, jsonable
+from ltl.storage import InvalidName, Locked, NameExists, PlanConflict, StatusConflict, Store
+from ltl.ws_service import NeedsForce, WorkspaceService, jsonable
 from api.fastjson import fast_json
 from api.sim import make_router as make_sim_router
 
@@ -284,6 +285,23 @@ async def _conflict(_: Request, e: PlanConflict):
         "current": {"version": cur.get("version"), "updated_by": cur.get("updated_by"), "updated_at": cur.get("updated_at")} if cur else None}))
 
 
+@app.exception_handler(Locked)
+async def _locked(_: Request, e: Locked):
+    return JSONResponse(status_code=409, content={"code": "locked", "message": str(e)})
+
+
+@app.exception_handler(StatusConflict)
+async def _status_conflict(_: Request, e: StatusConflict):
+    msg = ("Tej trasy już nie ma (ktoś ją usunął)." if e.current is None
+           else f"Status trasy zmienił się w międzyczasie (teraz: {WorkspaceService.status_name(e.current)}). Odświeżono listę.")
+    return JSONResponse(status_code=409, content={"code": "status", "message": msg, "current": e.current})
+
+
+@app.exception_handler(NeedsForce)
+async def _needs_force(_: Request, e: NeedsForce):
+    return JSONResponse(status_code=409, content={"code": "routing", "message": str(e)})
+
+
 @app.exception_handler(ValueError)
 async def _value_error(_: Request, e: ValueError):
     return JSONResponse(status_code=400, content={"code": "invalid", "message": str(e)})
@@ -370,7 +388,7 @@ def config(fmt: str | None = None, user: dict | None = Depends(auth)):
 def vehicles(scope: Scope = Depends()):
     svc = service()
     overview = svc.store.routes_overview(scope.scope, scope.owner)
-    return [{**v, **overview.get(v["id"], {"n_routes": 0, "n_orders": 0})} for v in svc.vehicles()]
+    return [{**v, **overview.get(v["id"], {"n_routes": 0, "n_done": 0, "n_orders": 0})} for v in svc.vehicles()]
 
 
 class VehicleBody(BaseModel):
@@ -432,7 +450,8 @@ def export_fleet(vid: int, fmt: str | None = None, selected: str = "", scope: Sc
         except ValueError:
             raise HTTPException(422, "selected: trasa:wariant,...")
     vehicle = _vehicle(vid)
-    routes = svc.fleet(svc.ctx(fmt), vehicle, scope.scope, scope.owner, sel)
+    ctx = svc.ctx(fmt)
+    routes = svc.fleet(ctx, vehicle, scope.scope, scope.owner, sel) + svc.done_routes(ctx, vehicle, scope.scope, scope.owner)      # robocze, w trakcie, zakończone
     data = fleet_to_xlsx(vehicle, routes, "osobista" if scope.scope == "personal" else "grupowa", scope.user)
     safe = "".join(ch if ch.isalnum() else "_" for ch in vehicle["name"]) or "auto"
     return RawResponse(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -447,11 +466,62 @@ def create_route(vid: int, scope: Scope = Depends()):
     return {"route_id": rid, "variant_id": var}
 
 
+@app.get("/api/vehicles/{vid}/routes", dependencies=[Depends(auth)])
+def route_list(vid: int, status: str | None = None, scope: Scope = Depends()):
+    """Lekka lista tras auta (numer, status, warianty) bez liczenia kosztów - np. do wyboru trasy w oknie „Wyślij do Kalkulatora”."""
+    svc = service()
+    _vehicle(vid)
+    if status not in (None, "draft", "active", "done"):
+        raise HTTPException(422, "status: draft, active albo done")
+    return [{"route_id": r["id"], "code": r["code"], "status": r["status"], "active_variant_id": r["active_variant_id"],
+             "variants": [{"id": v["id"], "label": v["label"], "n_orders": v["n_orders"], "active": v["id"] == r["active_variant_id"]}
+                          for v in svc.store.list_variants(r["id"])]}
+            for r in svc.store.list_routes(scope.scope, scope.owner, vid, status=status)]
+
+
+@app.get("/api/vehicles/{vid}/done", dependencies=[Depends(auth)])
+def done_routes(vid: int, fmt: str | None = None, scope: Scope = Depends()):
+    """Zakończone trasy auta (najnowsza pierwsza) - zamrożone migawki z archiwum, bez liczenia tras po drogach."""
+    svc = service()
+    return fast_json({"routes": svc.done_routes(svc.ctx(fmt), _vehicle(vid), scope.scope, scope.owner)})
+
+
 @app.delete("/api/routes/{rid}", dependencies=[Depends(auth)])
 def delete_route(rid: int, request: Request):
     _guard_route(rid, request)
-    service().store.delete_route(rid)
+    service().delete_route(rid)                        # zakończonej trasy (archiwum) nie usuwamy - najpierw trzeba ją wznowić
     return {"ok": True}
+
+
+class StatusBody(BaseModel):
+    status: str                                        # draft | active | done
+    variant_id: int | None = None                      # wariant, który jedzie (start) albo jest końcowy (zakończenie); domyślnie wybrany (⭐)
+    force: bool = False                                # zakończ mimo przybliżonych liczb (trasy nie udało się wyznaczyć po drogach)
+    format: str | None = None
+
+
+@app.post("/api/routes/{rid}/status", dependencies=[Depends(auth)])
+def set_route_status(rid: int, b: StatusBody, request: Request, scope: Scope = Depends()):
+    """Status trasy: ``active`` = rozpocznij (z roboczej) albo wznów (z zakończonej), ``done`` = zakończ (zamraża liczby i zapisuje do archiwum),
+    ``draft`` = cofnij do roboczych (z w trakcie albo zakończonej)."""
+    _guard_route(rid, request)
+    svc = service()
+    by = scope.user or "—"
+    route = svc.store.get_route(rid)
+    if route is None:
+        raise StatusConflict(None)
+    if b.status == "active":
+        if route["status"] == "active":
+            return {"status": "active", "route_id": rid}
+        done = route["status"] == "done"
+        out = svc.reopen_route(rid, by, "active") if done else svc.start_route(rid, by, b.variant_id)
+    elif b.status == "draft":
+        out = svc.reopen_route(rid, by, "draft") if route["status"] != "draft" else route
+    elif b.status == "done":
+        out = svc.finish_route(svc.ctx(b.format), rid, by, b.variant_id, b.force)
+    else:
+        raise HTTPException(422, "status: draft, active albo done")
+    return {"status": out["status"], "route_id": rid, "active_variant_id": out["active_variant_id"]}
 
 
 class Move(BaseModel):
@@ -461,6 +531,7 @@ class Move(BaseModel):
 @app.post("/api/routes/{rid}/move", dependencies=[Depends(auth)])
 def move_route(rid: int, b: Move, request: Request):
     _guard_route(rid, request)
+    service().require_status(rid, "draft", "active", what="Zmiana kolejności tras")
     service().store.move_route(rid, b.delta)
     return {"ok": True}
 
@@ -473,6 +544,7 @@ class Reorder(BaseModel):
 def reorder_route(rid: int, b: Reorder, request: Request):
     """Przenosi trasę na wskazane miejsce w kolejności pojazdu (przeciąganie wierszy tras)."""
     _guard_route(rid, request)
+    service().require_status(rid, "draft", "active", what="Zmiana kolejności tras")
     service().store.reorder_route(rid, b.index)
     return {"ok": True}
 
@@ -485,14 +557,7 @@ class NewVariant(BaseModel):
 @app.post("/api/routes/{rid}/variants", dependencies=[Depends(auth)])
 def add_variant(rid: int, b: NewVariant, request: Request, scope: Scope = Depends()):
     _guard_route(rid, request)
-    svc = service()
-    data = None
-    if b.copy_from:
-        src = svc.store.get_variant(b.copy_from)
-        if src is None or src["route_id"] != rid:
-            raise HTTPException(404, "Nie ma wariantu do skopiowania")
-        data = src["data"]
-    return {"variant_id": svc.store.add_variant(rid, data, label=b.label, by=scope.user or "—")}
+    return {"variant_id": service().add_variant(rid, b.copy_from, b.label, scope.user or "—")}
 
 
 class Activate(BaseModel):
@@ -502,16 +567,27 @@ class Activate(BaseModel):
 @app.post("/api/routes/{rid}/activate", dependencies=[Depends(auth)])
 def activate(rid: int, b: Activate, request: Request):
     _guard_route(rid, request)
-    service().store.set_active_variant(rid, b.variant_id)
+    service().activate_variant(rid, b.variant_id)
     return {"ok": True}
 
 
 @app.delete("/api/variants/{variant_id}", dependencies=[Depends(auth)])
 def delete_variant(variant_id: int, request: Request):
     _guard_variant(variant_id, request)
-    if not service().store.delete_variant(variant_id):
+    if not service().delete_variant(variant_id):
         raise HTTPException(409, "Trasa musi mieć co najmniej jeden wariant")
     return {"ok": True}
+
+
+class LabelBody(BaseModel):
+    label: str = Field(max_length=200)
+
+
+@app.put("/api/variants/{variant_id}/label", dependencies=[Depends(auth)])
+def rename_variant(variant_id: int, b: LabelBody, request: Request):
+    """Zmiana samej nazwy wariantu (edycja w tabeli) - bez wersji planu, więc nie koliduje z edycjami zleceń."""
+    _guard_variant(variant_id, request)
+    return {"label": service().rename_variant(variant_id, b.label)}
 
 
 # ------------------------------------------------------------------ wariant: tabela, mapa, edycje
@@ -854,6 +930,53 @@ def move_order(variant_id: int, order_id: str, b: MoveOrder, request: Request, s
     except ValueError as e:
         raise HTTPException(409, {"code": "move", "message": str(e)})
     return {"version": v, "to_version": to_v, "at": was}
+
+
+# ------------------------------------------------------------------ archiwum zakończonych tras (do analiz)
+def _date_param(v: str | None, name: str) -> str | None:
+    if not v:
+        return None
+    try:
+        return datetime.strptime(v, "%Y-%m-%d").date().isoformat()
+    except ValueError:
+        raise HTTPException(422, f"{name}: data w formacie RRRR-MM-DD")
+
+
+def _archive_rows(scope: "Scope", vehicle_id: int | None, date_from: str | None, date_to: str | None, with_orders: bool = False):
+    store = service().store
+    routes = store.archive_routes(scope.scope, scope.owner, vehicle_id, _date_param(date_from, "date_from"), _date_param(date_to, "date_to"))
+    return routes, (store.archive_orders([r["route_id"] for r in routes]) if with_orders else [])
+
+
+@app.get("/api/archive", dependencies=[Depends(auth)])
+def archive(vehicle_id: int | None = None, date_from: str | None = None, date_to: str | None = None, orders: bool = False, scope: Scope = Depends()):
+    """Archiwum zakończonych tras trybu pracy: rekordy tras (płaskie kolumny do analiz), sumy i - na życzenie - ich zlecenia. Filtr: auto i daty zakończenia."""
+    routes, rows = _archive_rows(scope, vehicle_id, date_from, date_to, orders)
+    out = {"routes": routes, "totals": arch.totals(routes)}
+    if orders:
+        meta = {r["route_id"]: r for r in routes}
+        out["orders"] = [{**o, "route_code": meta[o["route_id"]]["code"], "vehicle": meta[o["route_id"]]["vehicle"]} for o in rows]
+    return fast_json(out)
+
+
+@app.get("/api/archive/export.xlsx", dependencies=[Depends(auth)])
+def archive_xlsx(vehicle_id: int | None = None, date_from: str | None = None, date_to: str | None = None, scope: Scope = Depends()):
+    """Excel z archiwum: arkusze „Trasy”, „Zlecenia”, „Założenia” i „Informacje” (jedno zlecenie = jeden wiersz - gotowe do tabel przestawnych)."""
+    routes, orders = _archive_rows(scope, vehicle_id, date_from, date_to, True)
+    data = arch.archive_to_xlsx(routes, orders, "osobista" if scope.scope == "personal" else "grupowa", scope.user)
+    return RawResponse(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       headers={"Content-Disposition": f"attachment; filename=\"archiwum_tras_{datetime.now():%Y-%m-%d}.xlsx\""})
+
+
+@app.get("/api/archive/export.csv", dependencies=[Depends(auth)])
+def archive_csv(kind: str = "routes", vehicle_id: int | None = None, date_from: str | None = None, date_to: str | None = None, scope: Scope = Depends()):
+    """CSV z archiwum (średniki, BOM): ``kind`` = routes (jedna trasa = wiersz) albo orders (jedno zlecenie = wiersz)."""
+    if kind not in ("routes", "orders"):
+        raise HTTPException(422, "kind: routes albo orders")
+    routes, orders = _archive_rows(scope, vehicle_id, date_from, date_to, kind == "orders")
+    data = arch.archive_to_csv(routes if kind == "routes" else orders, kind, routes)
+    return RawResponse(content=data, media_type="text/csv; charset=utf-8",
+                       headers={"Content-Disposition": f"attachment; filename=\"archiwum_{kind}_{datetime.now():%Y-%m-%d}.csv\""})
 
 
 # ------------------------------------------------------------------ zapisane widoki tabeli

@@ -163,7 +163,7 @@ export function CompareDialog({ routeId, code, fmt, onClose, onSelect }: {
         <header><h2>Porównanie wariantów · {q.data?.code ?? code}</h2><button className="icon-btn" onClick={onClose}><X size={18} /></button></header>
         {q.isLoading && <div className="empty">Liczenie wariantów…</div>}
         {q.isError && <div className="alert warn">Nie udało się wczytać porównania: {(q.error as Error).message}</div>}
-        {vs.length === 1 && <div className="alert info">Ta trasa ma tylko jeden wariant. Dodaj kolejny („Nowy wariant (kopia tego)” w menu trasy), zmień w nim zlecenia lub kolejność punktów i wróć tutaj.</div>}
+        {vs.length === 1 && <div className="alert info">Ta trasa ma tylko jeden wariant. Dodaj kolejny („Nowy wariant (kopia wybranego)” w wierszu „Warianty trasy”), zmień w nim zlecenia lub kolejność punktów i wróć tutaj.</div>}
         {vs.length > 0 && (
           <>
             <div className="cmp-cards" style={{ gridTemplateColumns: `repeat(${Math.min(vs.length, 3)}, minmax(0, 1fr))` }}>
@@ -186,7 +186,8 @@ export function CompareDialog({ routeId, code, fmt, onClose, onSelect }: {
                 <thead><tr><th />
                   {vs.map((v) => (
                     <th key={v.variant_id}>{v.label}{v.variant_id === active && " ⭐"}
-                      <div><button className="btn-sm" onClick={() => { onSelect(v.variant_id); onClose(); }} title="Pokaż ten wariant w tabeli tras">Pokaż w tabeli</button></div></th>
+                      <div><button className="btn-sm" disabled={v.variant_id === active} onClick={() => { onSelect(v.variant_id); onClose(); }}
+                                   title={v.variant_id === active ? "Ten wariant jest już wybrany dla trasy" : "Wybierz ten wariant (⭐): to on liczy się w trasie i pojedzie po jej rozpoczęciu"}>Wybierz wariant</button></div></th>
                   ))}</tr></thead>
                 <tbody>
                   {groups.map((g) => (

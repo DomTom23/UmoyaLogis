@@ -11,7 +11,10 @@ export interface TableCtx {
   onOpenRoute: (row: TRow) => void;
   onSavePaid: (route: RouteSheet, sections: PaidSection[]) => void;
   dispatchers: string[];
-  onSelectVariant: (routeId: number, variantId: number) => void;
+  /** Nowa nazwa wariantu (zmiana w tabeli). */
+  onRenameVariant: (variantId: number, label: string) => void;
+  /** Wybór wariantu trasy roboczej (⭐): to jego plan liczy się dla trasy. */
+  onChooseVariant: (routeId: number, variantId: number) => void;
 }
 export const Ctx = createContext<TableCtx | null>(null);
 export const useTableCtx = () => {

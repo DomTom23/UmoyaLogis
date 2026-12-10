@@ -5,10 +5,15 @@ export interface Child extends Row { order_id: string }
 export interface EstimatedOrder { id: string; price: number; rule: string; note: string }
 
 export interface VariantInfo { id: number; label: string; n_orders: number; active: boolean }
+/** Status trasy: robocza (planowanie, wszystkie warianty), w trakcie (jeden wybrany wariant, edytowalny), zakończona (zamrożona, zmienia się tylko płatności). */
+export type RouteStatus = "draft" | "active" | "done";
+export const STATUS_NAMES: Record<RouteStatus, string> = { draft: "Robocze", active: "W trakcie", done: "Zakończone" };
 export interface PaidSection { kind: string; name: string; cost_eur: number }
 
 export interface RouteSheet {
   route_id: number; code: string; seq: number; active_variant_id: number | null; variants: VariantInfo[];
+  status: RouteStatus; started_at: string | null; finished_at: string | null; finished_by: string;
+  variants_hidden: number;                  // trasa w trakcie / zakończona pokazuje jeden wariant; tyle innych jest schowanych (wrócą po cofnięciu do roboczych)
   variant_id: number; label: string; version: number; updated_by: string; updated_at: string; note: string;
   start_at: string | null; row: Row; children: Child[]; evaluated: boolean; why: string; problems: string[];
   route_info: { km: number; hours: number; provider: string; real: boolean; error: string; straight_legs: number[]; notes?: string[] } | null;
@@ -25,7 +30,7 @@ export interface RouteSheet {
 
 export interface Vehicle {
   id: number; name: string; note: string; body: string; max_ldm: number; max_weight_t: number;
-  start_country: string; start_postal: string; start_city: string; n_routes: number; n_orders: number;
+  start_country: string; start_postal: string; start_city: string; n_routes: number; n_done: number; n_orders: number;
 }
 export interface Account {
   id: number; username: string; display_name: string; format_name: string; role: "admin" | "user"; active: boolean;
@@ -86,3 +91,24 @@ export interface ParsedOffer {
   price_orig: number | null; price_cur: string | null; load_type: string; description: string; pay_term_days: number | null;
   status: string; defaults: string[]; missing: string[];
 }
+
+/** Lekka lista tras auta (bez liczenia) - np. do wyboru trasy w oknie „Wyślij do Kalkulatora”. */
+export interface RouteBrief { route_id: number; code: string; status: RouteStatus; active_variant_id: number | null; variants: VariantInfo[] }
+
+/** Rekord archiwum zakończonych tras (płaskie kolumny do analiz; ``GET /api/archive``). */
+export interface ArchiveRoute {
+  route_id: number; code: string; vehicle: string; vehicle_id: number; variant_label: string; n_variants: number; format_name: string;
+  started_at: string | null; finished_at: string; finished_by: string; start_date: string | null; end_date: string | null; from_place: string | null; to_place: string | null;
+  n_orders: number; n_cancelled: number; days: number | null; km: number | null; loaded_km: number | null; empty_km: number | null; drive_h: number | null;
+  freight_eur: number | null; extra_eur: number | null; revenue_eur: number | null; cost_eur: number | null; fuel_eur: number | null; tolls_eur: number | null;
+  labor_eur: number | null; fees_eur: number | null; idle_eur: number | null; profit_eur: number | null; margin_pct: number | null; profit_per_km: number | null;
+  profit_per_day: number | null; peak_ldm: number | null; peak_weight_t: number | null; routing_ok: number; evaluated: number; in_windows: number | null;
+}
+export interface ArchiveOrder {
+  route_id: number; route_code: string; vehicle: string; pos: number; order_code: string; order_id: string; client: string; dispatcher: string;
+  from_country: string; from_postal: string; from_city: string; to_country: string; to_postal: string; to_city: string; load_date: string | null; unload_date: string | null;
+  ldm: number | null; weight_t: number | null; km: number | null; price_eur: number | null; extra_eur: number | null; total_eur: number | null; cancelled: number; estimated: number;
+  cost_eur: number | null; margin_eur: number | null; margin_per_km: number | null; rate_per_km: number | null; pay_status: string; pay_term_days: number | null; pay_due: string | null; note: string;
+}
+export interface ArchiveTotals { routes: number; orders: number; km: number; days: number; revenue_eur: number; cost_eur: number; profit_eur: number; margin_pct: number | null; profit_per_km: number | null }
+export interface ArchiveData { routes: ArchiveRoute[]; totals: ArchiveTotals; orders?: ArchiveOrder[] }
