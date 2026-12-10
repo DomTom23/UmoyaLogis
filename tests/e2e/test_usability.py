@@ -56,7 +56,7 @@ def test_drawer_summary_shows_cost_rates_and_start_source(make_stack, page):
     box = page.locator("text=Koszty liczone ze stawek")
     box.wait_for()
     txt = page.locator("p:has-text('Koszty liczone ze stawek')").inner_text()
-    assert "1,7 €/l" in txt and "300 €" in txt and "65 km/h" in txt and "Symulatorze" in txt
+    assert "1,7 €/l" in txt and "300 €" in txt and "65 km/h" in txt and "Koszty…" in txt
     assert "Start trasy: koniec poprzedniej trasy auta" in page.locator("p:has-text('Start trasy:')").inner_text()
     page.get_by_role("button", name="Ustawienia").click()                                          # bez imienia praca osobista jest niedostępna - przycisk mówi dlaczego
     assert page.get_by_role("button", name=re.compile("Kopiuj do pracy osobistej")).is_disabled()

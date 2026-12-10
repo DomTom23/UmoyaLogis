@@ -401,7 +401,7 @@ export default function App() {
             <h1>Trasy/Zlecenia</h1>
             <p>Planuj trasy, warianty i marżę każdego zlecenia z jednej listy.</p>
           </div>
-          <div className="head-actions">
+          <div className="head-actions grid2">
             <button className="btn" onClick={() => setCostsOpen(true)} title="Stawki kosztów (paliwo, myto, dzień pracy…) i czas pracy - zmiana przelicza wszystkie trasy"><SlidersHorizontal size={16} /> Koszty…</button>
             <button className="btn" onClick={() => setVehiclesOpen(true)}><Truck size={16} /> Pojazdy</button>
             <button className="btn" disabled={!vehicle} onClick={() => run(() => api.createRoute(vid!, scope), "Utworzono nową trasę.")}><Plus size={16} /> Nowa trasa</button>

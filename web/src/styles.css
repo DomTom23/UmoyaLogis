@@ -408,8 +408,8 @@ table.keys td { padding: 6px 8px; } table.keys td:first-child { width: 110px; wh
   .topbar { position: static; min-height: 0; gap: 6px 10px; }
   .top-right { gap: 6px; width: 100%; }
   .top-right .user-box { flex: 1; min-width: 0; } .top-right .user-box input { width: 100%; }
-  .head-actions { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
-  .head-actions .btn { justify-content: center; }
+  .head-actions.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .head-actions.grid2 .btn { justify-content: center; min-width: 0; }
   .start-line .grow { display: none; }
 }
 
