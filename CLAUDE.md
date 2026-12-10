@@ -103,6 +103,7 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   Ten sam start liczą arkusz (`_build_sheet`), mapa, szuflada (`stops_data`, `start.source` = own/prev/vehicle) i edycja przebiegu (`edit_vias`); klucz pamięci arkuszy zawiera
   start z poprzedniej trasy, więc zmiana jej końca przelicza następne. Dawniej kolejna trasa miała w „Skąd” koniec poprzedniej, ale km i koszty liczono od bazy (dojazd z bazy
   zawyżał koszt); punkty pośrednie pierwszego odcinka zapisane w starych planach dotyczą teraz drogi od końca poprzedniej trasy - w razie dziwnego objazdu użyj „Usuń wszystkie punkty pośrednie” w edytorze przebiegu.
+  UI (`StopsPanel`): zwarta linia „Start: … · źródło · Wyjazd: …” z szybkimi przyciskami („Start z bazy auta” itd.), a formularz własnego startu i daty dopiero pod „Zmień start i wyjazd” (test `test_edit_route_start_point_and_departure`).
   Data wyjazdu z punktu startowego = `plan["start_at"]` = początek trasy; puste = automatycznie (harmonogram). W tabeli „Start/Załadunek” trasy to ta data
   (`build_sheet(depart=...)`). Zmiana startu czyści punkty pośrednie pierwszego odcinka.
 - **Linia przerywana na mapie** = odcinek, którego Valhalla nie wyznaczyła (`straight_legs`); powód widać nad mapą w edytorze i w panelu trasy

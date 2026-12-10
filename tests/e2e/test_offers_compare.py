@@ -81,6 +81,7 @@ def test_edit_route_start_point_and_departure(make_stack, page):
     page.get_by_role("button", name="Przebieg trasy").click()
     page.wait_for_selector(".start-box:has-text('62-800')")                # domyślnie start pojazdu
     box = page.locator(".start-box")
+    box.get_by_role("button", name="Zmień start i wyjazd").click()               # formularz jest domyślnie zwinięty (zwarta linia startu)
     box.get_by_label("Kraj").fill("DE")
     box.get_by_label("Kod pocztowy").fill("10115")
     box.get_by_label("Miejscowość").fill("Berlin")

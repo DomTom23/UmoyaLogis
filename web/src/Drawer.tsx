@@ -76,7 +76,7 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
               <p className="small muted">Koszty liczone ze stawek: paliwo {route.assumptions.fuel_eur_l.toLocaleString("pl-PL")} €/l · spalanie {route.assumptions.cons_l_100km.toLocaleString("pl-PL")} l/100 km · myto {route.assumptions.toll_eur_km.toLocaleString("pl-PL")} €/km
                 · dzień pracy {route.assumptions.day_cost_eur.toLocaleString("pl-PL")} € · {route.assumptions.speed_kmh.toLocaleString("pl-PL")} km/h · postój {route.assumptions.handling_h.toLocaleString("pl-PL")} h na punkt
                 · prom/tunel {route.assumptions.channel_eur.toLocaleString("pl-PL")} / {route.assumptions.tunnel_eur.toLocaleString("pl-PL")} € · okna czasowe {route.assumptions.windows ? "włączone" : "wyłączone"}.
-                Stawki zmienisz w Symulatorze (panel „Ustawienia”) - wszystkie trasy przeliczą się same.</p>
+                Stawki zmienisz przyciskiem „Koszty…” u góry strony (są wspólne z Symulatorem) - wszystkie trasy przeliczą się same.</p>
             )}
             {!!info?.notes?.length && <div className="alert info">Trasę wyznaczono po uproszczeniu zapytania do serwera tras ({info.notes.join("; ")}).</div>}
             {s && s.late.length > 0 && <div className="alert warn">Plan nie mieści się w oknach czasowych: {s.late.map((l) => `${l.order_id} ${l.kind === "L" ? "załadunek" : "rozładunek"} (+${l.late_h.toFixed(1)} h)`).join("; ")}.</div>}
