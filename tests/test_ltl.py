@@ -1442,6 +1442,15 @@ def test_workspace_variant_and_roundtrip():
     assert ws.order_ids(back) == ["A"] and [s["kind"] for s in back["stops"]] == ["L", "U"]
 
 
+def test_trans_card_payment_term_is_read_and_other_layouts_are_unaffected():
+    """Karta Trans.eu ma termin płatności („60 dni” po cenie): parser go czyta (do formularza „Dodaj zlecenie”); układ Timocom go nie ma."""
+    from ltl.parsers import parse_orders, parse_raw
+    raw = parse_raw(CARDS)
+    assert [o.pay_term_days for o in raw[:6]] == [60, 45, 60, 60, 60, 45] and sum(o.pay_term_days is not None for o in raw) == 39
+    assert all(o.pay_term_days is None for o in parse_raw("FR 77140 Nemours\tGB G1 1 Glasgow\t07.10\t22,00\t13,60\t1176 km\t2500,00 EUR\tOptima"))
+    assert len(parse_orders(CARDS)) == 43                                                       # dodatkowe pole nie zmienia tabeli ofert
+
+
 def test_variant_orders_are_listed_in_loading_order_and_steps_are_numbered_from_the_start_marker():
     """Zlecenia wariantu w interfejsie idą w kolejności załadunków (nie numerów), a w „Przebiegu krok po kroku” start ma „S”, dalej 1, 2, 3…"""
     from ltl.optimizer import Stop, Variant

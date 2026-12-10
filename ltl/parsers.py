@@ -118,6 +118,7 @@ class RawOrder:
     unload_from: Optional[datetime] = None
     unload_to: Optional[datetime] = None
     published: Optional[date] = None        # data publikacji oferty (tryb karty)
+    pay_term_days: Optional[int] = None     # termin płatności w dniach („60 dni” po cenie na karcie Trans.eu)
     card: bool = False
 
 
@@ -546,6 +547,9 @@ def _finish_card(o: RawOrder) -> None:
         o.unload_date = o.unload_from.date()
 
 
+_PAY_TERM_RE = re.compile(r"^(\d{1,3})\s*dni$", re.I)
+
+
 def _parse_cards(text: str) -> list[RawOrder]:
     orders: list[RawOrder] = []
     cur: Optional[RawOrder] = None
@@ -609,6 +613,8 @@ def _parse_cards(text: str) -> list[RawOrder]:
                 cur.per_ton = True
             continue
         if price_seen:
+            if (pt := _PAY_TERM_RE.match(line)) and cur.pay_term_days is None:
+                cur.pay_term_days = int(pt.group(1))
             continue                      # termin płatności, "-" itp.
         if not weight_seen and _parse_card_weight_line(cur, line):
             weight_seen = True
@@ -920,7 +926,12 @@ def parse_orders(text: str, source: str = "Auto", **kwargs) -> pd.DataFrame:
         return pd.DataFrame(columns=COLUMNS)
     raw = parse_raw(text)
     if source == "Auto":
-        rows = sum(o.row for o in raw)
-        vertical = sum(o.vertical for o in raw)
-        source = "Timocom" if rows + vertical >= len(raw) - rows - vertical else "Trans.eu"
+        source = detect_source(raw)
     return to_dataframe(raw, source, **kwargs)
+
+
+def detect_source(raw: list[RawOrder]) -> str:
+    """Giełda, z której pochodzi tekst: układ w wierszach/kolumnach to Timocom, bloki i karty to Trans.eu."""
+    rows = sum(o.row for o in raw)
+    vertical = sum(o.vertical for o in raw)
+    return "Timocom" if rows + vertical >= len(raw) - rows - vertical else "Trans.eu"

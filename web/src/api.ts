@@ -1,4 +1,4 @@
-import type { Account, CompareData, Config, MapData, PoolOrder, RegistrationMode, RegistrationSettings, RouteSheet, SavedView, Scope, SessionInfo, StopsData, SuggestResult, TableView, Vehicle } from "./types";
+import type { Account, CompareData, Config, MapData, ParsedOffer, PoolOrder, RegistrationMode, RegistrationSettings, RouteSheet, SavedView, Scope, SessionInfo, StopsData, SuggestResult, TableView, Vehicle } from "./types";
 import type { AnalyzeResult, Ghost, HistoryFilter, HistoryResult, Origin, ParseResult, PointRow, Rule, SavedTable, SearchResult, SimMapData, SimOrder, SimSettings, TextSource, Workspace } from "./sim/types";
 
 export class ApiError extends Error {
@@ -92,6 +92,8 @@ export const api = {
               start?: { country: string; postal: string; city: string } | null, startAt?: string | null) =>
     req<{ version: number }>("POST", `/api/variants/${id}/orders` + q({ scope }),
       { version, order_ids: orderIds, manual, format: fmt, stops: stops ?? [], insert: insert ?? null, start: start ?? null, start_at: start ? (startAt ?? null) : null }),
+  parseOrderText: (text: string, fmt: string) =>
+    req<{ orders: ParsedOffer[]; source: string }>("POST", "/api/orders/parse", { text, format: fmt || null }),
   suggest: (id: number, fmt: string, detour: number) => req<SuggestResult>("GET", `/api/variants/${id}/suggest` + q({ fmt, detour: String(detour) })),
   removeOrder: (id: number, orderId: string, version: number, scope: Scope) =>
     req<{ version: number; removed: Record<string, unknown> }>("DELETE", `/api/variants/${id}/orders/${encodeURIComponent(orderId)}` + q({ version: String(version), scope })),

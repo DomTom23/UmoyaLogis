@@ -721,6 +721,18 @@ def edit_order_data(variant_id: int, order_id: str, b: OrderData, request: Reque
     return svc.update_order_data(svc.ctx(b.format), variant_id, b.version, order_id, b.fields, scope.user or "—")
 
 
+class ParseOrderBody(BaseModel):
+    text: str = Field(max_length=200_000)
+    format: str | None = None
+
+
+@app.post("/api/orders/parse", dependencies=[Depends(auth)])
+def parse_exchange_order(b: ParseOrderBody):
+    """Oferta skopiowana z giełdy (Timocom, Trans.eu) -> pola zlecenia do formularza „Dodaj zlecenie”; nic nie zapisuje."""
+    svc = service()
+    return fast_json(svc.parse_exchange_text(svc.ctx(b.format), b.text))
+
+
 class VersionBody(BaseModel):
     version: int
 

@@ -58,6 +58,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("lista");
   const [drawerRoute, setDrawerRoute] = useState<number | null>(null);
   const [addFor, setAddFor] = useState<number | "new" | null>(null);
+  const [pasteText, setPasteText] = useState<string | undefined>(undefined);        // oferta wklejona poza oknem: „Dodaj zlecenie” otwiera się z nią od razu
   const [compareRoute, setCompareRoute] = useState<number | null>(null);
   const [editRoute, setEditRoute] = useState<number | null>(null);
   const [suggestFor, setSuggestFor] = useState<number | null>(null);             // „Znajdź doładunek do tej trasy”
@@ -256,6 +257,25 @@ export default function App() {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [helpOpen, editRoute, compareRoute, addFor, suggestFor, costsOpen, vehiclesOpen, accountsOpen, passwordOpen, drawerRoute]);
+
+  useEffect(() => { if (addFor === null) setPasteText(undefined); }, [addFor]);          // zamknięcie okna (też Esc) zapomina wklejony tekst
+
+  // Ctrl+V poza polami tekstowymi: oferta skopiowana z giełdy otwiera „Dodaj zlecenie” z odczytanymi danymi (inny tekst jest ignorowany)
+  useEffect(() => {
+    if (mode !== "calc" || !authed) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
+      if (helpOpen || addFor !== null || suggestFor !== null || costsOpen || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
+      const text = e.clipboardData?.getData("text") ?? "";
+      if (text.trim().length < 25 || !vid) return;
+      void api.parseOrderText(text, effFmt).then((r) => {
+        if (r.orders.length) { setPasteText(text); setAddFor(routesRef.current[routesRef.current.length - 1]?.route_id ?? "new"); }
+      }).catch(() => undefined);
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
+  }, [mode, authed, vid, effFmt, helpOpen, addFor, suggestFor, costsOpen, editRoute, compareRoute, vehiclesOpen, accountsOpen, passwordOpen]);
 
   // Skróty klawiszowe Kalkulatora (poza polami tekstowymi): ? pomoc, / szukaj, N nowa trasa, A dodaj zlecenie, 1-4 zakładki, Ctrl+Z cofnij
   useEffect(() => {
@@ -482,9 +502,10 @@ export default function App() {
         return r ? <SuggestDialog route={r} fmt={effFmt} onClose={() => setSuggestFor(null)} onAdd={(s, ver) => void addSuggested(r, s, ver)} /> : null;
       })()}
       {addFor !== null && (
-        <AddDialog routes={routes} fmt={effFmt} defaultRouteId={addFor} onClose={() => setAddFor(null)}
+        <AddDialog routes={routes} fmt={effFmt} defaultRouteId={addFor} payTerms={config.data?.pay_terms ?? []} initialText={pasteText}
+          onClose={() => { setAddFor(null); setPasteText(undefined); }}
           onSubmit={(target, orderIds, manual) => {
-            setAddFor(null);
+            setAddFor(null); setPasteText(undefined);
             run(async () => {
               let t = target;
               if (!t) {

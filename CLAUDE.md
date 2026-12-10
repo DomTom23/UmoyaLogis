@@ -58,7 +58,9 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   (`SimApp` etapy i przepływ danych, `useSimSettings` autozapis z szkicem, `useWorkspace` stan roboczy, `SettingsPanel`, `DataStage` + `TablesPanel` (zapisane tabele) +
   `HistoryPanel` (historia ofert z edycją ceny zrealizowanej), `OrdersStage` (filtry po kodach/zleceniodawcach, edycja zleceniodawcy/dat/LDM/wagi/km/ceny, ręczne dodawanie, kody bez
   lokalizacji z ręcznymi współrzędnymi, zapis tabeli, CSV), `VariantsStage` + `PointsPanel` (start, data wyjazdu, punkty dodatkowe i własne ładunki), `SimMap` (lazy; szare
-  trasy pozostałych wariantów z numerem #), `SendDialog` -> nowa trasa w Kalkulatorze, `ErrorBoundary`). **Stan roboczy** (wczytane oferty, poprawki, usunięcia, punkty, źródła tekstowe,
+  trasy pozostałych wariantów z numerem #), `SendDialog` -> nowa trasa w Kalkulatorze, `ErrorBoundary`). **Zlecenia wariantu w interfejsie idą w kolejności załadunków**
+  (`Variant.loading_order()`; JSON wariantu: `order_ids`/`clients`/`estimated_ids`; Streamlit: ranking, nagłówki, „Zlecenia w wariancie”) - klucz wariantu (posortowany zestaw) i `Variant.order_ids` zostają bez zmian;
+  w „Przebiegu krok po kroku” (`variant_detail.stop_table`) kolumna „Krok” to **S** dla startu, dalej 1, 2, 3… **Stan roboczy** (wczytane oferty, poprawki, usunięcia, punkty, źródła tekstowe,
   kursy z chwili wczytania) leży na serwerze: `Store.save_sim_workspace` (tabela `meta`, klucz `sim_ws:<format>`, `rev` = wersja zapisu), `/api/sim/workspace`; front zapisuje odroczone (700 ms),
   dokańcza przy `pagehide` (`fetch keepalive`) i przyjmuje zmianę z innej karty po powrocie do okna, jeśli nie ma własnych niezapisanych zmian. **Kursy walut**: `parsers.to_dataframe(keep_fx=True)`
   (tylko wczytanie z React; Streamlit jej nie używa) dokłada kolumny `price_orig` / `price_cur` / `price_auto` (kwota i waluta z oferty oraz cena EUR z chwili wczytania), a `SimService.analyze`
@@ -84,6 +86,17 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   z puli, usunięcie zlecenia (`DELETE .../orders/{oid}` zwraca `removed`, „Cofnij” dodaje je przez `manual`), przeniesienie (z `at`), kolejność tras i punktów (odwrócona permutacja `undoOrder`).
   Wersje do odwróceń: `verOf`/`setVer` (świeżo z odpowiedzi serwera, nie ze starej listy). **Skróty**: `?` pomoc, `/` szukaj (`globalFilter` tabeli), `N` nowa trasa, `A` dodaj zlecenie, `1`-`4` zakładki,
   poza polami tekstowymi. Test: `tests/e2e/test_kalkulator_dnd.py` (Playwright `drag_to` wysyła zdarzenia bardzo szybko - dobry test odporności).
+- **Edycje zleceń wracają na listę zleceń** (`WorkspaceService.sync_order_lists`, `edit_orders_synced`, `update_order_data`): zmiana wspólnych pól zlecenia w Kalkulatorze (`LIST_FIELDS`: zleceniodawca, cena, LDM,
+  waga, dystans, daty, kraje/kody/miejscowości) zapisuje się na stałe w puli („Zlecenia z wyszukiwania”, z ceną „oferta”, współrzędnymi i zyskiem pojedynczego zlecenia przeliczonymi) i we wczytanych ofertach stanu
+  roboczego Symulatora (`base` w `sim_ws:<format>`, nowy `rev`, więc otwarty Symulator przyjmie zmianę po powrocie do okna). Lista = format zapisany w zleceniu (`pool_fmt`, ustawiany przy dodawaniu z puli/wysyłce
+  z Symulatora; dla starszych zleceń bieżący format), a wiersz musi mieć **ten sam numer i te same kody sprzed zmiany** (`Store.patch_pool_order` / `patch_sim_workspace_order`) - numery zleceń powtarzają się między
+  wczytaniami ofert. Dyspozytor, płatności, dodatkowe wynagrodzenie, anulowanie i uwaga zostają tylko w Kalkulatorze. API: `PATCH .../orders` ma `format`, odpowiedzi mają `lists`. Test: `tests/test_api.py`
+  (`order_edits_in_the_calculator_are_saved_permanently...`), `tests/e2e/test_order_lists.py`.
+- **„Dodaj zlecenie”: wklejanie z giełdy** (`AddDialog.tsx`, zakładka „Wklej z giełdy”; `POST /api/orders/parse` -> `WorkspaceService.parse_exchange_text`; parser `ltl/parsers.py`, `RawOrder.pay_term_days`): tekst
+  skopiowany z Timocom (wiersze) albo Trans.eu (bloki, karty) jest czytany w całości (kody, miejscowości, daty i okna godzinowe, waga, LDM, km, cena po bieżących kursach, zleceniodawca, FTL/LTL, pojazd, nadwozie,
+  dodatki, opis, termin płatności z karty), trafia do formularza (wspólnego z „Ręcznie”: dodatkowo km, termin płatności, uwaga, opis, okna), a brakujące (`missing`: zleceniodawca, fracht, daty) są podświetlone
+  („dopisz”). Kilka ofert w tekście = wybór. **Ctrl+V poza polami** (`App.tsx`) otwiera okno z wklejoną ofertą, ale tylko gdy parser ją rozpozna. Numeru z giełdy nie przenosimy (zlecenie dostaje M1, M2…). Test:
+  `tests/test_api.py` (`exchange_offer_is_read...`), `tests/e2e/test_exchange_paste.py`.
 - **Widoki tabeli** (`table_views`, `/api/views`): kolumny, filtry, sortowanie, rozmiar strony zapisane per konto (w trybie otwartym per imię),
   jeden widok startowy. **Eksport**: `GET /api/vehicles/{id}/export.xlsx` (`ltl/export.py`: arkusze „Trasy i zlecenia”, „Podsumowanie”,
   „Płatne odcinki”) i CSV bieżącego widoku po stronie przeglądarki.
@@ -172,8 +185,11 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   więcej kandydatów, ile usunięto); sekcja „Usunięte z wyszukiwania" cofa zmiany. Callbacki `_remove_cb/_restore_cb` dostają `aid` przez `args`.
 - **FTL** (`eligibility.is_ftl`): typ „FTL" z oferty albo LDM > `FTL_MIN_LDM` (11,9) - niezależnie od typu z oferty. „Łącz też oferty FTL" (`s_ftl`)
   wyłączone = takie oferty są wykluczone (`exclusion` „FTL"). FTL bez ceny **nie dostaje ceny szacunkowej** (`pricing.apply_price_rules`).
-  **Limit szacunku**: cena szacunkowa wchodzi do wariantów tylko, gdy przychód <= `s_estratio` (2,0, ustawienie wspólne) x koszt samego zlecenia (`costs.operating_cost`
-  dla dystansu z oferty lub szacowanego, 2 przystanki), tzn. koszt >= 50% przychodu; `pricing.limit_estimates_by_cost` działa po geokodowaniu (potrzebny dystans), nie dotyczy cen z ofert.
+  **Limit szacunku**: cena szacunkowa wchodzi do wariantów tylko, gdy przychód <= `s_estratio` (2,0, ustawienie wspólne) x koszt samego zlecenia, tzn. koszt >= 50% przychodu. Koszt =
+  **paliwo + dni pracy + opłaty drogowe** za dystans zlecenia (`costs.operating_cost`, 2 przystanki); przeprawy (prom, Eurotunel, płatne tunele) do niego **nie wchodzą**. Dystans = `pipeline.distance_used`
+  (z oferty; 0/brak = szacunek z położenia kodów); szacunek bez żadnego dystansu odpada (nie da się go sprawdzić). `pricing.limit_estimates_by_cost` działa po geokodowaniu, nie dotyczy cen z ofert,
+  a opis odrzucenia pokazuje rozbicie kosztu. **Duplikaty**: `pipeline.dup_priority` - oferta z ceną z giełdy wygrywa z szacunkiem (szacunek nie wypiera prawdziwej ceny, a potem sam wypada przez filtr).
+  Pula Kalkulatora (`Store.save_pool`) jest zawsze wynikiem ostatniej analizy, także pustej. Test: `tests/test_ltl.py` (`no_estimated_price_above_the_cost_limit...`, `offer_price_beats_estimate...`), `tests/test_api.py`.
   Ranking: LTL (zakładka 4, bez FTL) i **osobna zakładka 5 „Warianty FTL"** (warianty z co najmniej jednym FTL, `OptimizerParams.allow_single`
   dopuszcza wariant z jednym zleceniem); oba rysuje `render_ranking(tab, kind, ...)` w `calculator.py` (klucze widgetów z sufiksem `kind`, stan
   `ranked` / `ranked_ftl`). Własne ładunki z punktów dodatkowych nie są dzielone na FTL/LTL.

@@ -745,6 +745,52 @@ class WorkspaceService:
         v = self.edit_variant(variant_id, version, mutate, user)
         return {"version": v, **result, "lists": self._sync_changes(ctx, changes)}
 
+    def parse_exchange_text(self, ctx: WsCtx, text: str) -> dict:
+        """Oferty skopiowane z giełdy (Timocom: wiersze, Trans.eu: bloki i karty) -> pola zlecenia do formularza „Dodaj zlecenie” (bez zapisu).
+        Czyta wszystko, co parser rozpoznaje: kody i miejscowości, daty i okna godzinowe, wagę, LDM, dystans, cenę (waluty obce po bieżących kursach),
+        zleceniodawcę, typ (FTL/LTL), pojazd, nadwozie, dodatki, opis i termin płatności (karta Trans.eu). ``defaults`` = co parser uzupełnił sam
+        (np. brak wagi), a ``missing`` = czego w tekście nie było i użytkownik powinien dopisać."""
+        from . import parsers
+        text = (text or "")[:200_000]
+        raw = parsers.parse_raw(text) if text.strip() else []
+        if not raw:
+            return {"orders": [], "source": ""}
+        v = ctx.vals
+        source = parsers.detect_source(raw)
+        df = parsers.to_dataframe(raw, source, pln_per_eur=float(v["s_pln"]), gbp_eur=float(v["s_gbp"]), chf_eur=float(v["s_chf"]), keep_fx=True)
+        orders = []
+        for o, (_, r) in zip(raw, df.iterrows()):
+            def num(x):
+                return None if x is None or (isinstance(x, float) and math.isnan(x)) else float(x)
+
+            def window(a, b):                                     # 00:00-23:59:59 to „cały dzień” (sama data) - nie okno godzinowe
+                if pd.isna(a) or pd.isna(b):
+                    return None, None
+                if a.hour == a.minute == 0 and b.hour == 23 and b.minute == 59:
+                    return None, None
+                return a.isoformat(timespec="minutes"), b.isoformat(timespec="minutes")
+            lf, lt = window(r["load_from"], r["load_to"])
+            uf, ut = window(r["unload_from"], r["unload_to"])
+            defaults = [x.strip() for x in str(r["defaults_used"] or "").split(", ") if x.strip()]
+            price, client = num(r["price_eur"]), str(r["client"] or "").strip()
+            missing = [name for name, absent in (("zleceniodawca", not client), ("fracht", price is None), ("data załadunku", r["load_date"] is None),
+                                                ("data rozładunku", r["unload_date"] is None)) if absent]
+            desc = " · ".join(x for x in (r["vehicles"], r["body"], f"dodatki: {r['extras']}" if r["extras"] else "", r["description"]) if x)
+            orders.append({
+                "source": source, "client": client,
+                "start_country": r["start_country"], "start_postal": r["start_postal"], "start_city": r["start_city"],
+                "end_country": r["end_country"], "end_postal": r["end_postal"], "end_city": r["end_city"],
+                "load_date": r["load_date"].isoformat() if r["load_date"] is not None else None,
+                "unload_date": r["unload_date"].isoformat() if r["unload_date"] is not None else None,
+                "load_from": lf, "load_to": lt, "unload_from": uf, "unload_to": ut,
+                "weight_t": num(r["weight_t"]), "ldm": num(r["ldm"]), "distance_km": num(r["distance_km"]), "price_eur": price,
+                "price_orig": num(r.get("price_orig")), "price_cur": r.get("price_cur") or None,
+                "load_type": r["load_type"] or "", "description": desc,
+                "pay_term_days": o.pay_term_days if o.pay_term_days in ws.PAY_TERMS else None,
+                "status": r["status"], "defaults": defaults, "missing": missing,
+            })
+        return jsonable({"orders": orders, "source": source})
+
     def clear_variant(self, variant_id: int, version: int, user: str) -> int:
         def mutate(plan: dict) -> None:
             plan.update(ws.new_plan(plan.get("name", "")))

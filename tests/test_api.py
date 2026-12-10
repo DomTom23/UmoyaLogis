@@ -557,6 +557,61 @@ def test_order_edits_in_the_calculator_are_saved_permanently_in_the_order_lists(
     assert r.json()["lists"] == {"pool": True, "workspace": True} and pool("B2")["price_used_eur"] == 1350 and base("B2")["price_eur"] == 1350
 
 
+CARDS_TEXT = """IT 53021 Abbadia San Salvatore
+30.10, 13:00
+FR 67100 Strasburg
+02.11, 08:00 - 15:00
+24 t, mega, standard, firanka, 13,6 ldm
+921 km, z naczepą, FTL, monitoring
+3 500 PLN
+60 dni
+29.10.2026
+12:51
+
+FR 57800 Cocheren
+30.10, 08:00 - 15:00
+IT 37017 Fossalta
+02.11, 08:00 - 15:00
+3 t, firanka, 2,5 ldm
+728 km, z naczepą, LTL
+-
+45 dni
+29.10.2026
+12:51
+"""
+
+
+def test_exchange_offer_is_read_into_the_add_order_form_and_added_with_all_parameters(client):
+    """Oferta skopiowana z giełdy (karta Trans.eu, wiersz Timocom) jest czytana w całości: kody, daty i okna, waga, LDM, km, cena po kursie, typ, opis, termin
+    płatności; brakujące rzeczy (zleceniodawca, fracht) są wskazane do dopisania, a zlecenie trafia do trasy ze wszystkimi parametrami."""
+    c, store, vid = client
+    r = c.post("/api/orders/parse", json={"text": CARDS_TEXT}).json()
+    assert r["source"] == "Trans.eu" and len(r["orders"]) == 2
+    o, o2 = r["orders"]
+    assert (o["start_country"], o["start_postal"], o["start_city"]) == ("IT", "53021", "Abbadia San Salvatore") and (o["end_country"], o["end_postal"]) == ("FR", "67100")
+    assert o["load_date"] == "2026-10-30" and o["unload_date"] == "2026-11-02" and o["load_from"] == "2026-10-30T13:00" and o["unload_to"] == "2026-11-02T15:00"
+    assert o["weight_t"] == 24.0 and o["ldm"] == 13.6 and o["distance_km"] == 921 and o["load_type"] == "FTL" and o["pay_term_days"] == 60
+    assert o["price_cur"] == "PLN" and o["price_orig"] == 3500 and 700 < o["price_eur"] < 900 and "cena z PLN" in o["defaults"][0]       # kwota po bieżącym kursie
+    assert "monitoring" in o["description"] and "firanka" in o["description"] and o["missing"] == ["zleceniodawca"]
+    assert o2["price_eur"] is None and "fracht" in o2["missing"] and o2["load_type"] == "LTL" and o2["pay_term_days"] == 45
+    tc = c.post("/api/orders/parse", json={"text": "FR 77140 Nemours\tGB G1 1 Glasgow\t07.10\t22,00\t13,60\t1176 km\t2500,00 EUR\tOptima Logistics Group S.A."}).json()
+    assert tc["source"] == "Timocom" and tc["orders"][0]["client"] == "Optima Logistics Group S.A." and tc["orders"][0]["price_eur"] == 2500
+    assert c.post("/api/orders/parse", json={"text": "zwykły tekst, żadnej oferty"}).json() == {"orders": [], "source": ""}
+    assert c.post("/api/orders/parse", json={"text": "x" * 200_001}).status_code == 422                         # limit rozmiaru tekstu
+    # dodanie do trasy: sparsowane pola + to, co dopisał użytkownik (zleceniodawca, fracht, uwaga); numeru z giełdy nie przenosimy (powstaje M1)
+    new = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    keep = ("source", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city", "load_date", "unload_date", "load_from", "load_to",
+            "unload_from", "unload_to", "weight_t", "ldm", "distance_km", "load_type", "description", "pay_term_days")
+    manual = {**{k: o[k] for k in keep}, "client": "Moja Spedycja", "price_eur": 2100, "note": "Rampa 3"}
+    assert c.post(f"/api/variants/{new['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": [], "manual": [manual]}).status_code == 200
+    po = store.get_variant(new["variant_id"])["data"]["orders"][0]
+    assert po["id"] == "M1" and po["client"] == "Moja Spedycja" and po["price_eur"] == 2100 and po["note"] == "Rampa 3" and po["source"] == "Trans.eu"
+    assert po["distance_km"] == 921 and po["load_type"] == "FTL" and po["pay_term_days"] == 60 and po["load_from"].startswith("2026-10-30T13:00")
+    assert po["start_lat"] is not None and "monitoring" in po["description"]
+    kid = c.get(f"/api/variants/{new['variant_id']}").json()["children"][0]
+    assert kid["Termin płatności"] == "60 dni" and kid["Zleceniodawca"] == "Moja Spedycja" and kid["Frachty (€)"] == 2100
+
+
 def test_sim_workspace_persists_per_format_and_tables(sim_client):
     c = sim_client[0]
     assert c.get("/api/sim/workspace").json() == {}                           # nic jeszcze nie wczytano

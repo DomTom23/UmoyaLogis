@@ -76,3 +76,13 @@ export interface StartInfo {
 }
 export interface StopsData { stops: StopRow[]; problems: string[]; evaluated: boolean; why: string; start: StartInfo }
 export interface CompareData { route_id: number; code: string; active_variant_id: number | null; variants: RouteSheet[] }
+
+/** Oferta rozpoznana z tekstu skopiowanego z giełdy (``POST /api/orders/parse``). ``defaults`` = co parser uzupełnił sam, ``missing`` = co użytkownik powinien dopisać. */
+export interface ParsedOffer {
+  source: string; client: string; start_country: string; start_postal: string; start_city: string;
+  end_country: string; end_postal: string; end_city: string; load_date: string | null; unload_date: string | null;
+  load_from: string | null; load_to: string | null; unload_from: string | null; unload_to: string | null;
+  weight_t: number | null; ldm: number | null; distance_km: number | null; price_eur: number | null;
+  price_orig: number | null; price_cur: string | null; load_type: string; description: string; pay_term_days: number | null;
+  status: string; defaults: string[]; missing: string[];
+}
