@@ -60,6 +60,9 @@ def test_fleet_returns_route_and_order_rows(client):
     assert kids[0]["Nr trasy/zlecenia"].endswith("-01") and kids[0]["Skąd"] == "DE · Berlin" and kids[0]["order_id"] == "T0"
     assert route["cost"]["total"] > 0 and route["route_info"]["provider"] == "test"
     assert [v["label"] for v in route["variants"]] == ["Wariant 1"]
+    for k in kids:                                                                       # koszty każdego zlecenia: udział wg km, spójny z marżą zlecenia
+        assert k["Koszt razem (€)"] > 0 and k["Paliwo (€)"] > 0 and abs(k["Łącznie (€)"] - k["Koszt razem (€)"] - k["Marża łącznie (€)"]) < 0.02
+    assert abs(route["cost"]["orders_total"] - sum(k["Koszt razem (€)"] for k in kids)) < 0.02 and route["cost"]["orders_total"] <= route["cost"]["total"] + 0.02
 
 
 def test_edit_orders_versioned_and_conflict(client):

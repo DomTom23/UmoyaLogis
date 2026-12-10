@@ -42,6 +42,10 @@ def test_ready_made_views_show_margin_and_payments_without_scrolling(make_stack,
     for name in ("Marża łącznie", "Koszt razem", "Frachty"):
         assert poll(lambda n=name: inside(page.get_by_role("columnheader", name=re.compile(n, re.I))))
     assert page.get_by_role("columnheader", name=re.compile("Płatność status", re.I)).count() == 0
+    cost_col = [i for i, h in enumerate(page.locator("thead tr.h-labels th").all_inner_texts()) if "KOSZT RAZEM" in h.upper()][0]          # koszty widać także w wierszach zleceń
+    child = page.locator("tr.row-child").first.locator("td").nth(cost_col).inner_text()
+    assert child.strip() not in ("", "—") and re.search(r"\d", child)
+    assert "udział wg km zlecenia" in page.get_by_role("columnheader", name=re.compile("Koszt razem", re.I)).get_attribute("title")
     page.locator("select[title^='Zapisane widoki']").select_option(label="Płatności")
     assert poll(lambda: inside(page.get_by_role("columnheader", name=re.compile("Płatność status", re.I))))
     assert page.get_by_role("button", name="Usuń", exact=True).count() == 0                        # gotowego widoku nie da się usunąć ani ustawić jako startowego

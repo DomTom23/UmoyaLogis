@@ -64,6 +64,10 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
                   <em>{(s.total_h / 24).toFixed(1)} dnia · czekanie {s.wait_h.toFixed(0)} h</em></div>}
               </div>
             )}
+            {c && c.orders_total != null && route.children.length > 0 && (
+              <p className="small muted">Koszty zleceń w tabeli to udział kosztów trasy wg km zlecenia (tak samo liczona jest marża zlecenia): razem {eur(c.orders_total)} z {eur(c.total)}
+                {(c.total ?? 0) - c.orders_total >= 1 ? ` - reszta (${eur((c.total ?? 0) - c.orders_total)}) to puste km i dojazd, widoczne w wierszu trasy.` : "."}</p>
+            )}
             {info && (
               <p className="small">
                 {info.real ? `Trasa po drogach dla ciężarówek (${info.provider}): ${fmtInt(info.km)} km, ${info.hours.toFixed(1)} h jazdy.`

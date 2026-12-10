@@ -10,6 +10,7 @@ export interface Col {
   field?: string;         // pole zlecenia w API przy edycji
   align?: "right";
   place?: "start" | "end";                        // kolumna miejsca zlecenia: kraj, kod i miejscowość edytowalne po kliknięciu (PlaceEditor)
+  hint?: string;          // podpowiedź w nagłówku kolumny
   data?: { field: string; type: "num" | "date" }; // wartość zlecenia edytowana w komórce przez „dane zlecenia” (PATCH .../data); serwer przelicza położenie i trasę
 }
 
@@ -36,11 +37,11 @@ export const COLS: Col[] = [
   { key: "Waga (t)", label: "Waga (t)", width: 80, kind: "dec1", align: "right", data: { field: "weight_t", type: "num" } },
   { key: "Marża €/km", label: "Marża €/km", width: 100, kind: "margin", align: "right" },
   { key: "Marża łącznie (€)", label: "Marża łącznie (€)", width: 125, kind: "margin", align: "right" },
-  { key: "Koszt razem (€)", label: "Koszt razem (€)", width: 120, kind: "money", align: "right" },
-  { key: "Koszt dzienny (€)", label: "Koszt dzienny (€)", width: 120, kind: "money", align: "right" },
-  { key: "Paliwo (€)", label: "Paliwo (€)", width: 100, kind: "money", align: "right" },
-  { key: "Opłaty drogowe (€)", label: "Opłaty drogowe (€)", width: 130, kind: "money", align: "right" },
-  { key: "Prom/tunel (€)", label: "Prom/tunel (€)", width: 150, kind: "paid", align: "right" },
+  { key: "Koszt razem (€)", label: "Koszt razem (€)", hint: "Wiersz trasy: koszt całej trasy. Wiersz zlecenia: udział wg km zlecenia (km zlecenia / km trasy), jak w marży zlecenia; reszta to puste km i dojazd.", width: 120, kind: "money", align: "right" },
+  { key: "Koszt dzienny (€)", label: "Koszt dzienny (€)", hint: "Wiersz trasy: koszt razem / dni trasy. Wiersz zlecenia: koszt zlecenia / dni zlecenia (od załadunku do rozładunku).", width: 120, kind: "money", align: "right" },
+  { key: "Paliwo (€)", label: "Paliwo (€)", hint: "Wiersz trasy: koszt całej trasy. Wiersz zlecenia: udział wg km zlecenia (km zlecenia / km trasy), jak w marży zlecenia; reszta to puste km i dojazd.", width: 100, kind: "money", align: "right" },
+  { key: "Opłaty drogowe (€)", label: "Opłaty drogowe (€)", hint: "Wiersz trasy: koszt całej trasy. Wiersz zlecenia: udział wg km zlecenia (km zlecenia / km trasy), jak w marży zlecenia; reszta to puste km i dojazd.", width: 130, kind: "money", align: "right" },
+  { key: "Prom/tunel (€)", label: "Prom/tunel (€)", hint: "Wiersz trasy: koszt całej trasy. Wiersz zlecenia: udział wg km zlecenia (km zlecenia / km trasy), jak w marży zlecenia; reszta to puste km i dojazd.", width: 150, kind: "paid", align: "right" },
 ];
 
 export const displayText = (c: Cell): string => (c === null || c === undefined ? "" : String(c));

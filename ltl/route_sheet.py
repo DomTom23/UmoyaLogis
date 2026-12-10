@@ -134,6 +134,11 @@ def build_sheet(code: str, plan: dict, ev: dict | None, km: float | None, calend
         line = order_revenue(o)
         margin = line - cost_per_km * k if cost_per_km is not None and k else None
         ld, ud = _d(o.get("load_date")), _d(o.get("unload_date"))
+        # koszty zlecenia = udział kosztów trasy wg km zlecenia (km zlecenia / km trasy), tak samo jak marża zlecenia (przychód - km x średni koszt na km):
+        # marża zlecenia = łącznie - koszt razem; różnica do kosztu trasy to puste km i dojazd (wiersz trasy liczy całość)
+        share = k / km if km and k and cost_total is not None else None
+        o_cost = round(cost_total * share, 2) if share is not None else None
+        o_days = (ud - ld).days + 1 if ld and ud and ud >= ld else None
         due = fmt_date(ud + timedelta(days=o["pay_term_days"])) if ud and o.get("pay_term_days") else None
         order_rows.append({
             "Nr trasy/zlecenia": order_code(code, i),
@@ -150,8 +155,10 @@ def build_sheet(code: str, plan: dict, ev: dict | None, km: float | None, calend
             "Km": round(k) if k else None, "Stawka €/km": _ratio(line, k), "LDM": o["ldm"] or None,
             "€/LDM": _ratio(line, o["ldm"]), "Waga (t)": o["weight_t"] or None,
             "Marża €/km": _ratio(margin, k), "Marża łącznie (€)": round(margin, 2) if margin is not None else None,
-            "Koszt razem (€)": None, "Koszt dzienny (€)": None, "Paliwo (€)": None, "Opłaty drogowe (€)": None,
-            "Prom/tunel (€)": None})
+            "Koszt razem (€)": o_cost, "Koszt dzienny (€)": round(o_cost / o_days, 2) if o_cost is not None and o_days else None,
+            "Paliwo (€)": round(ev["fuel"] * share, 2) if ev and share is not None else None,
+            "Opłaty drogowe (€)": round(ev["tolls"] * share, 2) if ev and share is not None else None,
+            "Prom/tunel (€)": round(fees * share, 2) if fees is not None and share is not None else None})
 
     end = end_of(plan, namer)
     end_place, end_date = end["place"], end["date"]

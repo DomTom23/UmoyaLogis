@@ -107,7 +107,10 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
   const isOrder = row.kind === "order";
   const canEdit = isOrder && col.edit;
 
-  if (col.kind === "paid") return isOrder ? <span className="muted">—</span> : <PaidCell row={row} />;
+  if (col.kind === "paid") {
+    if (!isOrder) return <PaidCell row={row} />;
+    return typeof v === "number" ? <span title="Udział zlecenia w kosztach przepraw trasy (wg km zlecenia); płatne odcinki edytujesz w wierszu trasy">{fmtMoney(v)}</span> : <span className="muted">—</span>;
+  }
   if (isOrder && col.kind === "pay") {
     const options = ctx.config.pay_statuses.map((s) => ({ value: s, label: s.charAt(0).toUpperCase() + s.slice(1) }));
     return <SelectCell value={String(v ?? options[0].value)} options={options} className={PAY_CLASS[String(v)] ?? ""}

@@ -224,7 +224,7 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify, dnd }
                 const col = h.column.columnDef.meta as typeof COLS[number];
                 const sorted = h.column.getIsSorted();
                 // <wbr> po „/" pozwala zawinąć długie nagłówki (START/ZAŁADUNEK) zamiast je uciąć; klik w nagłówek = sortowanie
-                return <th key={h.id} style={{ width: h.getSize() }} onClick={h.column.getToggleSortingHandler()} title="Kliknij, aby sortować"
+                return <th key={h.id} style={{ width: h.getSize() }} onClick={h.column.getToggleSortingHandler()} title={col.hint ? `${col.hint}\n\nKliknij, aby sortować` : "Kliknij, aby sortować"}
                            className={`${h.id === COLS[0].key ? "sticky-l" : ""} ${col.align === "right" ? "r" : ""} sortable`}>
                   {col.label.split("/").map((part, i, a) => <Fragment key={i}>{part}{i < a.length - 1 && <>/<wbr /></>}</Fragment>)}
                   {sorted && <span className="sort-ind">{sorted === "asc" ? " ▲" : " ▼"}</span>}</th>;

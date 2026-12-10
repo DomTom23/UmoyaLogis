@@ -1917,8 +1917,31 @@ def test_sheet_rows_sums_and_margins():
     assert orders[1]["Marża łącznie (€)"] == round(1000 - 1200 / 1100 * 400, 2) and route["Marża łącznie (€)"] == 1300.0
     assert orders[0]["Marża €/km"] == round(orders[0]["Marża łącznie (€)"] / 600, 2)
     assert orders[0]["Płatność do"] == "04.12.2026" and orders[0]["Termin płatności"] == "30 dni"
-    assert orders[0]["Skąd"] == "GB · Londyn" and orders[0]["Koszt razem (€)"] is None
+    assert orders[0]["Skąd"] == "GB · Londyn" and orders[0]["Koszt razem (€)"] == round(1200 / 1100 * 600, 2)       # koszty zlecenia: udział wg km (patrz test niżej)
     assert not {"Status", "Tagi", "Odcinki", "Pojazd (zestaw)", "Kierowca"} & set(rs.COLUMNS) and "Marża łącznie (€)" in rs.COLUMNS
+
+
+def test_order_rows_get_their_share_of_route_costs_consistent_with_order_margin():
+    """Każde zlecenie ma koszty: udział kosztów trasy wg km zlecenia (km zlecenia / km trasy); marża zlecenia = łącznie - koszt razem."""
+    from ltl import route_sheet as rs
+    plan = _sheet_plan()                                                           # zlecenia 600 i 400 km, trasa 1100 km (100 km to puste przejazdy)
+    ev = {"total": 1200.0, "profit": 1300.0, "fees": 100.0, "fuel": 500.0, "tolls": 300.0}
+    route, orders, _ = rs.build_sheet("TR-1", plan, ev, 1100, 5, None)
+    a, b = orders
+    share_a, share_b = 600 / 1100, 400 / 1100
+    assert a["Koszt razem (€)"] == round(1200 * share_a, 2) and b["Koszt razem (€)"] == round(1200 * share_b, 2)
+    assert a["Paliwo (€)"] == round(500 * share_a, 2) and a["Opłaty drogowe (€)"] == round(300 * share_a, 2) and a["Prom/tunel (€)"] == round(100 * share_a, 2)
+    assert abs(a["Łącznie (€)"] - a["Koszt razem (€)"] - a["Marża łącznie (€)"]) < 0.011                  # ta sama stawka kosztów co marża zlecenia
+    assert abs(b["Łącznie (€)"] - b["Koszt razem (€)"] - b["Marża łącznie (€)"]) < 0.011
+    assert a["Koszt dzienny (€)"] == round(a["Koszt razem (€)"] / a["Dni trasy"], 2)                      # koszt dzienny zlecenia = koszt / dni zlecenia
+    assert a["Koszt razem (€)"] + b["Koszt razem (€)"] <= route["Koszt razem (€)"] + 0.011                 # reszta to puste km i dojazd (wiersz trasy liczy całość)
+    assert route["Koszt razem (€)"] == 1200.0 and route["Paliwo (€)"] == 500.0                            # wiersz trasy bez zmian
+    plan["orders"][0]["distance_km"] = 0                                                                  # brak km zlecenia (i współrzędnych) = brak udziału, bez błędu
+    plan["orders"][0].update(start_lat=None, start_lon=None, end_lat=None, end_lon=None)
+    _, orders, _ = rs.build_sheet("TR-1", plan, ev, 1100, 5, None)
+    assert orders[0]["Koszt razem (€)"] is None and orders[0]["Paliwo (€)"] is None and orders[1]["Koszt razem (€)"] is not None
+    _, orders, _ = rs.build_sheet("TR-1", plan, None, None, None, None)                                    # trasy nie da się policzyć: koszty puste
+    assert all(o["Koszt razem (€)"] is None and o["Prom/tunel (€)"] is None for o in orders)
 
 
 def test_sheet_edits_roundtrip_and_paid_sections():

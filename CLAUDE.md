@@ -199,6 +199,10 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   Wzorzec starego zachowania: `DupParams(chain=False, city_match=False, date_windows=False)` (testy porównują z `tests/ref_duplicates.py`).
 - **Zlecenie anulowane:** liczy się tylko „dodatkowe wynagrodzenie”, bez frachtu (`workspace.order_revenue`).
 - **Marża zlecenia** liczona osobno (przychód minus km zlecenia × średni koszt trasy na km); marża trasy liczy całość.
+- **Koszty zlecenia** (`route_sheet.build_sheet`, wiersze zleceń): „Koszt razem”, „Paliwo”, „Opłaty drogowe”, „Prom/tunel” = udział kosztów trasy wg km zlecenia (km zlecenia / km trasy; km z oferty albo szacunek z
+  współrzędnych) - ta sama stawka co w marży zlecenia, więc **marża zlecenia = łącznie - koszt razem**; „Koszt dzienny” zlecenia = koszt razem / dni zlecenia (od załadunku do rozładunku). Suma kosztów zleceń
+  (`cost.orders_total`) jest zwykle mniejsza od kosztu trasy - reszta to puste km i dojazd (widać je tylko w wierszu trasy; Podsumowanie w szufladzie to wyjaśnia). Brak km zlecenia albo trasy = puste komórki.
+  Nagłówki kolumn kosztów mają `hint` (`columns.ts`). Test: `tests/test_ltl.py` (`order_rows_get_their_share...`), `tests/test_api.py`, `tests/e2e/test_usability.py`.
 - Zmiany logiki obliczeń zawsze z testem; optymalizacje muszą dawać **te same wyniki** (testy porównują z `tests/ref_*.py`).
 - Nazwy plików/gałęzi: gałąź wdrożeniowa to `Optymalizator_tras_LTL_serwer4` (domyślna dla `install.ps1`, **nie zmieniaj**).
   Nowe funkcje na osobnych gałęziach; do `serwer4` merge dopiero na wyraźne polecenie użytkownika. Bez PR, jeśli nie poproszono.

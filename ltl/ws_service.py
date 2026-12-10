@@ -210,6 +210,7 @@ class WorkspaceService:
             cost = {k: ev.get(k) for k in ("revenue", "total", "profit", "fuel", "tolls", "labor", "fees", "idle_cost", "days",
                                            "drive_h", "loaded_km", "empty_km", "manual_fees")}
             cost["peak_ldm"], cost["peak_weight_t"] = e.v.peak_ldm, e.v.peak_weight_t
+            cost["orders_total"] = round(sum(r["Koszt razem (€)"] or 0.0 for r in order_rows), 2)       # suma kosztów zleceń (udział wg km); reszta to puste km i dojazd
             s = e.sch
             sched = {"feasible": s.feasible, "max_late_h": s.max_late_h, "wait_h": s.wait_h, "rest_h": s.rest_h,
                      "start": from_h(s.start_h).isoformat(timespec="minutes"), "end": from_h(s.end_h).isoformat(timespec="minutes"),
