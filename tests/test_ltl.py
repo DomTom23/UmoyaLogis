@@ -1442,6 +1442,32 @@ def test_workspace_variant_and_roundtrip():
     assert ws.order_ids(back) == ["A"] and [s["kind"] for s in back["stops"]] == ["L", "U"]
 
 
+def test_variant_start_point_and_departure_go_to_the_plan_when_sent_to_the_calculator():
+    """Wariant z ustalonym punktem początkowym (przystanek S) trafia do Kalkulatora z tym samym własnym startem; ręczna data wyjazdu też.
+    Wariant bez punktu początkowego nie dostaje własnego startu (start liczy Kalkulator: koniec poprzedniej trasy albo baza)."""
+    from datetime import datetime
+    from ltl import workspace as ws
+    from ltl.costs import CostParams
+    from ltl.optimizer import Stop
+    p = ws.new_plan()
+    ws.add_orders(p, [_wo("A")])
+    frame = ws.orders_frame(p)
+    v = ws.to_variant(p, Stop("START", "S", "pl", "62-800", "Kalisz", 51.9, 18.1), CostParams())
+    assert ws.start_of_variant(v) == {"country": "PL", "postal": "62-800", "city": "Kalisz", "lat": 51.9, "lon": 18.1}
+    plan = ws.from_variant(v, frame, start_at=datetime(2026, 12, 3, 6, 0))
+    assert plan["start"] == {"country": "PL", "postal": "62-800", "city": "Kalisz", "lat": 51.9, "lon": 18.1} and plan["start_base"] is False
+    assert plan["start_at"] == "2026-12-03T06:00" and [s["kind"] for s in plan["stops"]] == ["L", "U"]       # przystanek S nie wchodzi do punktów trasy
+    assert ws.from_variant(v, frame)["start_at"] is None                                                    # bez ręcznej daty: wyjazd automatyczny
+    assert ws.from_variant(v, frame, start_at="2026-12-04T07:30")["start_at"] == "2026-12-04T07:30"
+    no_start = ws.to_variant(p, None, CostParams())
+    plan = ws.from_variant(no_start, frame, start_at=datetime(2026, 12, 3, 6, 0))
+    assert ws.start_of_variant(no_start) is None and not plan.get("start") and not plan.get("start_at")   # bez punktu początkowego nic nie przenosimy
+    q = ws.new_plan()                                                                                       # apply_start: zmiana punktu czyści punkty pośrednie pierwszego odcinka
+    q["vias"] = [{"leg": 0, "lat": 1.0, "lon": 2.0}, {"leg": 2, "lat": 3.0, "lon": 4.0}]
+    ws.apply_start(q, {"country": "DE", "postal": "10115", "city": "", "lat": 52.5, "lon": 13.4}, False, "2026-12-01T05:00")
+    assert [x["leg"] for x in q["vias"]] == [2] and q["start_at"] == "2026-12-01T05:00"
+
+
 def test_store_vehicles_and_plans_with_conflicts(tmp_path):
     from ltl.storage import NameExists, PlanConflict, Store
     s = Store(tmp_path / "w.db")

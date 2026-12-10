@@ -6,6 +6,7 @@ sesja w ciasteczku ``ltl_session`` wspólnym z Symulatorem. Bez kont i bez APP_P
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -760,6 +761,8 @@ class AddOrders(BaseModel):
     format: str | None = None
     stops: list[dict] = []             # kolejność przystanków dodawanych zleceń (np. z wariantu Symulatora): {"kind": "L"|"U", "order_id"}
     insert: dict | None = None         # zlecenie wstawione w środek trasy: {"order_id", "load_at", "unload_at"} (pozycje z ``GET /suggest``)
+    start: dict | None = None          # własny punkt startowy trasy {"country", "postal", "city"} (np. punkt początkowy wariantu z Symulatora)
+    start_at: str | None = None        # data i godzina wyjazdu z tego punktu (ISO; puste = automatycznie); tylko razem z ``start``
 
 
 @app.post("/api/variants/{variant_id}/orders", dependencies=[Depends(auth)])
@@ -767,6 +770,9 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
     _guard_variant(variant_id, request)
     svc = service()
     ctx = svc.ctx(b.format)
+    new_start = svc.start_point(ctx, b.start) if b.start else None                   # błędny kraj/kod = 400 przed jakąkolwiek zmianą
+    if b.start and b.start_at:
+        datetime.fromisoformat(b.start_at)
     rows = [r for r in svc.store.get_pool(ctx.fmt)[0] if r.get("id") in set(b.order_ids)]
     rows = [{**r, "price_eur": r.get("price_used_eur") or r.get("price_eur"), "dispatcher": scope.user,
              "price_estimated": r.get("price_kind") == "szacunek",           # cena szacunkowa z Symulatora zostaje oznaczona także w trasie
@@ -798,6 +804,8 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
                 raise ValueError("Nie można wstawić zlecenia w tym miejscu (trasa zmieniła się albo numer jest zajęty).")
             rest = [r for r in rows if r is not at_rows[0]]
         ws.add_orders(plan, rest + manual, [(x.get("kind"), x.get("order_id")) for x in b.stops])
+        if new_start is not None:                             # ten sam punkt początkowy co w wariancie Symulatora (i data wyjazdu, gdy ręczna)
+            ws.apply_start(plan, new_start, False, b.start_at)
     return {"version": svc.edit_variant(variant_id, b.version, mutate, scope.user or "—")}
 
 

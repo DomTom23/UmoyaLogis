@@ -53,6 +53,12 @@ def test_simulator_flow_settings_orders_variants_and_send(make_stack, page):
     page.on("response", lambda r: searches.append(r) if r.url.endswith("/api/sim/search") and r.request.method == "POST" else None)
     page.get_by_role("tab", name="3 · Warianty").click()
     page.wait_for_selector(".ranking tbody tr", timeout=60000)
+    page.get_by_text("Start pojazdu i punkty dodatkowe").click()                       # punkt początkowy wariantów (opcjonalny) - przechodzi do Kalkulatora
+    page.get_by_label("Kraj startu").fill("PL")
+    page.get_by_label("Kod pocztowy startu").fill("62-800")
+    page.get_by_label("Kod pocztowy startu").press("Enter")
+    assert poll(lambda: bool(searches) and any(x["kind"] == "S" for x in searches[-1].json()["ltl"]["variants"][0]["stops"]), timeout=40)
+    page.wait_for_selector(".ranking tbody tr", timeout=60000)
     page.locator(".ranking tbody tr").first.click()
     page.wait_for_selector(".sim-detail .leaflet-container")
     assert page.locator(".sim-detail .chain .stop").count() >= 2
@@ -64,6 +70,17 @@ def test_simulator_flow_settings_orders_variants_and_send(make_stack, page):
     want = [(x["kind"], x["order_id"]) for x in searches[-1].json()["ltl"]["variants"][0]["stops"] if x["kind"] in ("L", "U")]
     got = s.api(f"/api/variants/{s.fleet()[-1]['variant_id']}/stops")["stops"]
     assert [(x["kind"], x["order_id"]) for x in got if x["kind"] in ("L", "U")] == want
+    # ten sam punkt początkowy co w wariancie Symulatora: własny start trasy w Kalkulatorze (a nie koniec poprzedniej trasy ani baza auta)
+    origin = next(x for x in searches[-1].json()["ltl"]["variants"][0]["stops"] if x["kind"] == "S")
+    st = s.api(f"/api/variants/{s.fleet()[-1]['variant_id']}/stops")["start"]
+    assert st["source"] == "own" and st["country"] == origin["country"].upper() and st["postal"] == origin["postal"]
+    # w oknie wysyłki można tego nie przenosić: wtedy start liczy Kalkulator
+    page.get_by_role("button", name="Wyślij do Kalkulatora").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label(re.compile("Przenieś punkt początkowy")).uncheck()
+    dialog.get_by_role("button", name="Wyślij").click()
+    assert poll(lambda: len(s.fleet()) == n_routes + 2, timeout=30)
+    assert s.api(f"/api/variants/{s.fleet()[-1]['variant_id']}/stops")["start"]["source"] != "own"
     page.get_by_role("button", name="Kalkulator", exact=True).click()                                # przełączenie modułu bez przeładowania
     page.wait_for_selector("tr.row-route")
     assert page.url.rstrip("/") == s.api_url

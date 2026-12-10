@@ -5,9 +5,12 @@ import type { Scope } from "../types";
 import type { SimVariant } from "./types";
 
 /** Wysłanie wariantu do Kalkulatora: nowa trasa wybranego auta z zleceniami wariantu (zlecenia bierze z puli wyszukiwania). */
-export function SendDialog({ variant, fmt, onClose, onDone }: {
-  variant: SimVariant; fmt: string; onClose: () => void; onDone: (message: string) => void;
+export function SendDialog({ variant, fmt, startAt, onClose, onDone }: {
+  variant: SimVariant; fmt: string; startAt: string | null; onClose: () => void; onDone: (message: string) => void;
 }) {
+  const origin = variant.stops.find((s) => s.kind === "S");                   // punkt początkowy wariantu (ustalony w Symulatorze)
+  const originText = origin ? [origin.country, origin.postal, origin.city].filter(Boolean).join(" ") : "";
+  const [keepStart, setKeepStart] = useState(true);
   const [scope, setScope] = useState<Scope>("group");
   const [vid, setVid] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -31,9 +34,11 @@ export function SendDialog({ variant, fmt, onClose, onDone }: {
       const created = await api.createRoute(vid, scope);
       // zachowujemy kolejność przystanków z wariantu (np. załadunek A, B, rozładunek B, A) - bez niej każde zlecenie jechałoby osobno
       const stops = variant.stops.filter((s) => s.kind === "L" || s.kind === "U").map((s) => ({ kind: s.kind, order_id: s.order_id }));
-      await api.addOrders(created.variant_id, 1, variant.order_ids, [], fmt, scope, stops);
+      // ten sam punkt początkowy (i ręcznie podana data wyjazdu) co w wariancie - Kalkulator liczy trasę od tego miejsca, nie od końca poprzedniej trasy
+      const start = origin && keepStart ? { country: origin.country, postal: origin.postal, city: origin.city } : null;
+      await api.addOrders(created.variant_id, 1, variant.order_ids, [], fmt, scope, stops, undefined, start, startAt);
       const v = vehicles.data?.find((x) => x.id === vid);
-      onDone(`Wysłano wariant ${variant.order_ids.join(" + ")} do Kalkulatora: nowa trasa auta ${v?.name ?? ""}.`);
+      onDone(`Wysłano wariant ${variant.order_ids.join(" + ")} do Kalkulatora: nowa trasa auta ${v?.name ?? ""}${start ? `, start: ${originText}` : ""}.`);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); setBusy(false); }
   };
 
@@ -50,6 +55,12 @@ export function SendDialog({ variant, fmt, onClose, onDone }: {
           <select autoFocus value={vid ?? ""} onChange={(e) => setVid(Number(e.target.value))} disabled={!vehicles.data?.length}>
             {(vehicles.data ?? []).map((v) => <option key={v.id} value={v.id}>{v.name} · tras: {v.n_routes}</option>)}
           </select></label>
+        {origin && (
+          <label className="sim-check" title="Bez tego trasa startuje z końca poprzedniej trasy auta (a bez niej z bazy auta)">
+            <input type="checkbox" checked={keepStart} onChange={(e) => setKeepStart(e.target.checked)} />
+            Przenieś punkt początkowy z Symulatora: <b>{originText}</b>{startAt ? <> · wyjazd {startAt.replace("T", " ")}</> : <> · wyjazd automatyczny</>}
+          </label>
+        )}
         {vehicles.data && !vehicles.data.length && <div className="alert warn">Brak aut w tym zakresie - dodaj je w Kalkulatorze (przycisk „Pojazdy”).</div>}
         {error && <div className="alert warn">{error}</div>}
         <footer><button className="btn" onClick={onClose}>Anuluj</button>

@@ -1398,7 +1398,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                    f"{v.peak_weight_t:.1f} t.")
 
         with st.expander("🧰 Wyślij ten wariant do Kalkulatora (trasa auta do dalszej edycji)"):
-            send_variant_ui(_store(), v, orders_opt, key=str(abs(hash((vkey, kind))) % 10 ** 8))
+            send_variant_ui(_store(), v, orders_opt, key=str(abs(hash((vkey, kind))) % 10 ** 8), start_at=sched_params.start_at)
         if route.notes:
             st.info("Trasę wyznaczono po uproszczeniu zapytania (" + "; ".join(route.notes) + ") - sprawdź przebieg na mapie.")
         if not sch.feasible:

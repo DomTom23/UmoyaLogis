@@ -711,6 +711,33 @@ def test_send_variant_keeps_stop_sequence_and_sheet_days_match_paid_days(client)
     assert [(s["kind"], s["order_id"]) for s in got] == [("L", "Z1"), ("U", "Z1"), ("L", "Z2"), ("U", "Z2")]
 
 
+def test_send_variant_with_start_point_sets_the_same_own_start_and_departure(client):
+    """Wariant z Symulatora z ustalonym punktem początkowym: nowa trasa ma ten sam własny start (a nie koniec poprzedniej trasy ani bazę auta)
+    i ręczną datę wyjazdu; błędny punkt albo data = 400 bez zmian w trasie."""
+    import pandas as pd
+    c, store, vid = client
+    store.save_pool("Domyślny", pd.DataFrame([{"id": "S1", "client": "N", "start_country": "DE", "start_postal": "20095", "end_country": "FR",
+                                              "end_postal": "75001", "start_lat": 53.5, "start_lon": 10.0, "end_lat": 48.8, "end_lon": 2.3,
+                                              "ldm": 3.0, "weight_t": 4.0, "price_eur": 800.0}]))
+    new = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    path = f"/api/variants/{new['variant_id']}/orders?scope=group"
+    bad = c.post(path, json={"version": 1, "order_ids": ["S1"], "start": {"country": "POL", "postal": "62-800"}})
+    assert bad.status_code == 400 and c.get(f"/api/variants/{new['variant_id']}").json()["children"] == []
+    bad = c.post(path, json={"version": 1, "order_ids": ["S1"], "start": {"country": "PL", "postal": "62-800"}, "start_at": "nie-data"})
+    assert bad.status_code == 400 and c.get(f"/api/variants/{new['variant_id']}").json()["children"] == []
+    ok = c.post(path, json={"version": 1, "order_ids": ["S1"], "start": {"country": "pl", "postal": "62-800", "city": "Kalisz"}, "start_at": "2026-12-03T06:00"})
+    assert ok.status_code == 200
+    sheet = c.get(f"/api/variants/{new['variant_id']}").json()
+    assert sheet["start"]["source"] == "own" and sheet["row"]["Skąd"] == "PL · Kalisz" and sheet["row"]["Start/Załadunek"] == "03.12.2026"
+    st = c.get(f"/api/variants/{new['variant_id']}/stops").json()["start"]
+    assert st["source"] == "own" and st["country"] == "PL" and st["postal"] == "62-800" and st["start_at"] == "2026-12-03T06:00"
+    # bez punktu początkowego trasa dostaje start automatyczny (baza auta - to pierwsza trasa), a data nie jest zapisywana
+    other = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    c.post(f"/api/variants/{other['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["S1"], "start_at": "2026-12-03T06:00"})
+    st = c.get(f"/api/variants/{other['variant_id']}/stops").json()["start"]
+    assert st["source"] in ("prev", "vehicle") and st["start_at"] is None
+
+
 def test_vehicle_capacity_change_refreshes_cached_sheet_warnings(client):
     """Arkusz trasy jest w pamięci podręcznej; zmiana pojemności auta (LDM, tonaż) musi od razu zmienić ostrzeżenia o przeładowaniu."""
     c, store, vid = client

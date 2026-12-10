@@ -456,8 +456,30 @@ def to_variant(plan: dict, start: Stop | None, cost: CostParams) -> Variant | No
                    days=c["days"], drive_h=c["drive_h"], peak_ldm=pk_l, peak_weight_t=pk_t)
 
 
-def from_variant(variant: Variant, orders: pd.DataFrame, plan: dict | None = None) -> dict:
-    """Plan z wariantu wyszukiwarki: zlecenia (z danymi z tabeli) i dokładnie ta sama kolejność punktów."""
+def start_of_variant(variant: Variant) -> dict | None:
+    """Punkt początkowy wariantu z Symulatora (przystanek „S”) jako własny start planu ``{country, postal, city, lat, lon}``;
+    None, gdy wariant nie ma ustalonego punktu początkowego (Symulator nie dostał punktu początkowego)."""
+    st = next((x for x in variant.stops if x.kind == "S"), None)
+    if st is None or not str(st.country or "").strip() or not str(st.postal or "").strip():
+        return None
+    return {"country": str(st.country).strip().upper(), "postal": str(st.postal).strip(), "city": str(st.city or "").strip(),
+            "lat": float(st.lat), "lon": float(st.lon)}
+
+
+def apply_start(plan: dict, start: dict | None, base: bool = False, start_at: str | None = None) -> None:
+    """Ustawia punkt startowy planu (``start`` = własny punkt albo None = automatyczny) i datę wyjazdu (``start_at`` ISO albo None = automatycznie).
+    Zmiana punktu czyści punkty pośrednie pierwszego odcinka (dotyczyły starej drogi)."""
+    if start != plan.get("start") or bool(plan.get("start_base")) != bool(base):
+        plan["start"] = start
+        plan["start_base"] = bool(base)
+        plan["vias"] = [v for v in plan["vias"] if int(v["leg"]) != 0]
+    plan["start_at"] = start_at or None
+
+
+def from_variant(variant: Variant, orders: pd.DataFrame, plan: dict | None = None, start_at=None) -> dict:
+    """Plan z wariantu wyszukiwarki: zlecenia (z danymi z tabeli), dokładnie ta sama kolejność punktów i - gdy wariant ma ustalony punkt początkowy -
+    ten sam punkt startowy (własny start trasy w Kalkulatorze) z ręcznie podaną datą wyjazdu ``start_at`` (datetime albo tekst ISO; bez niej wyjazd
+    jest automatyczny). Bez punktu początkowego start liczy Kalkulator (koniec poprzedniej trasy auta albo baza pojazdu)."""
     plan = plan or new_plan()
     by_id = {r["id"]: r for r in orders.to_dict("records")}
     rows = []
@@ -478,6 +500,10 @@ def from_variant(variant: Variant, orders: pd.DataFrame, plan: dict | None = Non
             stops.append({"kind": s.kind, "order_id": s.order_id})
     plan["stops"] = stops
     plan["vias"] = []
+    start = start_of_variant(variant)
+    if start is not None:
+        at = start_at.isoformat(timespec="minutes") if hasattr(start_at, "isoformat") else (str(start_at) if start_at else None)
+        apply_start(plan, start, False, at)
     return plan
 
 

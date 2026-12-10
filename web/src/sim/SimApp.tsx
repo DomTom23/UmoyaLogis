@@ -211,7 +211,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
         </div>
       </div>
       {transeuFor && <TranseuDialog orders={transeuFor} template={String(settings.values.s_transeu_url ?? "")} onClose={() => setTranseuFor(null)} notify={toast} />}
-      {sendFor && <SendDialog variant={sendFor} fmt={effFmt} onClose={() => setSendFor(null)}
+      {sendFor && <SendDialog variant={sendFor} fmt={effFmt} startAt={startAt} onClose={() => setSendFor(null)}
                               onDone={(m) => { setSendFor(null); toast("ok", m); qc.invalidateQueries({ queryKey: ["vehicles"] }); }} />}
     </main>
   );

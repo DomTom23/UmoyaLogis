@@ -25,7 +25,7 @@ def _vehicle_label(v, overview: dict) -> str:
     return v.name if not info else f"{v.name} · tras: {info['n_routes']} · zlec.: {info['n_orders']}"
 
 
-def send_variant_ui(store: Store, variant, orders: pd.DataFrame, key: str) -> None:
+def send_variant_ui(store: Store, variant, orders: pd.DataFrame, key: str, start_at=None) -> None:
     vehicles = store.vehicles()
     if vehicles.empty:
         st.caption("Aby wysłać wariant do Kalkulatora, dodaj najpierw pojazdy w Kalkulatorze (przycisk „Pojazdy”).")
@@ -50,7 +50,7 @@ def send_variant_ui(store: Store, variant, orders: pd.DataFrame, key: str) -> No
     done_key = f"send_done_{key}"
 
     def do_send():
-        plan = ws.from_variant(variant, orders, ws.new_plan(f"Wariant {' + '.join(variant.order_ids)}"))
+        plan = ws.from_variant(variant, orders, ws.new_plan(f"Wariant {' + '.join(variant.order_ids)}"), start_at=start_at)
         for o in plan["orders"]:
             o["dispatcher"] = o["dispatcher"] or user
         try:
@@ -63,6 +63,10 @@ def send_variant_ui(store: Store, variant, orders: pd.DataFrame, key: str) -> No
             return
         st.session_state[done_key] = ("success", f"Wysłano wariant do auta {names[vid].split(' · ')[0]}.")
 
+    start = ws.start_of_variant(variant)
+    if start:                                                 # ten sam punkt początkowy (i ręczna data wyjazdu) trafia do trasy w Kalkulatorze
+        when = f", wyjazd {start_at:%d.%m.%Y %H:%M}" if start_at else ""
+        st.caption(f"Punkt początkowy z Symulatora ({start['country']} {start['postal']} {start['city']}".rstrip() + f"{when}) zostanie startem trasy w Kalkulatorze.")
     st.button("🧰 Wyślij do Kalkulatora", key=f"send_btn_{key}", on_click=do_send, type="primary")
     if done_key in st.session_state:
         level, msg = st.session_state[done_key]

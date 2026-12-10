@@ -104,6 +104,11 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   start z poprzedniej trasy, więc zmiana jej końca przelicza następne. Dawniej kolejna trasa miała w „Skąd” koniec poprzedniej, ale km i koszty liczono od bazy (dojazd z bazy
   zawyżał koszt); punkty pośrednie pierwszego odcinka zapisane w starych planach dotyczą teraz drogi od końca poprzedniej trasy - w razie dziwnego objazdu użyj „Usuń wszystkie punkty pośrednie” w edytorze przebiegu.
   UI (`StopsPanel`): zwarta linia „Start: … · źródło · Wyjazd: …” z szybkimi przyciskami („Start z bazy auta” itd.), a formularz własnego startu i daty dopiero pod „Zmień start i wyjazd” (test `test_edit_route_start_point_and_departure`).
+  **Wysyłka z Symulatora a start**: wariant z ustalonym punktem początkowym (przystanek `S` - Symulator dostał kraj i kod startu pojazdu) trafia do Kalkulatora z **tym samym własnym startem**
+  (`workspace.start_of_variant` -> `plan["start"]`, `apply_start`; przystanek `S` nie jest punktem trasy) oraz z ręczną datą wyjazdu (`start_at`, tylko razem z punktem). React: `SendDialog` wysyła
+  `start`/`start_at` w `POST /api/variants/{id}/orders` (checkbox „Przenieś punkt początkowy z Symulatora”, domyślnie włączony; współrzędne ustala serwer z kodu - `WorkspaceService.start_point`);
+  Streamlit: `send_ui.send_variant_ui(start_at=...)` -> `workspace.from_variant(start_at=...)`. Wariant bez punktu początkowego nie dostaje własnego startu (liczy Kalkulator: koniec poprzedniej
+  trasy auta albo baza). Test: `tests/test_ltl.py` (`variant_start_point...`), `tests/test_api.py` (`send_variant_with_start_point...`), `tests/e2e/test_simulator.py`.
   Data wyjazdu z punktu startowego = `plan["start_at"]` = początek trasy; puste = automatycznie (harmonogram). W tabeli „Start/Załadunek” trasy to ta data
   (`build_sheet(depart=...)`). Zmiana startu czyści punkty pośrednie pierwszego odcinka.
 - **Linia przerywana na mapie** = odcinek, którego Valhalla nie wyznaczyła (`straight_legs`); powód widać nad mapą w edytorze i w panelu trasy

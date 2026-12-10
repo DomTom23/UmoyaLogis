@@ -88,8 +88,10 @@ export const api = {
   editOrders: (id: number, version: number, edits: Record<string, unknown>[], scope: Scope) =>
     req<{ version: number }>("PATCH", `/api/variants/${id}/orders` + q({ scope }), { version, edits }),
   addOrders: (id: number, version: number, orderIds: string[], manual: Record<string, unknown>[], fmt: string, scope: Scope,
-              stops?: { kind: string; order_id: string }[], insert?: { order_id: string; load_at: number; unload_at: number }) =>
-    req<{ version: number }>("POST", `/api/variants/${id}/orders` + q({ scope }), { version, order_ids: orderIds, manual, format: fmt, stops: stops ?? [], insert: insert ?? null }),
+              stops?: { kind: string; order_id: string }[], insert?: { order_id: string; load_at: number; unload_at: number },
+              start?: { country: string; postal: string; city: string } | null, startAt?: string | null) =>
+    req<{ version: number }>("POST", `/api/variants/${id}/orders` + q({ scope }),
+      { version, order_ids: orderIds, manual, format: fmt, stops: stops ?? [], insert: insert ?? null, start: start ?? null, start_at: start ? (startAt ?? null) : null }),
   suggest: (id: number, fmt: string, detour: number) => req<SuggestResult>("GET", `/api/variants/${id}/suggest` + q({ fmt, detour: String(detour) })),
   removeOrder: (id: number, orderId: string, version: number, scope: Scope) =>
     req<{ version: number; removed: Record<string, unknown> }>("DELETE", `/api/variants/${id}/orders/${encodeURIComponent(orderId)}` + q({ version: String(version), scope })),

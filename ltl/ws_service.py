@@ -409,23 +409,22 @@ class WorkspaceService:
         """Punkt startowy trasy i data wyjazdu z niego. ``start`` = {country, postal, city} albo None (start automatyczny: koniec poprzedniej
         trasy auta, a bez niej miejsce startu pojazdu); ``base`` = wymuś start z bazy (miejsca startu pojazdu) mimo poprzedniej trasy;
         ``start_at`` = data i godzina wyjazdu (puste = automatycznie, tak by zdążyć na pierwszy załadunek)."""
-        new = None
-        if start and not base:
-            country, postal = str(start.get("country", "")).strip().upper(), str(start.get("postal", "")).strip()
-            if len(country) != 2 or not postal:
-                raise ValueError("Podaj dwuliterowy kod kraju i kod pocztowy punktu startowego.")
-            lat, lon = ctx.geocode(country, postal)
-            new = {"country": country, "postal": postal, "city": str(start.get("city", "")).strip(), "lat": lat, "lon": lon}
+        new = self.start_point(ctx, start) if (start and not base) else None
         if start_at:
             datetime.fromisoformat(start_at)                      # zła data = ValueError (400)
 
         def mutate(plan: dict) -> None:
-            if new != plan.get("start") or bool(plan.get("start_base")) != bool(base):
-                plan["start"] = new
-                plan["start_base"] = bool(base)
-                plan["vias"] = [v for v in plan["vias"] if int(v["leg"]) != 0]   # punkty pośrednie pierwszego odcinka dotyczyły starej drogi
-            plan["start_at"] = start_at or None
+            ws.apply_start(plan, new, base, start_at)
         return self.edit_variant(variant_id, version, mutate, user)
+
+    @staticmethod
+    def start_point(ctx: WsCtx, start: dict) -> dict:
+        """Własny punkt startowy planu z kraju, kodu i miejscowości (współrzędne z kodu pocztowego); ValueError przy błędnym kraju lub kodzie."""
+        country, postal = str(start.get("country", "")).strip().upper(), str(start.get("postal", "")).strip()
+        if len(country) != 2 or not postal:
+            raise ValueError("Podaj dwuliterowy kod kraju i kod pocztowy punktu startowego.")
+        lat, lon = ctx.geocode(country, postal)
+        return {"country": country, "postal": postal, "city": str(start.get("city", "")).strip(), "lat": lat, "lon": lon}
 
     def stops_data(self, ctx: WsCtx, vehicle: dict, vrow: dict, routes: list[dict] | None = None, route: dict | None = None) -> dict:
         """Punkty trasy w kolejności planu (z harmonogramem, gdy trasę da się policzyć) - do widoku „Kolejność punktów”."""
