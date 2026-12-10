@@ -41,6 +41,7 @@ def test_simulator_flow_settings_orders_variants_and_send(make_stack, page):
     page.get_by_label("Szukaj zleceń").fill("zzzz-nie-ma")
     page.wait_for_selector("text=Brak zleceń spełniających filtr")
     page.get_by_label("Szukaj zleceń").fill("")
+    page.wait_for_selector("text=Brak zleceń spełniających filtr", state="detached")      # filtr stosuje się po krótkiej przerwie w pisaniu (DebouncedInput)
     first_id = re.match(r"[A-Za-z]+\d+", page.locator(".sim-grid tbody tr").first.locator("td").first.inner_text()).group(0)
     page.get_by_label(f"Usuń {first_id} z wyszukiwania").click()
     page.wait_for_selector("text=Usunięte z wyszukiwania")
