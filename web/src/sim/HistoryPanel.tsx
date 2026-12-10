@@ -1,3 +1,4 @@
+import { DebouncedInput } from "../DebouncedInput";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, History, Save } from "lucide-react";
@@ -41,7 +42,7 @@ export function HistoryPanel({ notify, refreshKey }: { notify: (level: "ok" | "w
         {total === 0 ? <p className="small muted">Historia jest pusta. Oferty zapisują się automatycznie przy każdym wyszukiwaniu (opcja „Zapisz oferty w historii”).</p> : (
           <>
             <div className="offers-filters nopad">
-              <label>Szukaj<input className="search" value={f.text} onChange={(e) => set("text", e.target.value)} placeholder="zleceniodawca, miasto, kod" aria-label="Szukaj w historii" /></label>
+              <label>Szukaj<DebouncedInput className="search" value={f.text} onCommit={(v) => set("text", v)} placeholder="zleceniodawca, miasto, kod" aria-label="Szukaj w historii" /></label>
               <label>Zleceniodawca
                 <select value={f.clients[0] ?? ""} onChange={(e) => set("clients", e.target.value ? [e.target.value] : [])} aria-label="Zleceniodawca w historii">
                   <option value="">Wszyscy</option>{(h.data?.clients ?? []).map((c) => <option key={c}>{c}</option>)}</select></label>

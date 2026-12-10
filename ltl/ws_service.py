@@ -6,7 +6,9 @@ from __future__ import annotations
 import copy
 import math
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import cached_property
 from datetime import date, datetime
 from typing import Callable
 
@@ -67,8 +69,8 @@ class WsCtx:
     make_sched: Callable
     get_route: Callable
 
-    @property
-    def sig(self) -> tuple:
+    @cached_property
+    def sig(self) -> tuple:                      # ustawienia kontekstu nie zmieniają się po utworzeniu - podpis liczymy raz
         return (self.fmt, tuple(sorted((k, str(v)) for k, v in self.vals.items() if k.startswith("s_") or k == "opt_online")))
 
 
@@ -77,6 +79,7 @@ class WorkspaceService:
         self.store = store
         self.valhalla_url = valhalla_url
         self._sheet_cache: dict = {}
+        self._end_cache: dict = {}
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------ kontekst z formatu ustawień
@@ -150,20 +153,23 @@ class WorkspaceService:
             return None
         return self.prev_end(ctx, vehicle, routes, route, selected)["start"]
 
-    def variant_sheet(self, ctx: WsCtx, vehicle: dict, routes: list[dict], route: dict, vrow: dict,
-                      prev: dict | None = None, selected: dict | None = None) -> dict:
-        plan = self._plan(vrow)
-        prev = prev or self.prev_end(ctx, vehicle, routes, route, selected)
-        # w kluczu wszystko, od czego zależy arkusz poza planem i ustawieniami: poprzednia trasa oraz dane pojazdu (limity naczepy -> ostrzeżenia
-        # o przeładowaniu, miejsce startu -> km dojazdu); bez tego po edycji auta arkusz zostawał stary do restartu
+    @staticmethod
+    def _sheet_key(ctx: WsCtx, vehicle: dict, vrow: dict, prev: dict) -> tuple:
+        """Klucz pamięci arkuszy: wszystko, od czego zależy arkusz poza planem i ustawieniami - poprzednia trasa oraz dane pojazdu (limity naczepy ->
+        ostrzeżenia o przeładowaniu, miejsce startu -> km dojazdu); bez tego po edycji auta arkusz zostawał stary do restartu."""
         veh_sig = tuple(vehicle.get(k) for k in ("max_ldm", "max_weight_t", "start_country", "start_postal", "start_city"))
         st = prev.get("start") or {}
         chain_sig = tuple(st.get(k) if k not in ("lat", "lon") or st.get(k) is None else round(st[k], 5) for k in ("country", "postal", "lat", "lon"))
-        key = (vrow["id"], vrow["version"], ctx.sig, prev["place"], str(prev["date"]), veh_sig, chain_sig)
+        return (vrow["id"], vrow["version"], ctx.sig, prev["place"], str(prev["date"]), veh_sig, chain_sig)
+
+    def variant_sheet(self, ctx: WsCtx, vehicle: dict, routes: list[dict], route: dict, vrow: dict,
+                      prev: dict | None = None, selected: dict | None = None) -> dict:
+        prev = prev or self.prev_end(ctx, vehicle, routes, route, selected)
+        key = self._sheet_key(ctx, vehicle, vrow, prev)
         with self._lock:
             hit = self._sheet_cache.get(key)
         if hit is None:
-            hit = self._build_sheet(ctx, vehicle, route, vrow, plan, prev)
+            hit = self._build_sheet(ctx, vehicle, route, vrow, self._plan(vrow), prev)      # plan (głęboka kopia) tylko, gdy arkusza nie ma w pamięci
             if not (hit.get("route_info") or {}).get("straight_legs"):    # linia prosta po awarii serwera tras: arkusza nie zapamiętujemy
                 with self._lock:
                     if len(self._sheet_cache) > 400:
@@ -234,23 +240,58 @@ class WorkspaceService:
             "limits": {"max_ldm": vehicle["max_ldm"], "max_weight_t": vehicle["max_weight_t"]},
         })
 
+    FLEET_WORKERS = 8        # tyle tras auta liczymy naraz (zapytania do serwera tras i tak ogranicza routing._REQUESTS)
+
+    def _end_info(self, ctx: WsCtx, vrow: dict) -> dict | None:
+        """Koniec trasy jako start następnej: {"place", "date", "start"} albo None, gdy trasa nie ma zleceń. Liczone z samego planu (bez wyznaczania
+        trasy po drogach), więc kolejne trasy auta można liczyć równolegle; wynik pamiętany jak arkusz (id i wersja wariantu + ustawienia)."""
+        key = (vrow["id"], vrow["version"], ctx.sig)
+        with self._lock:
+            hit = self._end_cache.get(key, False)
+        if hit is not False:
+            return dict(hit) if hit else None
+        plan = self._plan(vrow)
+        info = None
+        if plan["orders"]:
+            end = rsh.end_of(plan, ctx.place)
+            info = {"place": end["place"], "date": end["date"], "start": end_point(plan, ctx.geocode)}
+        with self._lock:
+            if len(self._end_cache) > 800:
+                self._end_cache.clear()
+            self._end_cache[key] = info
+        return dict(info) if info else None
+
     def fleet(self, ctx: WsCtx, vehicle: dict, scope: str, owner: str, selected: dict | None = None) -> list[dict]:
-        """Wszystkie trasy auta (kolejność jazdy) - dla każdej wybrany lub aktywny wariant; koniec trasy = początek następnej."""
+        """Wszystkie trasy auta (kolejność jazdy) - dla każdej wybrany lub aktywny wariant; koniec trasy = początek następnej.
+        Start każdej trasy wynika tylko z planów poprzednich (``_end_info``), dlatego arkusze - a z nimi zapytania do serwera tras - liczą się równolegle;
+        wynik jest taki sam jak przy liczeniu po kolei."""
         routes = self.store.list_routes(scope, owner, vehicle["id"])
-        out, prev = [], None
+        items = []
         for r in routes:
             vid = (selected or {}).get(r["id"]) or r["active_variant_id"]
             vrow = self.store.get_variant(vid) if vid else None
-            if vrow is None:
-                continue
-            if prev is None:
-                prev = self.prev_end(ctx, vehicle, routes, r, selected)
-            sheet = self.variant_sheet(ctx, vehicle, routes, r, vrow, prev=prev, selected=selected)
-            out.append(sheet)
-            if sheet["children"]:
-                prev = {"place": sheet["end"]["place"], "date": date.fromisoformat(sheet["end"]["date"]) if sheet["end"]["date"] else None,
-                        "start": sheet.get("end_point")}
-        return out
+            if vrow is not None:
+                items.append((r, vrow))
+        if not items:
+            return []
+        cold_ends = sum(1 for _, vrow in items if (vrow["id"], vrow["version"], ctx.sig) not in self._end_cache)
+        ends = self.run_parallel([lambda vrow=vrow: self._end_info(ctx, vrow) for _, vrow in items], parallel=cold_ends > 1)
+        prevs, prev = [], self.prev_end(ctx, vehicle, routes, items[0][0], selected)
+        for end in ends:
+            prevs.append(prev)
+            if end:                                           # trasa bez zleceń nie przesuwa startu następnej
+                prev = {"place": end["place"], "date": end["date"], "start": end["start"]}
+        cold = sum(1 for (_, vrow), p in zip(items, prevs) if self._sheet_key(ctx, vehicle, vrow, p) not in self._sheet_cache)
+        return self.run_parallel([lambda r=r, vrow=vrow, p=p: self.variant_sheet(ctx, vehicle, routes, r, vrow, prev=p, selected=selected)
+                                  for (r, vrow), p in zip(items, prevs)], parallel=cold > 1)
+
+    def run_parallel(self, tasks: list[Callable], parallel: bool = True) -> list:
+        """Wykonuje zadania w wątkach i zwraca wyniki w kolejności zadań; bez wątków, gdy zadanie jest jedno albo ``parallel`` = False
+        (np. wszystko już w pamięci podręcznej - wątki tylko by spowalniały)."""
+        if len(tasks) < 2 or not parallel:
+            return [t() for t in tasks]
+        with ThreadPoolExecutor(max_workers=min(self.FLEET_WORKERS, len(tasks))) as ex:
+            return list(ex.map(lambda t: t(), tasks))
 
     # ------------------------------------------------------------ mapa
     def map_data(self, ctx: WsCtx, vehicle: dict, vrow: dict, routes: list[dict] | None = None, route: dict | None = None) -> dict:
@@ -360,6 +401,7 @@ class WorkspaceService:
         routing._LEG_CACHE.clear()
         with self._lock:
             self._sheet_cache.clear()
+            self._end_cache.clear()
 
     def set_start(self, ctx: WsCtx, variant_id: int, version: int, start: dict | None, start_at: str | None, user: str,
                   base: bool = False) -> int:
@@ -439,12 +481,14 @@ class WorkspaceService:
                                         bound=None if not ok0 else cur_len)
         if not cands:
             return {**base, "message": "Kolejność punktów jest już najlepsza."}
-        best = None
-        for _d, perm in cands:
+        def verify(perm):
             p2 = copy.deepcopy(plan)
             p2["stops"] = [plan["stops"][i] for i in perm]
             p2["vias"] = []                                    # punkty pośrednie dotyczyły dawnych odcinków
-            e, _w, _p = evaluate_plan(ctx, p2, vehicle, chain)
+            return perm, evaluate_plan(ctx, p2, vehicle, chain)[0]
+
+        best = None
+        for perm, e in self.run_parallel([lambda perm=perm: verify(perm) for _d, perm in cands]):      # trasy kandydatów naraz; wybór jak po kolei (remis: pierwszy)
             if e is None:
                 continue
             ok = (not windows) or e.sch.feasible

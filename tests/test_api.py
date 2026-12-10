@@ -782,6 +782,62 @@ def test_next_route_starts_where_previous_ended_unless_own_or_base_start(client)
     assert c.get(f"/api/variants/{r1['variant_id']}/stops").json()["start"]["source"] == "vehicle"
 
 
+def test_fleet_parallel_matches_sequential_reference(client):
+    """Zimna lista tras auta liczy trasy równolegle, ale wynik (start z końca poprzedniej, trasa pusta, własny start, start z bazy, wybrane warianty)
+    jest identyczny z dawnym liczeniem po kolei (``tests/ref_fleet.py``); a trasy naprawdę liczą się naraz."""
+    import threading
+    import time
+    import pandas as pd
+    from ref_fleet import fleet_sequential
+    c, store, vid = client
+    pool = [{"id": f"Q{i}", "client": "N", "start_country": "FR", "start_postal": "75001", "end_country": "FR", "end_postal": "69001",
+             "start_lat": 48.86, "start_lon": 2.35 + i * 0.01, "end_lat": 45.76, "end_lon": 4.84 + i * 0.01, "ldm": 3.0, "weight_t": 4.0,
+             "price_eur": 700.0 + i, "load_date": f"2026-12-{10 + 3 * i:02d}", "unload_date": f"2026-12-{11 + 3 * i:02d}"} for i in range(5)]
+    store.save_pool("Domyślny", pd.DataFrame(pool))
+    made = []
+    for i in range(6):                                                           # trasy 2..7: zlecenie, pusta, zlecenie, własny start, baza, zlecenie
+        r = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+        made.append(r)
+    for r, oid in ((made[0], "Q0"), (made[2], "Q1"), (made[3], "Q2"), (made[4], "Q3"), (made[5], "Q4")):
+        assert c.post(f"/api/variants/{r['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": [oid]}).status_code == 200
+    v3 = c.get(f"/api/variants/{made[3]['variant_id']}").json()["version"]
+    assert c.put(f"/api/variants/{made[3]['variant_id']}/start", json={"version": v3, "country": "DE", "postal": "10115", "city": "Berlin"}).status_code == 200
+    v4 = c.get(f"/api/variants/{made[4]['variant_id']}").json()["version"]
+    assert c.put(f"/api/variants/{made[4]['variant_id']}/start", json={"version": v4, "base": True}).status_code == 200
+
+    svc = api_app.service()
+    ctx, vehicle = svc.ctx(None), svc.vehicle(vid)
+    calls, live, peak = [], [0], [0]
+    lock = threading.Lock()
+    inner = ctx.get_route
+
+    def slow(v, vias):                                                           # każda trasa „czeka na serwer” - sprawdzamy, że czekają naraz
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+            calls.append(1)
+        time.sleep(0.05)
+        try:
+            return inner(v, vias)
+        finally:
+            with lock:
+                live[0] -= 1
+    ctx.get_route = slow
+    svc.recalc()
+    t0 = time.time()
+    fast = svc.fleet(ctx, vehicle, "group", "")
+    elapsed = time.time() - t0
+    svc.recalc()
+    slow_ref = fleet_sequential(svc, ctx, vehicle, "group", "")
+    assert len(fast) == len(slow_ref) == 7 and [x["variant_id"] for x in fast] == [x["variant_id"] for x in slow_ref]
+    assert fast == slow_ref
+    assert peak[0] >= 2 and elapsed < 0.05 * len(calls) / 1.5                    # liczone naraz, nie po kolei
+    assert [x["start"]["source"] for x in fast if x["start"]] == ["vehicle", "prev", "prev", "own", "vehicle", "prev"]
+    assert svc.fleet(ctx, vehicle, "group", "") == fast                            # ciepła lista = ta sama
+    sel = {made[0]["route_id"]: made[0]["variant_id"]}                                   # wybrane warianty też tak samo
+    assert svc.fleet(ctx, vehicle, "group", "", sel) == fleet_sequential(svc, ctx, vehicle, "group", "", sel)
+
+
 def test_sim_foreign_prices_follow_exchange_rate_automatically(sim_client):
     """Zmiana kursu waluty przelicza ceny wczytanych ofert przy kolejnej analizie (bez ponownego wczytania); cena poprawiona ręcznie zostaje."""
     c = sim_client[0]

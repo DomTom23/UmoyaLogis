@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, Calculator, HelpCircle, Inbox, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, SlidersHorizontal, Truck, User, Users } from "lucide-react";
 import { ApiError, api, setApiUser } from "./api";
 import { AccountsDialog, PasswordDialog } from "./AccountsDialog";
@@ -39,6 +39,13 @@ interface Toast { id: number; level: "ok" | "warn" | "err"; text: string; action
 /** Odwrócenie zmiany („Cofnij”): opis do komunikatu i wywołanie przywracające poprzedni stan. */
 interface UndoItem { label: string; run: () => Promise<unknown> }
 type Tab = "lista" | "zlecenia" | "kalendarz" | "mapa";
+
+/** „Odświeżanie…” przy pobieraniu tras. Osobny komponent: gdyby ``App`` czytał ``fleet.isFetching``, każde odpytanie (co 8 s) przerysowywałoby
+ *  całą tabelę dwa razy (start i koniec pobierania) - bez żadnej zmiany danych. */
+function FleetFetching() {
+  const n = useIsFetching({ queryKey: ["fleet"] });
+  return n > 0 ? <span className="small muted">Odświeżanie…</span> : null;
+}
 
 export default function App() {
   const qc = useQueryClient();
@@ -409,7 +416,7 @@ export default function App() {
             </select>
           </label>
           {vehicle && <span className="small muted">Limit {vehicle.max_ldm} LDM / {vehicle.max_weight_t} t · start: {[vehicle.start_country, vehicle.start_postal, vehicle.start_city].filter(Boolean).join(" ") || "—"}</span>}
-          {fleet.isFetching && <span className="small muted">Odświeżanie…</span>}
+          <FleetFetching />
           {fleet.isError && fleet.data && <span className="small neg">Brak połączenia z serwerem - pokazuję ostatnio wczytane dane.</span>}
         </div>
 

@@ -7,6 +7,7 @@ import threading
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from api.fastjson import fast_json
 from ltl.accounts import Accounts
 from ltl.sim_service import AnalysisGone, SimService
 from ltl.storage import InvalidName, NameExists
@@ -164,26 +165,26 @@ def make_router(auth, get_store) -> APIRouter:
 
     @router.post("/parse")
     def parse(b: ParseBody, user: dict | None = Depends(auth)):
-        return sim().parse(fmt_of(b.format, user), b.text, [f.model_dump() for f in b.files], b.drop_no_price, b.keep_history, b.current,
-                       [x.model_dump() for x in b.sources])
+        return fast_json(sim().parse(fmt_of(b.format, user), b.text, [f.model_dump() for f in b.files], b.drop_no_price, b.keep_history, b.current,
+                                     [x.model_dump() for x in b.sources]))
 
 
     @router.post("/analyze")
     def analyze(b: AnalyzeBody, user: dict | None = Depends(auth)):
-        return sim().analyze(fmt_of(b.format, user), b.orders, b.online, b.removed)
+        return fast_json(sim().analyze(fmt_of(b.format, user), b.orders, b.online, b.removed))
 
 
     @router.post("/search")
     def search(b: SearchBody, user: dict | None = Depends(auth)):
         try:
-            return sim().search(b.analysis_id, fmt_of(b.format, user), b.origin, b.start_at, b.banned, b.points)
+            return fast_json(sim().search(b.analysis_id, fmt_of(b.format, user), b.origin, b.start_at, b.banned, b.points))
         except AnalysisGone as e:
             gone(e)
 
     @router.get("/analysis/{aid}/map")
     def variant_map(aid: str, kind: str, key: str):
         try:
-            return sim().variant_map(aid, kind, key)
+            return fast_json(sim().variant_map(aid, kind, key))
         except AnalysisGone as e:
             gone(e)
 

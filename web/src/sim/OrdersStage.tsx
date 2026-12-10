@@ -1,3 +1,4 @@
+import { DebouncedInput } from "../DebouncedInput";
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Download, Info, MapPin, Plus, RefreshCw, RotateCcw, Save, Search, X } from "lucide-react";
 import { simApi } from "../api";
@@ -165,7 +166,7 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
       )}
       <div className="card">
         <div className="offers-filters">
-          <label>Szukaj<input className="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="zleceniodawca, miasto, kod, nr" aria-label="Szukaj zleceń" /></label>
+          <label>Szukaj<DebouncedInput className="search" value={q} onCommit={setQ} placeholder="zleceniodawca, miasto, kod, nr" aria-label="Szukaj zleceń" /></label>
           <label>Zleceniodawca
             <details className="multi"><summary>{clients.length ? `${clients.length} wybranych` : "Wszyscy"}</summary>
               <div className="multi-list">{allClients.map((c) => (

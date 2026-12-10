@@ -21,6 +21,7 @@ from ltl.export import fleet_to_xlsx
 from ltl.accounts import COOKIE, SESSION_DAYS, Accounts, AuthError, owner_of
 from ltl.storage import InvalidName, NameExists, PlanConflict, Store
 from ltl.ws_service import WorkspaceService, jsonable
+from api.fastjson import fast_json
 from api.sim import make_router as make_sim_router
 
 app = FastAPI(title="Symulator tras LTL - Kalkulator API")
@@ -413,7 +414,7 @@ def fleet(vid: int, fmt: str | None = None, selected: str = "", scope: Scope = D
             sel[int(r)] = int(v)
         except ValueError:
             raise HTTPException(422, "selected: trasa:wariant,...")
-    return {"routes": svc.fleet(svc.ctx(fmt), _vehicle(vid), scope.scope, scope.owner, sel)}
+    return fast_json({"routes": svc.fleet(svc.ctx(fmt), _vehicle(vid), scope.scope, scope.owner, sel)})
 
 
 @app.get("/api/vehicles/{vid}/export.xlsx", dependencies=[Depends(auth)])
@@ -532,7 +533,7 @@ def _context(variant_id: int, request: Request):
 def variant(variant_id: int, request: Request, fmt: str | None = None):
     svc = service()
     vrow, route, routes, vehicle = _context(variant_id, request)
-    return svc.variant_sheet(svc.ctx(fmt), vehicle, routes, route, vrow)
+    return fast_json(svc.variant_sheet(svc.ctx(fmt), vehicle, routes, route, vrow))
 
 
 @app.get("/api/routes/{route_id}/compare", dependencies=[Depends(auth)])
@@ -546,19 +547,17 @@ def compare_variants(route_id: int, request: Request, fmt: str | None = None):
     routes = svc.store.list_routes(scope, owner, vid)
     route = next(r for r in routes if r["id"] == route_id)
     vehicle, ctx = _vehicle(vid), svc.ctx(fmt)
-    sheets = []
-    for v in svc.store.list_variants(route_id):
-        vrow = svc.store.get_variant(v["id"])
-        if vrow is not None:
-            sheets.append(svc.variant_sheet(ctx, vehicle, routes, route, vrow))
-    return {"route_id": route_id, "code": route["code"], "active_variant_id": route["active_variant_id"], "variants": sheets}
+    vrows = [r for r in (svc.store.get_variant(v["id"]) for v in svc.store.list_variants(route_id)) if r is not None]
+    prev = svc.prev_end(ctx, vehicle, routes, route)                                    # koniec poprzedniej trasy liczymy raz dla wszystkich wariantów
+    sheets = svc.run_parallel([lambda vrow=vrow: svc.variant_sheet(ctx, vehicle, routes, route, vrow, prev=prev) for vrow in vrows])     # warianty naraz
+    return fast_json({"route_id": route_id, "code": route["code"], "active_variant_id": route["active_variant_id"], "variants": sheets})
 
 
 @app.get("/api/variants/{variant_id}/map", dependencies=[Depends(auth)])
 def variant_map(variant_id: int, request: Request, fmt: str | None = None):
     svc = service()
     vrow, route, routes, vehicle = _context(variant_id, request)
-    return svc.map_data(svc.ctx(fmt), vehicle, vrow, routes, route)
+    return fast_json(svc.map_data(svc.ctx(fmt), vehicle, vrow, routes, route))
 
 
 class OrderEdits(BaseModel):
@@ -751,7 +750,7 @@ def pool(fmt: str | None = None):
     svc = service()
     name = svc.ctx(fmt).fmt
     rows, saved_at = svc.store.get_pool(name)
-    return {"format": name, "saved_at": saved_at, "orders": rows}
+    return fast_json({"format": name, "saved_at": saved_at, "orders": rows})
 
 
 class AddOrders(BaseModel):

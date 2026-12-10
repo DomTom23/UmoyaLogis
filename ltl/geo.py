@@ -142,6 +142,7 @@ class Geocoder:
         self._health: dict[str, list] = {"zippopotam": [0, 0.0, False], "nominatim": [0, 0.0, False]}   # [porażki, wstrzymana do, po wstrzymaniu]
         self._lock = threading.Lock()
         self._nom_lock = threading.Lock()
+        self._save_lock = threading.Lock()            # zapis plików z kilku wątków naraz (równoległe liczenie tras) nie może się przeplatać
         if self.cache_path and self.cache_path.exists():
             try:
                 self._cache = json.loads(self.cache_path.read_text())
@@ -245,6 +246,8 @@ class Geocoder:
 
     def _nominatim_query(self, params: dict) -> Optional[tuple[float, float]]:
         with self._nom_lock:                      # limit Nominatim: 1 zapytanie na sekundę, także między wątkami
+            if not self._service_ok("nominatim"):     # w kolejce czekały inne wątki: jeśli któryś właśnie wstrzymał usługę, nie pytamy na próżno
+                return None
             wait = 1.1 - (time.monotonic() - self._last_nominatim)
             if wait > 0:
                 time.sleep(wait)
@@ -396,6 +399,8 @@ class Geocoder:
     def _reverse_place(self, lat: float, lon: float) -> Optional[str]:
         """Miejscowość dla współrzędnych (Nominatim reverse) - zapasowe źródło, gdy zippopotam nie zna kodu."""
         with self._nom_lock:
+            if not self._service_ok("nominatim"):
+                return None
             wait = 1.1 - (time.monotonic() - self._last_nominatim)
             if wait > 0:
                 time.sleep(wait)
@@ -551,22 +556,29 @@ class Geocoder:
         self.save()
         return stats
 
+    @staticmethod
+    def _write_atomic(path: Path, text: str) -> None:
+        """Zapis przez plik tymczasowy i podmianę: przerwany zapis nie zostawia uciętego pliku z kodami."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{threading.get_ident()}.tmp")
+        tmp.write_text(text)
+        os.replace(tmp, path)
+
     def save(self) -> None:
-        npath = self._names_path()
-        if npath and self._names_dirty:
-            try:
-                npath.parent.mkdir(parents=True, exist_ok=True)
-                npath.write_text(json.dumps(self._names, ensure_ascii=False))
-                self._names_dirty = False
-            except OSError:
-                pass
-        if self.cache_path and self._dirty:
-            try:
-                self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-                self.cache_path.write_text(json.dumps(self._cache))
-                self._dirty = False
-            except OSError:
-                pass
+        with self._save_lock:
+            npath = self._names_path()
+            if npath and self._names_dirty:
+                try:
+                    self._names_dirty = False
+                    self._write_atomic(npath, json.dumps(dict(self._names), ensure_ascii=False))
+                except OSError:
+                    self._names_dirty = True
+            if self.cache_path and self._dirty:
+                try:
+                    self._dirty = False
+                    self._write_atomic(self.cache_path, json.dumps(dict(self._cache)))
+                except OSError:
+                    self._dirty = True
 
 
 def add_coordinates(df: pd.DataFrame, geocoder: Geocoder) -> pd.DataFrame:

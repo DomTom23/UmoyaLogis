@@ -1650,6 +1650,35 @@ def test_geocoder_network_errors_are_not_permanent(monkeypatch):
     assert g._service_ok("zippopotam")
 
 
+def test_geocoder_paused_nominatim_is_not_queried_by_threads_waiting_in_the_queue(monkeypatch, tmp_path):
+    """Równoległe liczenie tras: wątki czekające w kolejce do Nominatim po wstrzymaniu usługi nie wysyłają już zapytań (po 1,1 s każde, na próżno);
+    zapis plików z kodami z wielu wątków naraz zostaje spójny."""
+    import json
+    import threading
+    import time
+    import urllib.request
+    from ltl.geo import Geocoder
+    g = Geocoder(online=True, cache_path=tmp_path / "geo.json")
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(1)
+        raise AssertionError("usługa wstrzymana - nie wolno pytać")
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    g._health["nominatim"][1] = time.monotonic() + 60
+    t0 = time.monotonic()
+    assert g._nominatim_query({"postalcode": "1", "countrycodes": "de"}) is None
+    assert g._reverse_place(52.5, 13.4) is None
+    assert not calls and time.monotonic() - t0 < 0.5
+    for i in range(40):                                      # wiele wątków zapisuje cache naraz
+        g._cache[f"DE|{i:05d}"] = [50.0 + i / 100, 10.0, "x"]
+    g._dirty = True
+    ths = [threading.Thread(target=g.save) for _ in range(8)]
+    [t.start() for t in ths]
+    [t.join() for t in ths]
+    assert len(json.loads((tmp_path / "geo.json").read_text())) == 40 and not list(tmp_path.glob("*.tmp"))
+
+
 def test_geocoder_prefix_guess_miss_cache_manual_and_legacy(monkeypatch):
     from ltl.geo import Geocoder
     log = []

@@ -1,3 +1,4 @@
+import { DebouncedInput } from "./DebouncedInput";
 import { useEffect, useMemo, useState } from "react";
 import { X } from "lucide-react";
 import { api } from "./api";
@@ -61,7 +62,7 @@ export function AddDialog({ routes, fmt, defaultRouteId, onClose, onSubmit }: Pr
         </div>
         {tab === "pool" ? (
           <>
-            <input className="search" placeholder="Szukaj (nr, zleceniodawca, kod, miasto)" value={q} onChange={(e) => setQ(e.target.value)} />
+            <DebouncedInput className="search" placeholder="Szukaj (nr, zleceniodawca, kod, miasto)" value={q} onCommit={setQ} />
             {pool && pool.length === 0 && <p className="muted small">Brak zleceń. Wczytaj oferty i wyszukaj doładunki w Symulatorze - lista pojawi się tu sama{savedAt ? "" : "."}</p>}
             {savedAt && <p className="small muted">Pula z wyszukiwania w Symulatorze: {savedAt.replace("T", " ")}</p>}
             <div className="pool-list">

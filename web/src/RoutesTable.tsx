@@ -1,3 +1,4 @@
+import { DebouncedInput } from "./DebouncedInput";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import {
   ColumnDef, ColumnFiltersState, ExpandedState, PaginationState, SortingState, VisibilityState,
@@ -153,8 +154,8 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify, dnd }
         <div className="toolbar">
           <div className="filter global" title="Szukaj w całej tabeli (skrót: /)">
             <Search size={13} />
-            <input id="global-search" placeholder="Szukaj w trasach i zleceniach…" aria-label="Szukaj w trasach i zleceniach" value={globalFilter}
-                   onChange={(e) => { setGlobalFilter(e.target.value); setPagination((p) => ({ ...p, pageIndex: 0 })); }} />
+            <DebouncedInput id="global-search" placeholder="Szukaj w trasach i zleceniach…" aria-label="Szukaj w trasach i zleceniach" value={globalFilter}
+                            onCommit={(v) => { setGlobalFilter(v); setPagination((p) => ({ ...p, pageIndex: 0 })); }} />
           </div>
           <span className="sep" />
           <span className="small">Widok</span>
@@ -236,7 +237,7 @@ export function RoutesTable({ rows, onOpen, rowMenu, onExportXlsx, notify, dnd }
                   {/* wąskie kolumny: bez ikon w polu filtra (inaczej placeholder jest ucięty); sortuje klik w nagłówek */}
                   <div className={`filter ${h.getSize() < 140 ? "narrow" : ""}`}>
                     {h.getSize() >= 140 && <Search size={13} />}
-                    <input placeholder={h.getSize() < 140 ? "Filtr" : "Wszystko"} value={(h.column.getFilterValue() as string) ?? ""} onChange={(e) => h.column.setFilterValue(e.target.value || undefined)} />
+                    <DebouncedInput placeholder={h.getSize() < 140 ? "Filtr" : "Wszystko"} value={(h.column.getFilterValue() as string) ?? ""} onCommit={(v) => h.column.setFilterValue(v || undefined)} />
                     {h.getSize() >= 140 && (
                       <button className={`sort ${h.column.getIsSorted() ? "on" : ""}`} title="Sortuj" onClick={h.column.getToggleSortingHandler()}>
                         <ArrowDownUp size={13} />

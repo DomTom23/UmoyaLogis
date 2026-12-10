@@ -145,6 +145,17 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   od razu przez `PATCH .../orders/{id}/data` (`ctx.onEditData`: serwer ustala położenie od nowa, czyści punkty pośrednie, trasa się przelicza; „Cofnij” przywraca poprzednie wartości); w Symulatorze
   kody (kraj, kod, miejscowość) edytuje się w tabeli zleceń (`onEditMany` = jedna zmiana, jedno przeliczenie). Testy: `tests/e2e/test_route_tools.py`, `tests/test_ltl.py` (`route_order_*`), `tests/test_api.py` (`optimize_stops`, `suggest_orders`).
 
+- **Wydajność (przegląd)**: zimna lista tras auta (`WorkspaceService.fleet`) liczy trasy **równolegle** (`run_parallel`, `FLEET_WORKERS` = 8): start każdej trasy wynika tylko z planów poprzednich
+  (`_end_info`: koniec trasy z `route_sheet.end_of` + `ws_eval.end_point`, pamięć `_end_cache`; trasa bez zleceń nie przesuwa startu), więc arkusze nie czekają na siebie; pulę wątków pomija się, gdy wszystko
+  jest w pamięci (odpytywanie co 8 s). Łączną liczbę zapytań do Valhalli ogranicza `routing._REQUESTS` (domyślnie 8, zmienna `LTL_ROUTE_CONCURRENCY` - lokalna Valhalla w Dockerze zniesie więcej niż publiczna).
+  Wynik ma być identyczny z liczeniem po kolei - pilnuje tego `test_fleet_parallel_matches_sequential_reference` (wzorzec `tests/ref_fleet.py`). Tak samo równolegle: kandydaci „Optymalizuj trasę”
+  (`optimize_stops`, wybór jak po kolei) i warianty w `/compare`. Plan (głęboka kopia) powstaje tylko przy chybieniu pamięci arkuszy; `WsCtx.sig` liczony raz. **Geokoder**: `save()` jest pod blokadą
+  i zapisuje atomowo (wiele wątków), a wątki czekające w kolejce do Nominatim nie pytają, gdy usługę ktoś już wstrzymał. Pomiar (atrapa Valhalli z opóźnieniem 150 ms/zapytanie, 20 tras x 4 zlecenia): zimna lista
+  25,9 s -> 9,3 s, ciepła 82 -> ok. 40 ms. **JSON**: ciężkie odpowiedzi (`/fleet`, `/variants/{id}`, `/compare`, `/map`, `/pool`, Symulator `parse/analyze/search/map`) zwracaj przez `api/fastjson.fast_json` -
+  dane z usług są już typami JSON, a `jsonable_encoder` FastAPI kosztował ok. 5x więcej niż sam zapis (przy typie spoza JSON helper wraca do zwykłej drogi, wynik ten sam). **Front**: `App` nie może czytać
+  `fleet.isFetching` (każde odpytanie przerysowywało całą tabelę dwa razy: ok. 1500 mutacji DOM i długie zadania co 8 s) - wskaźnik „Odświeżanie…” to osobny `FleetFetching` (`useIsFetching`); pola filtrów
+  i wyszukiwania w dużych tabelach to `DebouncedInput` (tekst od razu, filtr po 180 ms przerwy, Enter/blur od razu) - bez tego każdy znak przeliczał i przerysowywał całą tabelę (ok. 100 ms).
+
 ## Struktura
 - `app.py` - tylko router: logowanie kontami (`ltl.accounts`), CSS i jedna strona (`st.navigation` z ukrytym menu). Nie dodawaj tu logiki.
 - `calculator.py` - strona **Symulator** (wyszukiwanie doładunków, etapy 1-4 w zakładkach; etap 4 „Warianty i trasa" to ranking + mapa

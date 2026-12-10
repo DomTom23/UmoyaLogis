@@ -234,7 +234,15 @@ _LEG_CACHE = LRUCache(4000)
 _NO_EXCLUDE: set = set()      # serwery, które odrzuciły opcję exclude_polygons
 _LOCK = threading.Lock()
 LEG_WORKERS = 4                                  # tyle odcinków jednej trasy liczymy naraz
-_REQUESTS = threading.BoundedSemaphore(8)        # łącznie nie więcej niż 8 zapytań do serwera tras jednocześnie
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, "") or default))
+    except ValueError:
+        return default
+
+
+_MAX_REQUESTS = _env_int("LTL_ROUTE_CONCURRENCY", 8)      # lokalna Valhalla w Dockerze zniesie więcej niż publiczna
+_REQUESTS = threading.BoundedSemaphore(_MAX_REQUESTS)        # łącznie tyle zapytań do serwera tras jednocześnie (domyślnie 8)
 
 
 def _parse_valhalla_leg(leg: dict) -> Leg:

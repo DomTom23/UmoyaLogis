@@ -1,3 +1,4 @@
+import { DebouncedInput } from "./DebouncedInput";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, GripVertical, Plus, RotateCcw } from "lucide-react";
@@ -134,7 +135,7 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
           wg reguł z Symulatora; najedź na cenę, aby zobaczyć opis. Po dodaniu do trasy zlecenie zachowuje oznaczenie, dopóki nie wpiszesz ceny ręcznie.</div>
       )}
       <div className="offers-filters">
-        <input className="search" placeholder="Szukaj: nr, klient, kod, miasto" value={f.q} onChange={(e) => set("q", e.target.value)} />
+        <DebouncedInput className="search" placeholder="Szukaj: nr, klient, kod, miasto" value={f.q} onCommit={(v) => set("q", v)} />
         <label>Załadunek<select value={f.fromCountry} onChange={(e) => set("fromCountry", e.target.value)}><option value="">wszystkie</option>
           {countries.from.map((c) => <option key={c}>{c}</option>)}</select></label>
         <label>Rozładunek<select value={f.toCountry} onChange={(e) => set("toCountry", e.target.value)}><option value="">wszystkie</option>
