@@ -2139,6 +2139,40 @@ def test_route_cache_does_not_keep_partially_failed_routes_and_post_retries(monk
     assert R._post("http://x", {}) == {"ok": True} and len(seen) == 3
 
 
+def test_post_retries_transient_dns_failure_and_names_the_host_when_it_persists(monkeypatch):
+    """„Temporary failure in name resolution” (chwilowy DNS kontenera) jest ponawiane; trwały brak DNS daje komunikat z nazwą hosta i podpowiedzią."""
+    import io, socket, urllib.error
+    from ltl import routing as R
+    seen = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def flaky(req, timeout=0):
+        seen.append(1)
+        if len(seen) < 3:
+            raise urllib.error.URLError(socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution"))
+        return Resp(b'{"ok": true}')
+    monkeypatch.setattr(R.urllib.request, "urlopen", flaky)
+    monkeypatch.setattr(R.time, "sleep", lambda s: None)
+    assert R._post("https://valhalla1.openstreetmap.de/route", {}) == {"ok": True} and len(seen) == 3          # dwie chwilowe awarie DNS, trzecia próba działa
+
+    seen.clear()
+    monkeypatch.setattr(R.urllib.request, "urlopen", lambda req, timeout=0: (seen.append(1), (_ for _ in ()).throw(
+        urllib.error.URLError(socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution"))))[1])
+    with pytest.raises(R.RoutingError) as e:
+        R._post("http://valhalla:8002/route", {})
+    assert len(seen) == 3 and "valhalla" in str(e.value) and "Temporary failure in name resolution" in str(e.value) and "VALHALLA_URL" in str(e.value)
+
+    seen.clear()                                                                                              # nieznany host (EAI_NONAME) to błąd stały: bez ponawiania
+    monkeypatch.setattr(R.urllib.request, "urlopen", lambda req, timeout=0: (seen.append(1), (_ for _ in ()).throw(
+        urllib.error.URLError(socket.gaierror(socket.EAI_NONAME, "Name or service not known"))))[1])
+    with pytest.raises(R.RoutingError):
+        R._post("http://zly-host:8002/route", {})
+    assert len(seen) == 1
+
+
 def test_valhalla_442_ladder_snaps_to_main_roads_then_drops_truck_limits(monkeypatch):
     """HTTP 442 „No path could be found" (start na wiejskiej drodze z limitem dla ciężarówek): kolejne próby przyciągają punkty do dróg
     głównych, a na końcu pomijają ograniczenia pojazdu - z uwagą dla użytkownika, co uproszczono."""

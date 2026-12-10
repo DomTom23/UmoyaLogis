@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import threading
 import time
 from collections import OrderedDict
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -157,7 +159,17 @@ def _post(url: str, payload: dict, headers: dict | None = None, timeout: float =
                 continue
             too_long = "max distance" in detail or '"error_code":154' in detail.replace(" ", "")
             raise RoutingHTTPError(f"HTTP {e.code}: {detail}", too_long) from e
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        except urllib.error.URLError as e:
+            if isinstance(e.reason, socket.gaierror):
+                # „Temporary failure in name resolution” (EAI_AGAIN) bywa chwilowe (DNS Dockera, wiele zapytań naraz) - krótka przerwa i ponowna próba
+                if attempt < 2 and e.reason.errno == socket.EAI_AGAIN:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                host = urllib.parse.urlparse(url).hostname or url
+                raise RoutingError(f"nie można znaleźć serwera tras {host} ({e.reason}) - sprawdź DNS i internet w kontenerze albo adres serwera tras "
+                                   f"(VALHALLA_URL / ustawienie „Adres Valhalli”)") from e
+            raise RoutingError(str(e)) from e
+        except (OSError, ValueError) as e:
             raise RoutingError(str(e)) from e
 
 

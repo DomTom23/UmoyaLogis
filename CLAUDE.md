@@ -109,7 +109,7 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
 - **Linia przerywana na mapie** = odcinek, którego Valhalla nie wyznaczyła (`straight_legs`); powód widać nad mapą w edytorze i w panelu trasy
   (`map_data.error`). `routing._post_snap` po HTTP 400 (typowo 442 „No path could be found" - punkt na wiejskiej drodze z limitem dla
   ciężarówek) próbuje: radius 2 km -> przyciągnięcie do dróg min. tertiary (5 km) -> to samo bez wymiarów/wagi pojazdu; użyta uproszczona
-  próba trafia do `Leg.note` / `RouteResult.notes` i jest pokazywana użytkownikowi. Chwilowe 429/502/503/504 są ponawiane; trasy z odcinkami
+  próba trafia do `Leg.note` / `RouteResult.notes` i jest pokazywana użytkownikowi. Chwilowe 429/502/503/504 oraz chwilowy błąd DNS („Temporary failure in name resolution”, `EAI_AGAIN`) są ponawiane (3 próby); trwały brak DNS daje komunikat z nazwą hosta i podpowiedzią (DNS kontenera / `VALHALLA_URL`); trasy z odcinkami
   liczonymi linią prostą nie zostają w pamięci podręcznej (30 s, arkusze wcale).
 - **Kody pocztowe i współrzędne**: `Geocoder.locate` (kolejność): ręczny wpis (`[lat, lon, "m"]` w cache) -> lokalna baza `ltl/postal.py`
   (`PostalDB`, plik `postal_codes.db` obok bazy; budowa `scripts/build_postal_db.py` z GeoNames, `deploy/update_postal_codes.ps1`, start kontenera buduje ją
