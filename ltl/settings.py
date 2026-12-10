@@ -178,9 +178,9 @@ def settings_ui(admin: bool = True) -> list[dict]:
                    "dostaje cenę = stawka × LDM wg reguły dla kraju załadunku lub rozładunku i trafia do wariantów tylko, gdy ta cena "
                    "osiąga minimum."),
              _num("s_estratio", "Maks. przychód z szacunku / koszt zlecenia", 0.1,
-                  "Cena szacunkowa jest używana tylko, gdy nie przekracza tylu razy kosztów samego zlecenia (dystans, paliwo, myto, "
-                  "dni pracy). 2,0 = koszt musi stanowić ponad 50% przychodu; droższy szacunek jest odrzucany jak brak ceny. "
-                  "Nie dotyczy cen z ofert. 0 = bez limitu."),
+                  "Cena szacunkowa jest używana tylko, gdy nie przekracza tylu razy kosztów samego zlecenia: paliwo + dni pracy + opłaty "
+                  "drogowe za jego dystans (bez przepraw: promu, Eurotunelu i płatnych tuneli). 2,0 = koszt musi stanowić co najmniej 50% "
+                  "przychodu; droższy szacunek jest odrzucany jak brak ceny. Nie dotyczy cen z ofert. 0 = bez limitu."),
              _bool("s_sh_on", "Osobne szacowanie krótkich tras", "Ładunek LTL bez ceny na trasie do podanej odległości dostaje stałą cenę zależną od LDM "
                    "(poniżej) zamiast stawki za LDM wg kraju. Dalsze trasy są szacowane regułami krajów jak dotąd. Dystans bierzemy z oferty, a gdy go nie ma - "
                    "szacujemy z położenia kodów pocztowych. Ładunek poniżej dolnej granicy LDM i FTL nie podpadają pod tę regułę."),

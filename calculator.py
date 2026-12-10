@@ -253,9 +253,9 @@ with st.sidebar:
                                    "cenę = stawka × LDM wg reguły dla kraju załadunku lub rozładunku i trafia do wariantów "
                                    "tylko, gdy ta cena osiąga minimum.")
         est_ratio = st.number_input("Maks. przychód z szacunku / koszt zlecenia", 0.0, 10.0, step=0.1, key="s_estratio",
-                                    help="Cena szacunkowa jest używana tylko, gdy nie przekracza tylu razy kosztów samego zlecenia "
-                                         "(dystans, paliwo, myto, dni pracy). 2,0 = koszt musi stanowić ponad 50% przychodu; "
-                                         "droższy szacunek jest odrzucany jak brak ceny. Nie dotyczy cen z ofert. 0 = bez limitu.")
+                                    help="Cena szacunkowa jest używana tylko, gdy nie przekracza tylu razy kosztów samego zlecenia: paliwo + dni pracy + "
+                                         "opłaty drogowe za jego dystans (bez przepraw: promu, Eurotunelu i płatnych tuneli). 2,0 = koszt musi stanowić "
+                                         "co najmniej 50% przychodu; droższy szacunek jest odrzucany jak brak ceny. Nie dotyczy cen z ofert. 0 = bez limitu.")
         st.markdown("**Krótkie trasy** (osobne szacowanie)")
         st.checkbox("Osobne szacowanie krótkich tras", key="s_sh_on",
                     help="Ładunek LTL bez ceny na trasie do podanej odległości dostaje stałą cenę zależną od LDM zamiast stawki za LDM wg kraju. "

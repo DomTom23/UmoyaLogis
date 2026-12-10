@@ -23,6 +23,20 @@ def mark_duplicates(orders: pd.DataFrame, dup_of: dict) -> pd.DataFrame:
     return orders
 
 
+def dup_priority(orders: pd.DataFrame) -> pd.Series:
+    """Która z zduplikowanych ofert zostaje (im wyżej, tym lepsza): oferta niewykluczona > wykluczona; wśród nich **oferta z ceną z giełdy
+    wygrywa z ceną szacunkową** (szacunek to tylko domysł - nie może wyprzeć prawdziwej ceny ani zabrać jej miejsca, a potem sam wypaść
+    przez filtr kosztów); dalej decyduje wyższa cena."""
+    alive = (orders["exclusion"] == "").astype(float) * 1e10
+    offered = (orders["price_kind"] == "oferta").astype(float) * 1e9
+    return alive + offered + orders["price_used_eur"].fillna(0.0)
+
+
+def distance_used(orders: pd.DataFrame) -> pd.Series:
+    """Dystans zlecenia do kosztów i filtra szacunku: z oferty, a gdy go nie ma (puste albo 0 km) - szacunek z położenia kodów."""
+    return orders["distance_km"].where(orders["distance_km"] > 0).fillna(orders["distance_est_km"])
+
+
 def classify_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet: FleetProfile,
                     dup_params: DupParams, short: ShortRule | None = None) -> pd.DataFrame:
     """Ceny (z oferty / szacunkowe), kwalifikacja do naszego zestawu i duplikaty po kodach pocztowych.
@@ -33,8 +47,7 @@ def classify_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, flee
     fleet_why = check_eligibility(orders, fleet)
     orders["exclusion"] = [w or ("bez ceny: " + note if kind == "brak" else "")
                            for w, kind, note in zip(fleet_why, orders["price_kind"], orders["price_note"])]
-    prio = (orders["exclusion"] == "").astype(float) * 1e9 + orders["price_used_eur"].fillna(0.0)
-    return mark_duplicates(orders, find_duplicates(orders, prio, dup_params))
+    return mark_duplicates(orders, find_duplicates(orders, dup_priority(orders), dup_params))
 
 
 GEO_DUP_COLUMNS = ["id", "start_lat", "start_lon", "end_lat", "end_lon", "start_geo", "end_geo",
@@ -77,9 +90,9 @@ def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet
     orders["distance_est_km"] = est.round(0)
     if cand.any():
         orders = apply_short_rule_by_distance(orders, cand, short)
-    dist_used = orders["distance_km"].fillna(orders["distance_est_km"])
+    dist_used = distance_used(orders)
     orders = limit_estimates_by_cost(orders, dist_used, cost, est_ratio)
-    prio = (orders["exclusion"] == "").astype(float) * 1e9 + orders["price_used_eur"].fillna(0.0)
+    prio = dup_priority(orders)
     use = orders["exclusion"] == ""
     geo_dup = (geo_dups or geo_duplicates)(orders[use], prio[use], dup_params)
     if geo_dup:

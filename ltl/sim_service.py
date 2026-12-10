@@ -298,8 +298,8 @@ class SimService:
         geocoder = Geocoder(online=online)
         orders, use, geo_stats = analyze_orders(df, p.rules, p.use_est, p.fleet, p.dup, p.cost, p.est_ratio, geocoder, short=p.short)
         opt_orders = orders[use].assign(price_eur=orders.loc[use, "price_used_eur"])
-        if not opt_orders.empty:
-            self.store.save_pool(name, opt_orders)               # Kalkulator dodaje stąd zlecenia do tras
+        self.store.save_pool(name, opt_orders)                   # Kalkulator dodaje stąd zlecenia do tras; pula to zawsze ostatnia analiza (także pusta,
+                                                                  # inaczej w Kalkulatorze zostawały zlecenia, które po zmianie ustawień już nie przechodzą)
         reasons: dict[str, int] = {}
         for why in orders.loc[~use, "exclusion"]:
             for r in why.split(", "):

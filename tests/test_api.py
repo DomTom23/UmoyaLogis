@@ -477,6 +477,26 @@ def test_sim_parse_analyze_search_flow(sim_client):
     assert c.post("/api/sim/analyze", json={"orders": []}).json()["analysis_id"] is None
 
 
+def test_sim_estimate_cost_limit_and_pool_follow_the_latest_analysis(sim_client):
+    """Cena szacunkowa ponad limit x (paliwo + dni pracy + myto) nie wchodzi do zestawu ani do puli Kalkulatora; pula zawsze odpowiada ostatniej analizie,
+    także gdy żadne zlecenie już nie przechodzi (wcześniej zostawały w niej zlecenia sprzed zmiany ustawień)."""
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False, "s_estratio": 2.0}})
+    nopr = {"id": "E1", "source": "Timocom", "client": "Alfa", "weight_t": 3.0, "load_date": "2026-12-10", "unload_date": "2026-12-12", "status": "Do negocjacji",
+            "start_country": "DE", "start_postal": "10115", "end_country": "FR", "end_postal": "75001", "ldm": 8.0, "price_eur": None, "distance_km": 1050}
+    an = c.post("/api/sim/analyze", json={"orders": [nopr], "online": False}).json()
+    o = an["orders"][0]
+    assert o["price_kind"] == "szacunek" and o["exclusion"] == "" and {x["id"] for x in c.get("/api/pool").json()["orders"]} == {"E1"}
+    c.put("/api/sim/settings", json={"values": {"s_estratio": 0.5}})                      # szacunek ponad 0,5 x koszt: odpada
+    an = c.post("/api/sim/analyze", json={"orders": [nopr], "online": False}).json()
+    o = an["orders"][0]
+    assert o["price_kind"] == "brak" and "ponad 0,5 x koszt zlecenia" in o["exclusion"] and "paliwo" in o["exclusion"] and "myto" in o["exclusion"]
+    assert an["summary"]["used"] == 0 and c.get("/api/pool").json()["orders"] == []     # pula nie trzyma starego wyniku
+    c.put("/api/sim/settings", json={"values": {"s_estratio": 2.0}})
+    c.post("/api/sim/analyze", json={"orders": [nopr], "online": False})
+    assert {x["id"] for x in c.get("/api/pool").json()["orders"]} == {"E1"}
+
+
 def test_sim_workspace_persists_per_format_and_tables(sim_client):
     c = sim_client[0]
     assert c.get("/api/sim/workspace").json() == {}                           # nic jeszcze nie wczytano

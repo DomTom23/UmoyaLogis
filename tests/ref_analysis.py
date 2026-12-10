@@ -4,7 +4,7 @@ import pandas as pd
 
 from ltl.costs import profit
 from ltl.geo import ROAD_FACTOR, add_coordinates, haversine_km
-from ltl.pipeline import classify_orders, geo_duplicates, mark_duplicates
+from ltl.pipeline import classify_orders, dup_priority, distance_used, geo_duplicates, mark_duplicates
 from ltl.pricing import limit_estimates_by_cost
 
 
@@ -25,9 +25,9 @@ def reference_analysis(orders, price_rules, use_est, fleet, dup_params, cost, es
     orders["geo_precise"] = orders["geo_precise"].fillna(True).astype(bool)
     est = haversine_km(orders.start_lat, orders.start_lon, orders.end_lat, orders.end_lon) * ROAD_FACTOR
     orders["distance_est_km"] = est.round(0)
-    dist_used = orders["distance_km"].fillna(orders["distance_est_km"])
+    dist_used = distance_used(orders)                  # celowa zmiana względem dawnego kodu: dystans 0 km = brak dystansu (szacunek z położenia)
     orders = limit_estimates_by_cost(orders, dist_used, cost, est_ratio)
-    prio = (orders["exclusion"] == "").astype(float) * 1e9 + orders["price_used_eur"].fillna(0.0)
+    prio = dup_priority(orders)                        # celowa zmiana: oferta z ceną wygrywa w duplikatach z szacunkiem
     use = orders["exclusion"] == ""
     geo_dup = geo_duplicates(orders[use], prio[use], dup_params)
     if geo_dup:

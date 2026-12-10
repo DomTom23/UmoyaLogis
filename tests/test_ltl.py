@@ -2565,11 +2565,106 @@ def test_cena_szacunkowa_tylko_gdy_przychod_nie_wiekszy_niz_2x_koszt():
         "price_note": [""] * 5, "exclusion": ["", "", "", "FTL", ""]})
     dist = pd.Series([500, 500, 500, 500, float("nan")])
     out = limit_estimates_by_cost(df, dist, cost, 2.0)
-    assert out.price_kind.tolist() == ["szacunek", "brak", "oferta", "szacunek", "szacunek"]     # A ok, B za drogi, C z oferty,
-    assert out.exclusion.tolist()[1].startswith("bez ceny: szacunek") and pd.isna(out.price_used_eur[1])   # D już wykluczony, E bez dystansu
+    assert out.price_kind.tolist() == ["szacunek", "brak", "oferta", "szacunek", "brak"]         # A ok, B za drogi, C z oferty, D już wykluczony,
+    assert out.exclusion.tolist()[1].startswith("bez ceny: szacunek") and pd.isna(out.price_used_eur[1])   # E: szacunku bez dystansu nie da się sprawdzić
+    assert "bez znanego dystansu" in out.exclusion.tolist()[4] and pd.isna(out.price_used_eur[4])
     assert out.exclusion.tolist()[3] == "FTL" and out.exclusion.tolist()[0] == ""
     assert limit_estimates_by_cost(df, dist, cost, 0).equals(df)                                # 0 = filtr wyłączony
-    assert limit_estimates_by_cost(df, dist, cost, 3.0).price_kind.tolist() == df.price_kind.tolist()   # luźniejszy limit przepuszcza
+    assert limit_estimates_by_cost(df, dist.fillna(500), cost, 3.0).price_kind.tolist() == df.price_kind.tolist()   # luźniejszy limit przepuszcza
+
+
+def test_estimate_limit_counts_fuel_work_days_and_tolls_but_not_crossings_and_explains_itself():
+    """Koszt do filtra to paliwo + dni pracy + opłaty drogowe; przeprawy (Eurotunel/prom, płatne tunele) go nie podnoszą. Odrzucony szacunek ma rozbicie kosztu."""
+    from ltl.costs import CostParams, operating_cost
+    from ltl.pricing import limit_estimates_by_cost
+    plain = CostParams()
+    with_fees = CostParams(channel_crossing_eur=900.0, alpine_tunnel_eur=900.0)
+    c = operating_cost(800, 2, plain)
+    assert abs(c["total"] - (c["fuel"] + c["labor"] + c["tolls"])) < 1e-9 and c["total"] == operating_cost(800, 2, with_fees)["total"]
+    price = 2.0 * c["total"] + 1.0                                                              # tuż nad granicą 2 x koszt
+    df = pd.DataFrame({"price_used_eur": [price, 2.0 * c["total"]], "price_kind": ["szacunek"] * 2, "price_note": ["", ""], "exclusion": ["", ""]})
+    for cost in (plain, with_fees):                                                              # opłaty za przeprawy nie rozluźniają filtra
+        out = limit_estimates_by_cost(df, pd.Series([800.0, 800.0]), cost, 2.0)
+        assert out.price_kind.tolist() == ["brak", "szacunek"]                                   # dokładnie 2 x koszt jeszcze przechodzi, powyżej nie
+    why = out.exclusion.iloc[0]
+    assert "ponad 2 x koszt zlecenia" in why and f"paliwo {c['fuel']:.0f}" in why and f"praca {c['labor']:.0f}" in why and f"myto {c['tolls']:.0f}" in why
+
+
+def test_offer_price_beats_estimate_in_duplicates_so_a_dropped_estimate_cannot_take_its_place():
+    """Ta sama oferta z dwóch giełd: z ceną i bez ceny (szacunek). Prawdziwa cena zostaje, szacunek jest duplikatem - także wtedy, gdy szacunek jest wyższy
+    (wcześniej wygrywał domysł, a gdy filtr kosztów go odrzucił, znikały oba zlecenia)."""
+    from ltl.costs import CostParams
+    from ltl.duplicates import DupParams
+    from ltl.eligibility import FleetProfile
+    from ltl.pipeline import analyze_orders
+    base = dict(source="T", client="K", start_country="DE", start_postal="20095", start_city="", end_country="FR", end_postal="75001", end_city="",
+                load_date=None, unload_date=None, weight_t=5.0, ldm=12.0, distance_km=300.0, load_type="LTL", vehicles="z naczepą", body="",
+                extras="", description="", status="OK", defaults_used="")
+    df = pd.DataFrame([dict(base, id="A", price_eur=None), dict(base, id="B", price_eur=250.0)])
+    for ratio in (0.0, 2.0):                                                                    # bez filtra kosztów i z filtrem (12 LDM x stawka: szacunek ponad 2 x koszt 300 km)
+        got, use, _ = analyze_orders(df.copy(), DEFAULT_RULES, True, FleetProfile(), DupParams(), CostParams(), ratio, _StubGeo())
+        by = got.set_index("id")
+        assert by.at["B", "price_kind"] == "oferta" and by.at["B", "exclusion"] == "" and use[got.id == "B"].all()
+        assert by.at["A", "exclusion"].endswith("duplikat B") and not use[got.id == "A"].any()
+
+
+def test_estimate_filter_uses_estimated_distance_when_offer_distance_is_zero():
+    """Dystans 0 km z oferty (np. z edytora tabeli) to brak dystansu: filtr kosztów liczy wtedy z położenia kodów, a nie przepuszcza szacunku."""
+    from ltl.costs import CostParams
+    from ltl.duplicates import DupParams
+    from ltl.eligibility import FleetProfile
+    from ltl.pipeline import analyze_orders
+    base = dict(source="T", client="K", start_country="DE", start_postal="20095", start_city="", end_country="FR", end_postal="75001", end_city="",
+                load_date=None, unload_date=None, weight_t=5.0, ldm=8.0, load_type="LTL", vehicles="z naczepą", body="", extras="", description="",
+                status="OK", defaults_used="", price_eur=None)
+    cheap = CostParams(day_cost_eur=1.0, fuel_price_eur=0.01, toll_eur_per_km=0.0)             # koszt podróży prawie zero: każdy szacunek jest ponad limit
+
+    def run(dist, cost):
+        got, use, _ = analyze_orders(pd.DataFrame([dict(base, id="A", distance_km=dist)]), DEFAULT_RULES, True, FleetProfile(), DupParams(enabled=False),
+                                     cost, 2.0, _StubGeo())
+        return got.iloc[0], bool(use.iloc[0])
+    for dist in (float("nan"), 0.0):
+        row, used = run(dist, cheap)
+        assert not used and row["price_kind"] == "brak" and "ponad 2 x koszt zlecenia" in row["exclusion"]       # 0 km nie omija filtra
+        row, used = run(dist, CostParams())
+        assert used and row["price_kind"] == "szacunek" and row["price_used_eur"] == 8.0 * 200.0               # zwykłe koszty: szacunek mieści się w limicie
+    assert run(float("nan"), cheap)[0]["exclusion"] == run(0.0, cheap)[0]["exclusion"]                           # 0 km = brak dystansu
+
+
+def test_no_estimated_price_above_the_cost_limit_ever_reaches_the_variants_random_orders():
+    """Przegląd filtra: na losowych zleceniach (dystans z oferty, zero, brak; różne LDM i kraje) żadne zlecenie z ceną szacunkową ponad limit
+    x (paliwo + dni pracy + myto) nie zostaje w zestawie do wariantów, a oferty z ceną nie są tym filtrem ruszane."""
+    import random
+    from ltl.costs import CostParams, operating_cost
+    from ltl.duplicates import DupParams
+    from ltl.eligibility import FleetProfile
+    from ltl.pipeline import analyze_orders, distance_used
+    from ltl.pricing import ShortRule
+    rnd = random.Random(7)
+    countries = ["DE", "FR", "IT", "PL", "NL", "BE", "CZ", "AT", "ES", "GB"]
+    rows = []
+    for i in range(300):
+        a, b = rnd.sample(countries, 2)
+        rows.append(dict(id=f"R{i}", source="T", client=f"K{i % 20}", start_country=a, start_postal=f"{rnd.randint(10, 99)}{rnd.randint(100, 999)}", start_city="",
+                         end_country=b, end_postal=f"{rnd.randint(10, 99)}{rnd.randint(100, 999)}", end_city="", load_date=None, unload_date=None,
+                         weight_t=round(rnd.uniform(1, 12), 1), ldm=round(rnd.uniform(0.5, 13), 1),
+                         distance_km=rnd.choice([float("nan"), 0.0, float(rnd.randint(30, 400)), float(rnd.randint(400, 2400))]),
+                         price_eur=float("nan") if rnd.random() < 0.7 else float(rnd.randint(150, 2800)), load_type="LTL", vehicles="z naczepą",
+                         body="", extras="", description="", status="OK", defaults_used=""))
+    df = pd.DataFrame(rows)
+    cost = CostParams()
+    for ratio in (2.0, 1.0, 3.0):
+        got, use, _ = analyze_orders(df.copy(), DEFAULT_RULES, True, FleetProfile(), DupParams(), cost, ratio, _StubGeo(), short=ShortRule())
+        d = distance_used(got)
+        est = got[use & (got["price_kind"] == "szacunek")]
+        assert len(est) > 20                                                                     # test naprawdę sprawdza szacunki
+        for idx, r in est.iterrows():
+            assert pd.notna(d[idx]) and d[idx] > 0
+            assert r["price_used_eur"] <= ratio * operating_cost(float(d[idx]), 2, cost)["total"] + 1e-6, (ratio, r["id"])
+        dropped = got[got["exclusion"].str.contains("ponad")]
+        assert len(dropped) > 0 and not use[dropped.index].any()
+        offers = got[(got["price_kind"] == "oferta") & ~got["exclusion"].str.contains("ponad")]
+        assert not offers["exclusion"].str.contains("ponad").any()
 
 
 def test_untrusted_offer_text_cannot_inject_formulas_or_html():

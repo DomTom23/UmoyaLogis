@@ -253,20 +253,27 @@ def apply_short_rule_by_distance(orders: pd.DataFrame, candidates: pd.Series, sh
 def limit_estimates_by_cost(orders: pd.DataFrame, distance_km, cost, max_ratio: float = 2.0) -> pd.DataFrame:
     """Cena szacunkowa jest używana tylko wtedy, gdy przychód nie przekracza ``max_ratio`` kosztów zlecenia (czyli koszt
     stanowi co najmniej 1/max_ratio przychodu: dla 2,0 - minimum 50%). Koszt zlecenia = koszt przejazdu jego dystansu
-    z dwoma przystankami (``costs.operating_cost``). Zbyt „zyskowny” szacunek jest odrzucany jak brak ceny; ceny z ofert
-    zlecenia już wykluczone z innego powodu i zlecenia bez dystansu nie podlegają temu filtrowi. ``max_ratio`` <= 0 wyłącza filtr."""
+    z dwoma przystankami (``costs.operating_cost``): **paliwo + dni pracy + opłaty drogowe**; przeprawy (prom, Eurotunel, płatne tunele)
+    nie wchodzą do tego kosztu, bo nie są liczone per kilometr. Zbyt „zyskowny” szacunek jest odrzucany jak brak ceny (z rozbiciem
+    kosztu w opisie), podobnie szacunek, którego nie da się sprawdzić z braku dystansu. Ceny z ofert i zlecenia już wykluczone z innego
+    powodu nie podlegają temu filtrowi. ``max_ratio`` <= 0 wyłącza filtr."""
     if max_ratio <= 0 or orders.empty:
         return orders
     from .costs import operating_cost
     df = orders.copy()
     price, kind, note, excl = (df[c].tolist() for c in ("price_used_eur", "price_kind", "price_note", "exclusion"))
     for i, (p, k, d) in enumerate(zip(price, kind, pd.Series(distance_km).reindex(df.index).tolist())):
-        if k != "szacunek" or excl[i] or pd.isna(p) or pd.isna(d) or d <= 0:
+        if k != "szacunek" or excl[i] or pd.isna(p):
             continue
-        c = operating_cost(float(d), 2, cost)["total"]
-        if p > max_ratio * c + 1e-9:
-            why = f"szacunek {p:.0f} EUR to ponad {max_ratio:g} x koszt zlecenia ({c:.0f} EUR, {d:.0f} km)"
-            price[i], kind[i], note[i] = float("nan"), "brak", why
-            excl[i] = (f"{excl[i]}, " if excl[i] else "") + "bez ceny: " + why
+        if pd.isna(d) or d <= 0:
+            why = "szacunek bez znanego dystansu - nie da się sprawdzić, czy cena jest realna"
+        else:
+            c = operating_cost(float(d), 2, cost)
+            if p <= max_ratio * c["total"] + 1e-9:
+                continue
+            why = (f"szacunek {p:.0f} EUR to ponad {_g(max_ratio)} x koszt zlecenia ({c['total']:.0f} EUR = paliwo {c['fuel']:.0f} + "
+                   f"praca {c['labor']:.0f} + myto {c['tolls']:.0f}, {d:.0f} km)")
+        price[i], kind[i], note[i] = float("nan"), "brak", why
+        excl[i] = (f"{excl[i]}, " if excl[i] else "") + "bez ceny: " + why
     df["price_used_eur"], df["price_kind"], df["price_note"], df["exclusion"] = price, kind, note, excl
     return df
