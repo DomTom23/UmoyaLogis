@@ -1210,7 +1210,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                        "kolumnie „Harmonogram”. Zmień datę wyjazdu, zwiększ tolerancję spóźnienia albo wyłącz „Uwzględniaj "
                        "okna czasowe ofert” w ustawieniach („Terminy i czas pracy”).")
         st.markdown(f"<div class='best'><div class='big'>🏆 Najlepszy wariant: {len(bv.order_ids)} {plural(len(bv.order_ids))} "
-                    f"({html.escape(' + '.join(map(str, bv.order_ids)))}) · zysk {eur(bev['profit'])} · {bev['days']:.1f} dnia · "
+                    f"({html.escape(' + '.join(map(str, bv.loading_order())))}) · zysk {eur(bev['profit'])} · {bev['days']:.1f} dnia · "
                     f"{eur(bev['profit'] / max(bev['days'], 1))}/dzień</div><div class='sub'>naczepa {bv.peak_ldm:.1f}/13,6 LDM, "
                     f"{bv.peak_weight_t:.1f}/24 t{'' if estimated else ' · trasa po drogach dla ciężarówek'}. "
                     "Kliknij wiersz w tabeli, aby wybrać inny wariant.</div></div>",
@@ -1317,14 +1317,14 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
         via_key = (hash(orders_opt[["id", "start_lat", "start_lon", "end_lat", "end_lon"]].to_csv()), vkey)
         vias = st.session_state.vias.get(via_key, [])
 
-        step(f"Wybrany wariant #{selected + 1}", f"Trasa i koszty: {' + '.join(v.order_ids)}",
+        step(f"Wybrany wariant #{selected + 1}", f"Trasa i koszty: {' + '.join(v.loading_order())}",
              "Przeciągnij fragment niebieskiej linii, aby zmienić przebieg trasy. Punkt pośredni przesuniesz "
              "przeciągnięciem, a usuniesz dwuklikiem. Szare linie z numerami to pozostałe warianty z tabeli.")
-        v_clients = ", ".join(dict.fromkeys(c for i in v.order_ids if (c := client_map.get(i))))
+        v_clients = ", ".join(dict.fromkeys(c for i in v.loading_order() if (c := client_map.get(i))))
         if v_clients:
             st.caption(f"Zleceniodawcy: {v_clients}")
         own_ids = set(forced_ids)
-        removable = [i for i in v.order_ids if i not in own_ids]
+        removable = [i for i in v.loading_order() if i not in own_ids]
         with st.expander("🗑️ Usuń zlecenia lub ten wariant z wyszukiwania"):
             st.caption("Usunięcie przelicza wszystkie warianty od nowa na zmniejszonej liście zleceń (na miejsce usuniętych wchodzą kolejne). "
                        "Możesz to cofnąć w sekcji „Usunięte z wyszukiwania” nad tabelą.")
@@ -1347,7 +1347,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
         sch = ev["schedule"]
 
         st.markdown("<div class='chain'>" + route_chain_html(v) + "</div>", unsafe_allow_html=True)
-        ghosts = ghost_routes([(f"#{i + 1}", " + ".join(r.variant.order_ids), r.route) for i, r in enumerate(shown) if i != selected])
+        ghosts = ghost_routes([(f"#{i + 1}", " + ".join(r.variant.loading_order()), r.route) for i, r in enumerate(shown) if i != selected])
         event_map = route_map(v, route, vias, map_id=vkey, fit_id=vkey, height=620, key=f"map_{vkey}_{kind}", ghosts=ghosts)
         if len(shown) > 1:
             st.caption(f"Szare linie z numerami: {len(ghosts)} z {len(shown) - 1} pozostałych wariantów z tabeli"
@@ -1425,7 +1425,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
             st.caption("Na trasie nie wykryto przepraw promowych ani płatnych tuneli alpejskich "
                        "(wykrywanie na podstawie przebiegu trasy, przybliżone).")
 
-        est_in = [i for i in v.order_ids if i in est_ids]
+        est_in = [i for i in v.loading_order() if i in est_ids]
         if est_in:
             st.warning(f"Przychód zawiera ceny szacunkowe: {', '.join(est_in)} "
                        f"({eur(sum(price_map[i] for i in est_in))} z {eur(ev['revenue'])}). Zweryfikuj je przed ofertą.")
@@ -1436,7 +1436,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
             if (stops_df["Zleceniodawca"] == "—").all():
                 stops_df = stops_df.drop(columns="Zleceniodawca")
             st.dataframe(stops_df, width="stretch", hide_index=True, column_config={
-                "Krok": st.column_config.NumberColumn("Krok", width=55),
+                "Krok": st.column_config.TextColumn("Krok", width=55, help="S = start pojazdu; kolejne punkty trasy mają numery 1, 2, 3…"),
                 "Operacja": st.column_config.TextColumn("Operacja", width=120),
                 "Zlecenie": st.column_config.TextColumn("Zlecenie", width=80),
                 "Miejsce": st.column_config.TextColumn("Miejsce", width=150),

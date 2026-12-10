@@ -55,10 +55,14 @@ def stop_table(variant: Variant, route: RouteResult, orders: pd.DataFrame,
     ldm = wt = 0.0
     cum_km = cum_h = 0.0
     rows = []
+    step = 0                                                      # punkt startowy to „S”, a numeracja kroków (1, 2, 3…) zaczyna się po nim
     for i, s in enumerate(variant.stops):
         leg = route.legs[i] if i < len(route.legs) else None
+        if s.kind != "S":
+            step += 1
+        label = "S" if s.kind == "S" else str(step)
         if s.kind in ("S", "W"):
-            rows.append({"Krok": i + 1, "Operacja": f"{arrow(s.kind)} {'Start pojazdu' if s.kind == 'S' else 'Punkt dodatkowy'}",
+            rows.append({"Krok": label, "Operacja": f"{arrow(s.kind)} {'Start pojazdu' if s.kind == 'S' else 'Punkt dodatkowy'}",
                          "Zlecenie": "—" if s.kind == "S" else s.order_id, "Zleceniodawca": "—",
                          "Miejsce": place(s.country, s.postal, s.city), "Data": "—", "Ładunek": "—",
                          "Na naczepie po": f"{ldm:.1f} LDM · {wt:.1f} t",
@@ -73,7 +77,7 @@ def stop_table(variant: Variant, route: RouteResult, orders: pd.DataFrame,
         ldm = max(ldm + sign * float(o["ldm"]), 0.0)
         wt = max(wt + sign * float(o["weight_t"]), 0.0)
         rows.append({
-            "Krok": i + 1,
+            "Krok": label,
             "Operacja": f"{arrow(s.kind)} {'Załadunek' if s.kind == 'L' else 'Rozładunek'}",
             "Zlecenie": s.order_id,
             "Zleceniodawca": o.get("client") or "—",
@@ -108,7 +112,7 @@ def order_table(variant: Variant, orders: pd.DataFrame, estimated: set | None = 
     estimated = estimated or set()
     by_id = orders.set_index("id")
     rows = []
-    for oid in variant.order_ids:
+    for oid in variant.loading_order():                              # kolejność załadunków, nie numerów zleceń
         o = by_id.loc[oid]
         a, b = place(o["start_country"], o["start_postal"], o["start_city"]), \
             place(o["end_country"], o["end_postal"], o["end_city"])

@@ -464,6 +464,7 @@ def test_sim_parse_analyze_search_flow(sim_client):
     res = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"]}).json()
     assert res["ltl"]["estimated"] is True                                # „Brak” silnika tras = ranking szacunkowy (linie proste)
     v = res["ltl"]["variants"][0]
+    assert v["order_ids"] == [x["order_id"] for x in v["stops"] if x["kind"] == "L"]       # zlecenia wariantu w kolejności załadunków
     assert set(v["order_ids"]) == {"A1", "B2"} and v["profit"] > 0 and v["revenue"] == 2700 and v["clients"] == ["Alfa", "Beta"]
     assert [s["kind"] for s in v["stops"]].count("L") == 2 and res["ftl"]["variants"] == [] and res["n_ftl"] == 0
     m = c.get(f"/api/sim/analysis/{an['analysis_id']}/map", params={"kind": "ltl", "key": v["key"]}).json()
@@ -724,6 +725,10 @@ def test_send_variant_keeps_stop_sequence_and_sheet_days_match_paid_days(client)
     paid_days = operating_cost(sheet["Km"], 4, CostParams())["days"]
     assert sheet["Dni trasy"] >= paid_days
     assert abs(sheet["Koszt dzienny (€)"] - sheet["Koszt razem (€)"] / sheet["Dni trasy"]) < 0.02      # koszt dzienny = koszt / dni pokazane w arkuszu
+    # kolejność w prośbie (np. załadunków wariantu) to też kolejność zleceń na trasie: numery -01, -02 idą za nią, nie za kolejnością w puli
+    rev = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    c.post(f"/api/variants/{rev['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["Z2", "Z1"]})
+    assert [k["order_id"] for k in c.get(f"/api/variants/{rev['variant_id']}").json()["children"]] == ["Z2", "Z1"]
     # bez kolejności zlecenia jadą po kolei
     other = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
     c.post(f"/api/variants/{other['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["Z1", "Z2"]})

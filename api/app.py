@@ -773,7 +773,8 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
     new_start = svc.start_point(ctx, b.start) if b.start else None                   # błędny kraj/kod = 400 przed jakąkolwiek zmianą
     if b.start and b.start_at:
         datetime.fromisoformat(b.start_at)
-    rows = [r for r in svc.store.get_pool(ctx.fmt)[0] if r.get("id") in set(b.order_ids)]
+    wanted = {oid: n for n, oid in enumerate(b.order_ids)}
+    rows = sorted((r for r in svc.store.get_pool(ctx.fmt)[0] if r.get("id") in wanted), key=lambda r: wanted[r["id"]])      # kolejność jak w prośbie (np. załadunków wariantu)
     rows = [{**r, "price_eur": r.get("price_used_eur") or r.get("price_eur"), "dispatcher": scope.user,
              "price_estimated": r.get("price_kind") == "szacunek",           # cena szacunkowa z Symulatora zostaje oznaczona także w trasie
              "price_note": r.get("price_note") or "" if r.get("price_kind") == "szacunek" else "",

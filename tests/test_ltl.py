@@ -1442,6 +1442,32 @@ def test_workspace_variant_and_roundtrip():
     assert ws.order_ids(back) == ["A"] and [s["kind"] for s in back["stops"]] == ["L", "U"]
 
 
+def test_variant_orders_are_listed_in_loading_order_and_steps_are_numbered_from_the_start_marker():
+    """Zlecenia wariantu w interfejsie idą w kolejności załadunków (nie numerów), a w „Przebiegu krok po kroku” start ma „S”, dalej 1, 2, 3…"""
+    from ltl.optimizer import Stop, Variant
+    from ltl.ranking import ranked_to_frame
+    from ltl.routing import Leg, RouteResult
+    from ltl.variant_detail import order_table, stop_table
+    stops = [Stop("START", "S", "PL", "62-800", "Kalisz", 51.9, 18.1),
+             Stop("B", "L", "DE", "20095", "", 53.5, 10.0), Stop("A", "L", "DE", "10115", "", 52.5, 13.4),
+             Stop("W1", "W", "FR", "75001", "Paryż", 48.8, 2.3),
+             Stop("A", "U", "FR", "69001", "", 45.7, 4.8), Stop("B", "U", "FR", "13001", "", 43.3, 5.4)]
+    v = Variant(order_ids=["A", "B"], stops=stops, revenue=2000.0, cost={}, profit=100.0, total_km=2500.0, loaded_km=2000.0, empty_km=500.0,
+                detour_km=0.0, days=3.0, drive_h=30.0)
+    assert v.loading_order() == ["B", "A"] and v.order_ids == ["A", "B"]                       # klucz i order_ids bez zmian, pokazujemy wg załadunków
+    orders = pd.DataFrame([dict(id=i, ldm=3.0, weight_t=4.0, client=f"K{i}", price_eur=1000.0, distance_km=900.0, distance_est_km=900.0,
+                                start_country="DE", start_postal="20095", start_city="", end_country="FR", end_postal="75001", end_city="",
+                                load_date=None, unload_date=None) for i in ("A", "B")])
+    assert order_table(v, orders)["Zlecenie"].tolist() == ["B", "A"]
+    route = RouteResult(legs=[Leg(km=100.0 * (i + 1), hours=1.5, shape=[], maneuvers=[]) for i in range(len(stops) - 1)], provider="test", is_real=True)
+    steps = stop_table(v, route, orders)
+    assert steps["Krok"].tolist() == ["S", "1", "2", "3", "4", "5"] and steps["Operacja"].iloc[0].endswith("Start pojazdu")
+    clients = {"A": "KA", "B": "KB"}
+    row = ranked_to_frame([type("R", (), {"variant": v, "ev": {"profit": 1.0, "days": 3.0, "revenue": 2000.0, "total": 1900.0, "total_km": 2500.0, "empty_km": 500.0,
+                                                          "loaded_km": 2000.0, "fuel": 1.0, "tolls": 1.0, "labor": 1.0, "crossings": []}, "route": route})()], clients).iloc[0]
+    assert row["Zlecenia"] == "B + A" and row["Zleceniodawcy"] == "KB, KA"
+
+
 def test_variant_start_point_and_departure_go_to_the_plan_when_sent_to_the_calculator():
     """Wariant z ustalonym punktem początkowym (przystanek S) trafia do Kalkulatora z tym samym własnym startem; ręczna data wyjazdu też.
     Wariant bez punktu początkowego nie dostaje własnego startu (start liczy Kalkulator: koniec poprzedniej trasy albo baza)."""

@@ -86,6 +86,15 @@ class Variant:
     def profit_per_day(self) -> float:
         return self.profit / self.days if self.days else 0.0
 
+    def loading_order(self) -> list:
+        """Numery zleceń wariantu w kolejności załadunków (wg przebiegu trasy); zlecenia bez załadunku w przebiegu (nie powinno ich być) idą na końcu.
+        Tak pokazujemy zlecenia wariantu w interfejsie; klucz wariantu (zestaw zleceń) i ``order_ids`` zostają bez zmian."""
+        first = {}
+        for n, st in enumerate(self.stops):
+            if st.kind == "L" and st.order_id not in first:
+                first[st.order_id] = n
+        return sorted(self.order_ids, key=lambda i: (first.get(i, len(self.stops)), list(self.order_ids).index(i)))
+
 
 def _best_route(idx, D, ldm, wt, max_ldm, max_wt, bound=float("inf"), d0=None, ok=None):
     """Najkrótsza kolejność punktów (DFS z odcinaniem). Punkty zlecenia i: 2i (L), 2i+1 (U).

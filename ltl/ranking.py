@@ -87,12 +87,13 @@ def ranked_to_frame(ranked: list[Ranked], clients: dict | None = None, estimated
     for rank, r in enumerate(ranked, start=1):
         v, ev = r.variant, r.ev
         route = " → ".join(f"{arrow(s.kind)} {'Start' if s.kind == 'S' else s.order_id} {s.country} {s.postal}" for s in v.stops)
+        ids = v.loading_order()                                        # zlecenia w kolejności załadunków
         rows.append({
             "#": rank,
-            "Zlecenia": " + ".join(v.order_ids),
-            "Liczba": len(v.order_ids),
-            "Zleceniodawcy": ", ".join(dict.fromkeys(c for i in v.order_ids if (c := clients.get(i)))) or "—",
-            "Ceny szac.": ", ".join(i for i in v.order_ids if i in estimated) or "—",
+            "Zlecenia": " + ".join(ids),
+            "Liczba": len(ids),
+            "Zleceniodawcy": ", ".join(dict.fromkeys(c for i in ids if (c := clients.get(i)))) or "—",
+            "Ceny szac.": ", ".join(i for i in ids if i in estimated) or "—",
             "Zysk (EUR)": round(ev["profit"], 0),
             "Zysk/dzień (EUR)": round(ev["profit"] / max(ev["days"], 1), 0),
             "Przychód (EUR)": round(ev["revenue"], 0),

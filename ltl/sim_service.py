@@ -421,13 +421,14 @@ class SimService:
     def _variant_row(rank: int, r: Ranked, orders: pd.DataFrame) -> dict:
         v, ev = r.variant, r.ev
         by_id = orders.set_index("id")
-        clients = list(dict.fromkeys(str(by_id.at[i, "client"]) for i in v.order_ids if i in by_id.index and by_id.at[i, "client"]))
-        est = [i for i in v.order_ids if i in by_id.index and by_id.at[i, "price_kind"] == "szacunek"]
+        ids = v.loading_order()                                  # zlecenia wariantu pokazujemy w kolejności załadunków
+        clients = list(dict.fromkeys(str(by_id.at[i, "client"]) for i in ids if i in by_id.index and by_id.at[i, "client"]))
+        est = [i for i in ids if i in by_id.index and by_id.at[i, "price_kind"] == "szacunek"]
         est_detail = [{"id": i, "price": by_id.at[i, "price_used_eur"], "rule": by_id.at[i, "price_rule"] if "price_rule" in by_id.columns else "",
                        "note": by_id.at[i, "price_note"]} for i in est]
         sch = ev.get("schedule")
         return jsonable({
-            "rank": rank, "key": "+".join(sorted(v.order_ids)), "order_ids": list(v.order_ids), "clients": clients, "estimated_ids": est,
+            "rank": rank, "key": "+".join(sorted(v.order_ids)), "order_ids": ids, "clients": clients, "estimated_ids": est,
             "estimated": est_detail, "estimated_revenue": sum(float(e["price"]) for e in est_detail),
             "profit": ev["profit"], "profit_per_day": ev["profit"] / max(ev["days"], 1), "revenue": ev["revenue"], "cost": ev["total"],
             "km": ev["total_km"], "empty_km": ev["empty_km"], "days": ev["days"], "ldm": v.peak_ldm, "weight_t": v.peak_weight_t,
