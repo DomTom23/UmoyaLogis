@@ -18,13 +18,15 @@ export interface RouteSheet {
   start_at: string | null; row: Row; children: Child[]; evaluated: boolean; why: string; problems: string[];
   route_info: { km: number; hours: number; provider: string; real: boolean; error: string; straight_legs: number[]; notes?: string[] } | null;
   cost: Record<string, number | null> | null;
+  /** Kilometry, myto i paliwo trasy w poszczególnych krajach (stawki kraju albo ogólne), od kraju z największą liczbą km. */
+  by_country?: { cc: string; km: number; toll: number; fuel: number }[];
   schedule: { feasible: boolean; max_late_h: number; wait_h: number; rest_h: number; start: string; end: string; total_h: number;
               late: { order_id: string; kind: string; late_h: number }[] } | null;
   crossings: { kind: string; name: string }[]; paid_sections: PaidSection[];
   orders: Record<string, string | number | null>[];
   end: { place: string; date: string | null }; limits: { max_ldm: number; max_weight_t: number };
   estimated_orders?: EstimatedOrder[];     // ceny szacunkowe wliczone we fracht trasy
-  assumptions?: { fuel_eur_l: number; cons_l_100km: number; toll_eur_km: number; day_cost_eur: number; speed_kmh: number; handling_h: number; channel_eur: number; tunnel_eur: number; windows: boolean };
+  assumptions?: { fuel_eur_l: number; cons_l_100km: number; toll_eur_km: number; day_cost_eur: number; speed_kmh: number; handling_h: number; channel_eur: number; tunnel_eur: number; windows: boolean; countries?: { cc: string; toll: number | null; fuel: number | null }[] };
   start?: { source: "own" | "prev" | "vehicle"; place: string } | null;
 }
 

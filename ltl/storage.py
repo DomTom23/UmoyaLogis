@@ -263,6 +263,13 @@ class Store:
                     pay_status TEXT, pay_term_days INTEGER, pay_due TEXT, note TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_archive_orders_route ON archive_orders(route_id);
+                -- kilometry, myto i paliwo trasy w poszczególnych krajach (jedna trasa = kilka wierszy) - do analiz kosztów wg kraju
+                CREATE TABLE IF NOT EXISTS archive_countries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    route_id INTEGER NOT NULL REFERENCES archive_routes(route_id) ON DELETE CASCADE,
+                    cc TEXT NOT NULL, km REAL, tolls_eur REAL, fuel_eur REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_archive_countries_route ON archive_countries(route_id);
             """)
             # migracja baz utworzonych we wcześniejszych wersjach (nowe kolumny dopisujemy na końcu)
             for table, new_cols in (("saved_orders", ("client", "load_type", "vehicles", "body", "extras", "description",
@@ -939,7 +946,8 @@ class Store:
                           "cost_eur", "fuel_eur", "tolls_eur", "fees_eur", "margin_eur", "margin_per_km", "rate_per_km", "pay_status", "pay_term_days",
                           "pay_due", "note")
 
-    def _write_archive(self, c, route_id: int, record: dict, orders: list[dict], sheet: dict, plan: dict, assumptions: dict | None) -> None:
+    def _write_archive(self, c, route_id: int, record: dict, orders: list[dict], sheet: dict, plan: dict, assumptions: dict | None,
+                       countries: list[dict] | None = None) -> None:
         c.execute("DELETE FROM archive_routes WHERE route_id=?", (int(route_id),))                 # zlecenia archiwum znikają kaskadowo
         cols = ("route_id",) + self.ARCHIVE_ROUTE_COLS + ("assumptions", "sheet", "plan", "archived_at")
         vals = [int(route_id)] + [record.get(k) for k in self.ARCHIVE_ROUTE_COLS] + [
@@ -949,9 +957,11 @@ class Store:
         ocols = ("route_id",) + self.ARCHIVE_ORDER_COLS
         c.executemany(f"INSERT INTO archive_orders ({','.join(ocols)}) VALUES ({','.join('?' * len(ocols))})",
                       [[int(route_id)] + [o.get(k) for k in self.ARCHIVE_ORDER_COLS] for o in orders])
+        c.executemany("INSERT INTO archive_countries (route_id, cc, km, tolls_eur, fuel_eur) VALUES (?,?,?,?,?)",
+                      [(int(route_id), r["cc"], r.get("km"), r.get("tolls_eur"), r.get("fuel_eur")) for r in countries or []])
 
     def finish_route(self, route_id: int, variant_id: int, by: str, expect: tuple[str, ...], record: dict, orders: list[dict], sheet: dict,
-                     plan: dict, assumptions: dict | None = None, expected_version: int | None = None) -> dict:
+                     plan: dict, assumptions: dict | None = None, expected_version: int | None = None, countries: list[dict] | None = None) -> dict:
         """Kończy trasę: status „zakończona” z wybranym wariantem końcowym i zapis do archiwum (rekord trasy, jej zlecenia i zamrożona migawka
         ``sheet`` + ``plan``) w jednej transakcji. ``record`` musi mieć ``finished_at``; ``expect`` = dozwolone dotychczasowe statusy;
         ``expected_version`` = wersja wariantu, z której policzono migawkę (inna wersja = ``PlanConflict``: ktoś zmienił plan w trakcie liczenia)."""
@@ -973,7 +983,7 @@ class Store:
                                     "updated_at": vr[5], "updated_by": vr[6]})
             c.execute("UPDATE routes SET status='done', active_variant_id=?, finished_at=?, finished_by=?, seq=?, updated_at=? WHERE id=?",
                       (int(variant_id), now, by, self._end_of_chain(c, scope, owner, vehicle_id), now, int(route_id)))
-            self._write_archive(c, route_id, {**record, "started_at": started, "finished_at": now, "finished_by": by}, orders, sheet, plan, assumptions)
+            self._write_archive(c, route_id, {**record, "started_at": started, "finished_at": now, "finished_by": by}, orders, sheet, plan, assumptions, countries)
         return self.get_route(route_id)
 
     def update_archive(self, route_id: int, sheet: dict, plan: dict, orders: list[dict]) -> bool:
@@ -1041,6 +1051,17 @@ class Store:
             except ValueError:
                 rec["assumptions"] = None
             out.append(rec)
+        return out
+
+    def archive_countries(self, route_ids: list[int]) -> list[dict]:
+        """Kilometry, myto i paliwo zakończonych tras w krajach (po trasie, od kraju z największą liczbą km)."""
+        out = []
+        with self._conn() as c:
+            for i in range(0, len(route_ids), 500):
+                chunk = [int(x) for x in route_ids[i:i + 500]]
+                rows = c.execute(f"SELECT route_id, cc, km, tolls_eur, fuel_eur FROM archive_countries WHERE route_id IN ({','.join('?' * len(chunk))}) "
+                                 "ORDER BY route_id, km DESC", chunk).fetchall()
+                out += [dict(zip(("route_id", "cc", "km", "tolls_eur", "fuel_eur"), r)) for r in rows]
         return out
 
     def archive_orders(self, route_ids: list[int]) -> list[dict]:

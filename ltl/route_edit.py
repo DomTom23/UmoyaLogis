@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .costs import CostParams, profit
+from .countries import route_km_by_country
 from .optimizer import TimeCtx, Variant
 from .schedule import simulate, specs_for_stops
 from .crossings import detect_crossings
@@ -79,6 +80,14 @@ def route_for_variant(variant: Variant, vias: list[Via], truck: TruckProfile, pr
     return compute_route(build_points(variant, vias), truck, provider, ors_key, valhalla_url, speed, opts)
 
 
+def _km_by_country(route: RouteResult) -> dict | None:
+    """Kilometry trasy w krajach (z kształtu odcinków); None, gdy się nie da (brak kształtu / siatki) - wtedy myto i paliwo liczą się stawką ogólną."""
+    try:
+        return route_km_by_country(route) or None
+    except Exception:
+        return None
+
+
 def evaluate_route(variant: Variant, route: RouteResult, cost: CostParams, sched: TimeCtx | None = None) -> dict:
     """Koszty i zysk dla trasy rzeczywistej: km pełne/puste z odcinków, reszta wg CostParams."""
     loaded = empty = 0.0
@@ -96,7 +105,7 @@ def evaluate_route(variant: Variant, route: RouteResult, cost: CostParams, sched
         visit(variant.stops[i + 1])
     n_cargo = sum(1 for s in variant.stops if s.kind in ("L", "U"))
     n_wp = sum(1 for s in variant.stops if s.kind == "W")
-    c = profit(variant.revenue, route.km, n_cargo, cost, extra_h=n_wp * cost.waypoint_stop_h)
+    c = profit(variant.revenue, route.km, n_cargo, cost, extra_h=n_wp * cost.waypoint_stop_h, km_by_country=_km_by_country(route))
     crossings = detect_crossings(route)
     fees = sum(cost.channel_crossing_eur for x in crossings if x.kind in ("channel_tunnel", "channel_ferry")) \
         + sum(cost.alpine_tunnel_eur for x in crossings if x.kind == "alpine_tunnel")

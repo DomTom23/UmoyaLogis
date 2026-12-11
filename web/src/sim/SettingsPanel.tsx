@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, HelpCircle, Plus, Trash2 } from "lucide-react";
-import type { FieldWhen, Rule, SettingValue, SimField, SimGroup, SimSettings } from "./types";
+import type { CountryRate, FieldWhen, Rule, SettingValue, SimField, SimGroup, SimSettings } from "./types";
 
 type Values = Record<string, SettingValue>;
 
@@ -27,6 +27,56 @@ function NumberField({ f, value, disabled, onChange }: { f: SimField; value: num
         {f.unit && <em>{f.unit}</em>}
       </span>
     </label>
+  );
+}
+
+const TYPICAL_COUNTRIES = ["DE", "FR", "PL", "CZ", "AT", "IT", "ES", "NL", "BE", "LU", "CH", "GB", "DK", "SK", "HU", "SI"];
+interface CountryText { cc: string; toll: string; fuel: string }
+const toText = (r: CountryRate): CountryText => ({ cc: r.cc, toll: r.toll === null ? "" : String(r.toll), fuel: r.fuel === null ? "" : String(r.fuel) });
+const validCc = (cc: string) => /^[A-Za-z]{2}$/.test(cc.trim());
+const toRate = (r: CountryText): CountryRate => ({ cc: r.cc.trim().toUpperCase(), toll: r.toll.trim() === "" ? null : Number(r.toll.replace(",", ".")), fuel: r.fuel.trim() === "" ? null : Number(r.fuel.replace(",", ".")) });
+
+/** Tabela stawek myta (EUR/km) i paliwa (EUR/l) wg kraju; puste pole = stawka ogólna (pokazana jako podpowiedź). Zapisują się kompletne wiersze (kod z 2 liter). */
+function CountriesEditor({ f, value, general, onChange }: { f: SimField; value: CountryRate[]; general: { toll: number; fuel: number }; onChange: (rows: CountryRate[]) => void }) {
+  const [rows, setRows] = useState<CountryText[]>(() => value.map(toText));
+  const sig = JSON.stringify(value);
+  const sent = useRef(sig);
+  useEffect(() => {                                           // zmiana z zewnątrz (inna karta, zapis na serwerze): przyjmij, zachowując wiersze, które ktoś dopiero wypełnia
+    if (sig === sent.current) return;
+    sent.current = sig;
+    setRows((cur) => [...value.map(toText), ...cur.filter((r) => !validCc(r.cc))]);
+  }, [sig]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const push = (next: CountryText[]) => {
+    setRows(next);
+    const ok = next.filter((r) => validCc(r.cc)).map(toRate).filter((r) => (r.toll === null || Number.isFinite(r.toll)) && (r.fuel === null || Number.isFinite(r.fuel)));
+    sent.current = JSON.stringify(ok);
+    onChange(ok);
+  };
+  const set = (i: number, patch: Partial<CountryText>) => push(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const missing = TYPICAL_COUNTRIES.filter((c) => !rows.some((r) => r.cc.trim().toUpperCase() === c));
+  return (
+    <div className="sim-field countries">
+      <span className="lbl">{f.label}<Help text={f.help} /></span>
+      {rows.length > 0 && (
+        <table className="mini">
+          <thead><tr><th>Kraj</th><th>Myto EUR/km</th><th>Paliwo EUR/l</th><th /></tr></thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i} className={validCc(r.cc) ? "" : "incomplete"} title={validCc(r.cc) ? undefined : "Wpisz dwuliterowy kod kraju (np. DE) - wiersz zapisze się po uzupełnieniu."}>
+                <td><input value={r.cc} maxLength={2} placeholder="DE" onChange={(e) => set(i, { cc: e.target.value.toUpperCase() })} aria-label="Kod kraju" /></td>
+                <td><input type="number" min={0} max={2} step={0.01} value={r.toll} placeholder={`ogólne ${general.toll}`} onChange={(e) => set(i, { toll: e.target.value })} aria-label={`Myto w kraju ${r.cc || "?"}`} /></td>
+                <td><input type="number" min={0.5} max={4} step={0.01} value={r.fuel} placeholder={`ogólne ${general.fuel}`} onChange={(e) => set(i, { fuel: e.target.value })} aria-label={`Paliwo w kraju ${r.cc || "?"}`} /></td>
+                <td><button className="icon-btn sm" title="Usuń kraj" aria-label={`Usuń ${r.cc || "wiersz"}`} onClick={() => push(rows.filter((_, j) => j !== i))}><Trash2 size={14} /></button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="row">
+        <button className="btn-sm" onClick={() => setRows([...rows, { cc: "", toll: "", fuel: "" }])}><Plus size={14} /> Dodaj kraj</button>
+        {missing.length > 0 && <button className="btn-sm" title="Dopisuje typowe kraje transportu bez stawek - uzupełnij je według oficjalnych taryf" onClick={() => push([...rows, ...missing.map((cc) => ({ cc, toll: "", fuel: "" }))])}>Dodaj typowe kraje</button>}
+      </div>
+    </div>
   );
 }
 
@@ -71,6 +121,9 @@ export function Field({ f, values, onChange }: { f: SimField; values: Values; on
                onChange={(e) => onChange(f.key, e.target.value)} />
       </label>
     );
+  }
+  if (f.kind === "countries") {
+    return <CountriesEditor f={f} value={(Array.isArray(v) ? v : []) as CountryRate[]} general={{ toll: Number(values.s_toll ?? 0), fuel: Number(values.s_fuel ?? 0) }} onChange={(rows) => onChange(f.key, rows)} />;
   }
   if (f.kind === "multi") {
     const cur = (v as string[]) ?? [];

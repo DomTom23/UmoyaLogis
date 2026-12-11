@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Mapping
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,9 @@ class CostParams:
     channel_crossing_eur: float = 0.0  # opłata za Eurotunel / prom przez La Manche (za jedną przeprawę)
     alpine_tunnel_eur: float = 0.0     # opłata za płatny tunel alpejski (za jeden tunel)
     waypoint_stop_h: float = 0.0       # postój w każdym obowiązkowym punkcie dodatkowym
+    # stawki wg kraju (kod ISO -> wartość); kraj bez wpisu dostaje stawkę ogólną powyżej. Działają tam, gdzie znamy kilometry w krajach (trasa po drogach).
+    toll_by_country: Mapping[str, float] = field(default_factory=dict, hash=False)     # myto EUR/km
+    fuel_by_country: Mapping[str, float] = field(default_factory=dict, hash=False)     # cena paliwa EUR/l (tam, gdzie się jedzie)
 
 
 def weekly_rest_days(weekly_rest_h: float) -> float:
@@ -40,16 +44,40 @@ def trip_time(distance_km: float, n_stops: int, p: CostParams, extra_h: float = 
     return {"drive_h": drive_h, "work_h": work_h, "days": days}
 
 
-def operating_cost(distance_km: float, n_stops: int, p: CostParams, extra_h: float = 0.0) -> dict:
+def country_costs(distance_km: float, km_by_country: Mapping[str, float], p: CostParams) -> list[dict]:
+    """Rozbicie na kraje: [{cc, km, toll, fuel}] - kilometry skalowane do ``distance_km``, stawki kraju albo ogólne."""
+    total = float(sum(km_by_country.values()))
+    scale = distance_km / total if total > 0 else 0.0
+    cons = p.fuel_l_per_100km / 100.0
+    rows = []
+    for cc, km in km_by_country.items():
+        km = float(km) * scale
+        rows.append({"cc": cc, "km": km, "toll": km * p.toll_by_country.get(cc, p.toll_eur_per_km),
+                     "fuel": km * cons * p.fuel_by_country.get(cc, p.fuel_price_eur)})
+    return rows
+
+
+def operating_cost(distance_km: float, n_stops: int, p: CostParams, extra_h: float = 0.0,
+                   km_by_country: Mapping[str, float] | None = None) -> dict:
+    """Koszty trasy. Z ``km_by_country`` (kilometry w krajach) i stawkami krajów myto i paliwo liczą się wg kraju; bez nich - stawką ogólną
+    od całego dystansu (jak dotąd). ``by_country`` w wyniku to rozbicie na kraje (gdy znamy kilometry)."""
     t = trip_time(distance_km, n_stops, p, extra_h)
     labor = t["days"] * p.day_cost_eur
-    fuel = distance_km * (p.fuel_l_per_100km / 100.0) * p.fuel_price_eur
-    tolls = distance_km * p.toll_eur_per_km
-    return {**t, "labor": labor, "fuel": fuel, "tolls": tolls, "total": labor + fuel + tolls}
+    rows = country_costs(distance_km, km_by_country, p) if km_by_country else None
+    if rows and (p.toll_by_country or p.fuel_by_country):
+        fuel, tolls = sum(r["fuel"] for r in rows), sum(r["toll"] for r in rows)
+    else:
+        fuel = distance_km * (p.fuel_l_per_100km / 100.0) * p.fuel_price_eur
+        tolls = distance_km * p.toll_eur_per_km
+    out = {**t, "labor": labor, "fuel": fuel, "tolls": tolls, "total": labor + fuel + tolls}
+    if rows:
+        out["by_country"] = rows
+    return out
 
 
-def profit(revenue_eur: float, distance_km: float, n_stops: int, p: CostParams, extra_h: float = 0.0) -> dict:
-    c = operating_cost(distance_km, n_stops, p, extra_h)
+def profit(revenue_eur: float, distance_km: float, n_stops: int, p: CostParams, extra_h: float = 0.0,
+           km_by_country: Mapping[str, float] | None = None) -> dict:
+    c = operating_cost(distance_km, n_stops, p, extra_h, km_by_country)
     c["revenue"] = revenue_eur
     c["profit"] = revenue_eur - c["total"]
     return c

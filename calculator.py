@@ -29,7 +29,7 @@ from ltl.schedule import ScheduleParams, from_h, order_windows
 from ltl.route_edit import apply_edit, evaluate_route, route_for_variant
 from ltl.routing import VALHALLA_URL, LRUCache, RouteOptions, RouteResult, TruckProfile
 from ltl.sample import SAMPLE_TEXT
-from ltl.settings import (DEFAULT_FORMAT, DUP_LEVELS, DUP_PRESETS, FORMAT_KEYS, GLOBAL_KEYS, NCHECK_OPTIONS, PROVIDERS, RULES_KEY,
+from ltl.settings import (COUNTRY_KEY, DEFAULT_FORMAT, DUP_LEVELS, DUP_PRESETS, FORMAT_KEYS, GLOBAL_KEYS, NCHECK_OPTIONS, PROVIDERS, RULES_KEY,
                           global_snapshot, load_global, sanitize, snapshot)
 from ltl.ui import STAGES, STAGE_KEY, account_bar, cards, empty_state, go_to, hero, kpis, next_button, step, workspace_url
 from ltl.variant_detail import order_table, route_chain_html, stop_table
@@ -132,6 +132,12 @@ def _apply_format(name: str) -> None:
     st.session_state["fmt_snapshot"] = None                                         # punkt odniesienia dla autozapisu
 
 
+def _country_rates() -> tuple[dict, dict]:
+    """Stawki myta i paliwa wg kraju z ustawień wspólnych (tabelę edytuje się w React: Symulator / Kalkulator)."""
+    from ltl.runtime import country_rates
+    return country_rates(st.session_state.get("s_countries_cur"))
+
+
 def _apply_global() -> None:
     """Wczytuje ustawienia wspólne (koszty, kursy walut, reguły cen) - te same dla wszystkich kont i formatów."""
     data = load_global(_store())
@@ -139,6 +145,7 @@ def _apply_global() -> None:
         st.session_state[k] = data[k]
     st.session_state["s_rules_init"] = data.get(RULES_KEY)
     st.session_state["s_rules_cur"] = data.get(RULES_KEY)
+    st.session_state["s_countries_cur"] = data.get(COUNTRY_KEY)                     # stawki wg kraju (edycja w React) - Streamlit je używa i przepisuje przy autozapisie
     st.session_state["glob_nonce"] = st.session_state.get("glob_nonce", 0) + 1        # edytor reguł pokazuje wczytane dane
     st.session_state["glob_snapshot"] = None
     st.session_state["glob_rev"] = _store().global_settings_rev()
@@ -432,7 +439,8 @@ _autosave_settings()
 cost = CostParams(day_cost_eur=day_cost, avg_speed_kmh=speed, fuel_l_per_100km=consumption,
                   fuel_price_eur=fuel_price, toll_eur_per_km=toll,
                   channel_crossing_eur=channel_fee, alpine_tunnel_eur=tunnel_fee, handling_h_per_stop=handling_h,
-                  waypoint_stop_h=waypoint_h, weekly_rest_days=weekly_rest_days(weekly_rest))
+                  waypoint_stop_h=waypoint_h, weekly_rest_days=weekly_rest_days(weekly_rest),
+                  toll_by_country=_country_rates()[0], fuel_by_country=_country_rates()[1])
 route_opts = RouteOptions(avoid_switzerland=avoid_ch)
 opt = OptimizerParams(max_detour_km=max_detour, top_n=max(n_check, top_n),   # kandydaci do sprawdzenia na drogach
                       hard_cap_orders=max_orders, max_load_date_gap_days=int(date_gap) or None,

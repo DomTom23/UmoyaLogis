@@ -13,6 +13,8 @@ import re
 
 DEFAULT_FORMAT = "Domyślny"
 RULES_KEY = "s_rules"          # reguły cen szacunkowych (lista słowników z edytora tabeli)
+COUNTRY_KEY = "s_countries"    # stawki myta i paliwa wg kraju (wspólne): lista {"cc": "DE", "toll": 0.34 | None, "fuel": 1.62 | None}; None = stawka ogólna
+MAX_COUNTRIES = 60
 
 # klucz: (wartość domyślna, rodzaj, min, maks)    rodzaj: "num" | "bool" | "text"
 SPEC: dict[str, tuple] = {
@@ -59,6 +61,29 @@ SETTING_KEYS = tuple(SPEC) + ("s_provider", "s_bodies")
 FORMAT_KEYS = tuple(k for k in SETTING_KEYS if k not in GLOBAL_KEYS)
 
 
+def clean_countries(rows) -> list[dict]:
+    """Tabela stawek krajów -> bezpieczna lista: kod z 2 liter (duże litery, bez powtórzeń), myto 0-2 EUR/km i paliwo 0,5-4 EUR/l albo None (= stawka ogólna).
+    Wiersz bez żadnej stawki jest zachowany (użytkownik jeszcze go uzupełnia)."""
+    out, seen = [], set()
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict):
+            continue
+        cc = str(r.get("cc", "")).strip().upper()
+        if not re.fullmatch(r"[A-Z]{2}", cc) or cc in seen:
+            continue
+
+        def num(key, lo, hi):
+            v = r.get(key)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+                return None
+            return float(min(max(v, lo), hi))
+        seen.add(cc)
+        out.append({"cc": cc, "toll": num("toll", 0.0, 2.0), "fuel": num("fuel", 0.5, 4.0)})
+        if len(out) >= MAX_COUNTRIES:
+            break
+    return out
+
+
 def defaults(default_bodies: tuple = ()) -> dict:
     d = {k: v[0] for k, v in SPEC.items()}
     d["s_provider"] = PROVIDERS[0]
@@ -96,6 +121,7 @@ def sanitize(data: dict | None, default_bodies: tuple = (), all_bodies: tuple = 
             if any(k in d for k in DUP_KEYS) else "Standard"
     if out["s_dlevel"] in DUP_PRESETS:               # poziom gotowy: wartości szczegółowe zawsze zgodne z nim
         out.update(DUP_PRESETS[out["s_dlevel"]])
+    out[COUNTRY_KEY] = clean_countries(d.get(COUNTRY_KEY))
     rules = d.get(RULES_KEY)
     if isinstance(rules, list) and all(isinstance(r, dict) for r in rules):
         from .pricing import migrate_rule_records
@@ -113,6 +139,8 @@ def global_snapshot(state, rules_records: list | None) -> dict:
     snap = {k: state[k] for k in GLOBAL_KEYS if k in state}
     if rules_records is not None:
         snap[RULES_KEY] = rules_records
+    if state.get("s_countries_cur") is not None:                   # tabelę krajów edytuje się w React; Streamlit tylko ją przepisuje, żeby autozapis jej nie skasował
+        snap[COUNTRY_KEY] = state["s_countries_cur"]
     return snap
 
 
@@ -121,6 +149,8 @@ def global_part(values: dict) -> dict:
     out = {k: values[k] for k in GLOBAL_KEYS if k in values}
     if values.get(RULES_KEY) is not None:
         out[RULES_KEY] = values[RULES_KEY]
+    if values.get(COUNTRY_KEY) is not None:
+        out[COUNTRY_KEY] = values[COUNTRY_KEY]
     return out
 
 
@@ -167,7 +197,11 @@ def settings_ui(admin: bool = True) -> list[dict]:
          "note": "Te ustawienia są jedne dla całej firmy: zmiana działa u wszystkich kont, we wszystkich formatach i w Kalkulatorze.",
          "fields": [
              _num("s_fuel", "Cena paliwa", 0.01, unit="EUR/l"), _num("s_cons", "Spalanie", 0.5, unit="l/100 km"),
-             _num("s_toll", "Średnie myto", 0.01, unit="EUR/km"),
+             _num("s_toll", "Średnie myto", 0.01, "Stawka ogólna: dla krajów bez własnej stawki w tabeli poniżej i tam, gdzie nie znamy kilometrów w krajach.", unit="EUR/km"),
+             {"key": COUNTRY_KEY, "label": "Myto i paliwo wg kraju", "kind": "countries", "when": None,
+              "help": "Stawki dla wybranych krajów: myto EUR/km (np. według oficjalnych taryf dla 40 t) i stawka za litr paliwa (EUR/l) tam, gdzie auto jedzie. "
+                      "Puste pole = stawka ogólna z góry. Liczą się dla tras wyznaczonych po drogach (kilometry w krajach wynikają z kształtu trasy); "
+                      "ranking w Symulatorze przed wyznaczeniem tras używa stawek ogólnych."},
              _num("s_day", "Koszt dnia pracy", 10, "Auto + kierowca za jeden dzień pracy.", "EUR"),
              _num("s_chan", "Przeprawa przez La Manche", 10, "Eurotunel lub prom, za jedną przeprawę. 0 = opłata nie jest doliczana "
                   "(trasa i tak jest oznaczona).", "EUR"),

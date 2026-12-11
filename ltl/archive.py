@@ -93,6 +93,11 @@ def build_orders(sheet: dict, plan: dict) -> list[dict]:
     return out
 
 
+def build_countries(sheet: dict) -> list[dict]:
+    """Wiersze tabeli ``archive_countries``: kilometry, myto i paliwo trasy w krajach (z kosztów arkusza)."""
+    return [{"cc": r["cc"], "km": r.get("km"), "tolls_eur": r.get("toll"), "fuel_eur": r.get("fuel")} for r in sheet.get("by_country") or []]
+
+
 # Po zakończeniu trasy zmieniają się tylko pola, które nie wpływają na koszty ani przychód: płatności, dyspozytor i uwaga zlecenia.
 DONE_EDITABLE = ("pay_status", "pay_term_days", "dispatcher", "note")
 
@@ -144,6 +149,8 @@ ORDER_COLUMNS = [
     ("rate_per_km", "Stawka €/km", "0.00"), ("pay_status", "Płatność", None), ("pay_term_days", "Termin płatności (dni)", "0"),
     ("pay_due", "Płatność do", "date"), ("note", "Uwaga", None),
 ]
+COUNTRY_COLUMNS = [("route_code", "Nr trasy", None), ("vehicle", "Pojazd", None), ("cc", "Kraj", None), ("km", "Km", "#,##0"),
+                   ("tolls_eur", "Myto (€)", "#,##0.00"), ("fuel_eur", "Paliwo (€)", "#,##0.00")]
 ASSUMPTION_COLUMNS = [("fuel_eur_l", "Paliwo (€/l)"), ("cons_l_100km", "Spalanie (l/100 km)"), ("toll_eur_km", "Myto (€/km)"), ("day_cost_eur", "Dzień pracy (€)"),
                       ("speed_kmh", "Prędkość (km/h)"), ("handling_h", "Postój na punkt (h)"), ("channel_eur", "Prom (€)"), ("tunnel_eur", "Tunel (€)"),
                       ("windows", "Okna czasowe")]
@@ -173,7 +180,7 @@ def _cell(v, fmt):
     return v
 
 
-def archive_to_xlsx(routes: list[dict], orders: list[dict], scope_label: str, user: str) -> bytes:
+def archive_to_xlsx(routes: list[dict], orders: list[dict], scope_label: str, user: str, countries: list[dict] | None = None) -> bytes:
     """Excel z archiwum: arkusze „Trasy” (jedna trasa = jeden wiersz), „Zlecenia” (jedno zlecenie = jeden wiersz, z kodem trasy) i „Założenia”
     (stawki, z których policzono koszty każdej trasy) - gotowe do tabel przestawnych."""
     from openpyxl import Workbook
@@ -208,6 +215,7 @@ def archive_to_xlsx(routes: list[dict], orders: list[dict], scope_label: str, us
     ws.title = "Trasy"
     sheet(ws, ROUTE_COLUMNS, routes)
     sheet(wb.create_sheet("Zlecenia"), ORDER_COLUMNS, _with_route(orders, routes))
+    sheet(wb.create_sheet("Kraje"), COUNTRY_COLUMNS, _with_route(countries or [], routes))
     wa = wb.create_sheet("Założenia")
     cols = [("code", "Nr trasy", None), ("vehicle", "Pojazd", None)] + [(k, lbl, None) for k, lbl in ASSUMPTION_COLUMNS]
     sheet(wa, cols, [{**r, **{k: ("tak" if v else "nie") if k == "windows" else v for k, v in (r.get("assumptions") or {}).items()}} for r in routes])
@@ -224,7 +232,7 @@ def archive_to_xlsx(routes: list[dict], orders: list[dict], scope_label: str, us
 
 def archive_to_csv(rows: list[dict], kind: str = "routes", routes: list[dict] | None = None) -> bytes:
     """CSV (średniki, przecinek dziesiętny, BOM - tak otwiera go polski Excel) trasy albo zleceń archiwum."""
-    columns = ROUTE_COLUMNS if kind == "routes" else ORDER_COLUMNS
+    columns = {"routes": ROUTE_COLUMNS, "orders": ORDER_COLUMNS, "countries": COUNTRY_COLUMNS}[kind]
     data = rows if kind == "routes" else _with_route(rows, routes or [])
 
     def esc(v, fmt) -> str:

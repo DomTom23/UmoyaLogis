@@ -242,6 +242,15 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   (`OptimizerParams.dup_radius_km` = `s_dvar`, 50 km): zlecenia o obu końcach w tym promieniu i zgodnych datach nie trafiają do jednego wariantu.
   Raport na zestawie ofert (np. eksport „Historia ofert"): `python scripts/dup_report.py plik.csv [--geo]` (dawne vs nowe wykrywanie, grupy, pary, które przeszły).
   Wzorzec starego zachowania: `DupParams(chain=False, city_match=False, date_windows=False)` (testy porównują z `tests/ref_duplicates.py`).
+- **Myto i paliwo wg kraju** (`ltl/countries.py`, `costs.CostParams.toll_by_country` / `fuel_by_country`, ustawienie wspólne `settings.COUNTRY_KEY` = `s_countries`: lista `{cc, toll, fuel}`, `None` = stawka ogólna `s_toll` / `s_fuel`;
+  edytor `CountriesEditor` w `SettingsPanel.tsx`, w „Koszty…” i w panelu Symulatora): kilometry trasy w krajach liczy `route_km_by_country` z **kształtu odcinków** (`Leg.shape`, kawałki po 4 km; km skalowane do km serwera tras)
+  i **siatki krajów** `ltl/data/country_grid.npz` (0,05°, kraj najbliższej miejscowości GeoNames cities1000, CC BY 4.0; budowa jednorazowa `scripts/build_country_grid.py` - wymaga scipy, aplikacja tylko numpy; błąd granicy kilka km;
+  punkty poza siatką = `??` = stawki ogólne). `route_edit.evaluate_route` (jedyna ścieżka tras po drogach: Kalkulator, ranking Symulatora, Streamlit) przekazuje je do `costs.operating_cost(km_by_country=...)`: z tabelą krajów
+  myto i paliwo to suma km kraju x stawka kraju, bez tabeli wynik jest identyczny jak dotąd (stawka ogólna x dystans); wynik ma `by_country` (rozbicie `{cc, km, toll, fuel}`), które arkusz trasy niesie jako `by_country`
+  (szuflada: „Koszty wg kraju”), a archiwum zapisuje w tabeli `archive_countries` (arkusz „Kraje” w Excelu, CSV `kind=countries`) i w `assumptions.countries`. **Szacunki bez trasy po drogach** (optymalizator wariantów, `pricing`
+  limit szacunku, zysk pojedynczego zlecenia, „Znajdź doładunek”) nadal liczą stawką ogólną - ranking jest orientacyjny, a po wyznaczeniu trasy liczby wg krajów mogą się różnić. Tabela jest wspólna (`global_part`, `ctx.sig` zawiera
+  `s_countries`, więc zmiana unieważnia pamięć arkuszy); Streamlit nie ma jej edytora, ale używa jej (`_country_rates`) i **przepisuje przy autozapisie** wspólnych ustawień (`s_countries_cur`), żeby jej nie skasować. Tabela startuje pusta
+  („Dodaj typowe kraje” dopisuje kraje bez stawek) - stawek nie zgadujemy, bo oficjalne taryfy (np. BALM dla DE) zmieniają się co roku. Test: `tests/test_country_costs.py`, `tests/e2e/test_country_costs.py`.
 - **Zlecenie anulowane:** liczy się tylko „dodatkowe wynagrodzenie”, bez frachtu (`workspace.order_revenue`).
 - **Marża zlecenia** liczona osobno (przychód minus km zlecenia × średni koszt trasy na km); marża trasy liczy całość.
 - **Koszty zlecenia** (`route_sheet.build_sheet`, wiersze zleceń): „Koszt razem”, „Paliwo”, „Opłaty drogowe”, „Prom/tunel” = udział kosztów trasy wg km zlecenia (km zlecenia / km trasy; km z oferty albo szacunek z

@@ -82,6 +82,18 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
                 {info.real && info.straight_legs.length > 0 && ` Odcinki ${info.straight_legs.map((i) => i + 1).join(", ")} liczone linią prostą (serwer tras nie wyznaczył drogi${info.error ? `: ${info.error}` : ""}).`}
               </p>
             )}
+            {!!route.by_country?.length && (
+              <>
+                <h3>Koszty wg kraju</h3>
+                <table className="mini country-costs">
+                  <thead><tr><th>Kraj</th><th className="r">Km</th><th className="r">Myto (€)</th><th className="r">Paliwo (€)</th></tr></thead>
+                  <tbody>{route.by_country.map((r) => (
+                    <tr key={r.cc}><td>{r.cc === "??" ? "poza mapą" : r.cc}{route.assumptions?.countries?.some((x) => x.cc === r.cc && (x.toll !== null || x.fuel !== null)) && <span className="small muted" title="Kraj ma własną stawkę w ustawieniach"> ●</span>}</td>
+                      <td className="r">{fmtInt(r.km)}</td><td className="r">{fmtMoney(r.toll)}</td><td className="r">{fmtMoney(r.fuel)}</td></tr>))}</tbody>
+                </table>
+                <p className="small muted">Stawki krajów zmienisz w „Koszty…” (● = własna stawka kraju, bez znaku - stawka ogólna). Kilometry w krajach wynikają z przebiegu trasy po drogach.</p>
+              </>
+            )}
             {route.start && <p className="small muted">Start trasy: {route.start.source === "own" ? "własny punkt" : route.start.source === "prev" ? "koniec poprzedniej trasy auta" : "baza auta"} ({route.start.place || "—"}). Zmienisz go w zakładce „Przebieg trasy”.</p>}
             {route.assumptions && c && (
               <p className="small muted">Koszty liczone ze stawek: paliwo {route.assumptions.fuel_eur_l.toLocaleString("pl-PL")} €/l · spalanie {route.assumptions.cons_l_100km.toLocaleString("pl-PL")} l/100 km · myto {route.assumptions.toll_eur_km.toLocaleString("pl-PL")} €/km

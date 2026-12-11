@@ -5,7 +5,7 @@ import { Field } from "./sim/SettingsPanel";
 import { useSimSettings } from "./sim/useSimSettings";
 import type { SettingValue, SimField } from "./sim/types";
 
-const COST_KEYS = ["s_fuel", "s_cons", "s_toll", "s_day", "s_chan", "s_tun"];
+const COST_KEYS = ["s_fuel", "s_cons", "s_toll", "s_countries", "s_day", "s_chan", "s_tun"];
 const TIME_KEYS = ["s_speed", "s_hand", "s_wph", "s_wrest", "s_win", "s_open", "s_close", "s_tol", "s_drest", "s_idle"];
 const AFFECTED = ["fleet", "vehicles", "map", "compare", "stops", "suggest"];                 // widoki zależne od kosztów i czasu
 

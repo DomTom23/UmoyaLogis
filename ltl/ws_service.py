@@ -227,6 +227,7 @@ class WorkspaceService:
         route_row, order_rows, end = rsh.build_sheet(route["code"], plan, e.ev if e else None, e.route.km if e else None,
                                                      calendar_days(e), shown_prev, ctx.place, depart)
         info = None
+        by_country: list = []
         cost = None
         sched = None
         crossings = []
@@ -238,6 +239,8 @@ class WorkspaceService:
             cost = {k: ev.get(k) for k in ("revenue", "total", "profit", "fuel", "tolls", "labor", "fees", "idle_cost", "days",
                                            "drive_h", "loaded_km", "empty_km", "manual_fees")}
             cost["peak_ldm"], cost["peak_weight_t"] = e.v.peak_ldm, e.v.peak_weight_t
+            by_country = [{"cc": r["cc"], "km": round(r["km"], 1), "toll": round(r["toll"], 2), "fuel": round(r["fuel"], 2)}
+                          for r in ev.get("by_country", []) if r["km"] >= 0.5]      # km, myto i paliwo w krajach trasy (stawki wg kraju albo ogólne)
             cost["orders_total"] = round(sum(r["Koszt razem (€)"] or 0.0 for r in order_rows), 2)       # suma kosztów zleceń (udział wg km); reszta to puste km i dojazd
             s = e.sch
             sched = {"feasible": s.feasible, "max_late_h": s.max_late_h, "wait_h": s.wait_h, "rest_h": s.rest_h,
@@ -250,7 +253,8 @@ class WorkspaceService:
             children.append({"order_id": o["id"], **row})
         v = ctx.vals                                      # stawki, z których policzono koszty - pokazujemy je w podsumowaniu trasy (przejrzystość)
         assumptions = {"fuel_eur_l": v["s_fuel"], "cons_l_100km": v["s_cons"], "toll_eur_km": v["s_toll"], "day_cost_eur": v["s_day"],
-                       "speed_kmh": v["s_speed"], "handling_h": v["s_hand"], "channel_eur": v["s_chan"], "tunnel_eur": v["s_tun"], "windows": bool(v["s_win"])}
+                       "speed_kmh": v["s_speed"], "handling_h": v["s_hand"], "channel_eur": v["s_chan"], "tunnel_eur": v["s_tun"], "windows": bool(v["s_win"]),
+                       "countries": v.get("s_countries") or []}
         start_info = None                                 # skąd startuje trasa: własny punkt / koniec poprzedniej trasy / baza auta
         if e is not None:
             s0 = e.v.stops[0] if e.v.stops and e.v.stops[0].kind == "S" else None
@@ -262,7 +266,7 @@ class WorkspaceService:
             "variant_id": vrow["id"], "label": vrow["label"], "version": vrow["version"], "updated_by": vrow["updated_by"],
             "updated_at": vrow["updated_at"], "note": plan.get("note", ""), "start_at": plan.get("start_at"),
             "row": route_row, "children": children, "evaluated": e is not None, "why": why, "problems": problems,
-            "route_info": info, "cost": cost, "schedule": sched, "crossings": crossings,
+            "route_info": info, "cost": cost, "by_country": by_country, "schedule": sched, "crossings": crossings,
             "paid_sections": plan.get("paid_sections", []), "end": end, "end_point": end_point(plan, ctx.geocode) if plan["orders"] else None,
             "assumptions": assumptions, "start": start_info, "estimated_orders": estimated,
             "orders": [{k: od.get(k) for k in ("id",) + self.ORDER_DATA_FIELDS} for od in plan["orders"]],
@@ -440,7 +444,7 @@ class WorkspaceService:
         now = datetime.now().isoformat(timespec="seconds")
         record = arch.build_record(route, vehicle, sheet, plan, ctx.fmt, len(self.store.list_variants(route_id)), now, user)
         return self.store.finish_route(route_id, vrow["id"], user, ("draft", "active"), record, arch.build_orders(sheet, plan), sheet, plan,
-                                       sheet.get("assumptions"), expected_version=vrow["version"])
+                                       sheet.get("assumptions"), expected_version=vrow["version"], countries=arch.build_countries(sheet))
 
     def done_routes(self, ctx: WsCtx, vehicle: dict, scope: str, owner: str) -> list[dict]:
         """Zakończone trasy auta, najnowsza pierwsza - z zamrożonych migawek archiwum (bez liczenia tras po drogach). Zakończona trasa bez migawki

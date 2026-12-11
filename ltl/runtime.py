@@ -24,8 +24,20 @@ def format_values(data: dict | None, glob: dict | None = None) -> dict:
     return out
 
 
+def country_rates(rows) -> tuple[dict, dict]:
+    """Tabela krajów z ustawień ({cc, toll, fuel}) -> ({kraj: myto EUR/km}, {kraj: paliwo EUR/l}); wiersze bez stawki pomijamy (kraj dostaje stawkę ogólną)."""
+    toll, fuel = {}, {}
+    for r in rows or []:
+        if r.get("toll") is not None:
+            toll[r["cc"]] = float(r["toll"])
+        if r.get("fuel") is not None:
+            fuel[r["cc"]] = float(r["fuel"])
+    return toll, fuel
+
+
 def cost_params(s: Mapping) -> CostParams:
-    return CostParams(day_cost_eur=s["s_day"], avg_speed_kmh=s["s_speed"], fuel_l_per_100km=s["s_cons"],
+    toll_cc, fuel_cc = country_rates(s.get("s_countries"))
+    return CostParams(toll_by_country=toll_cc, fuel_by_country=fuel_cc, day_cost_eur=s["s_day"], avg_speed_kmh=s["s_speed"], fuel_l_per_100km=s["s_cons"],
                       fuel_price_eur=s["s_fuel"], toll_eur_per_km=s["s_toll"], channel_crossing_eur=s["s_chan"],
                       alpine_tunnel_eur=s["s_tun"], handling_h_per_stop=s["s_hand"], waypoint_stop_h=s["s_wph"],
                       weekly_rest_days=weekly_rest_days(s["s_wrest"]))

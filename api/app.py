@@ -942,16 +942,18 @@ def _date_param(v: str | None, name: str) -> str | None:
         raise HTTPException(422, f"{name}: data w formacie RRRR-MM-DD")
 
 
-def _archive_rows(scope: "Scope", vehicle_id: int | None, date_from: str | None, date_to: str | None, with_orders: bool = False):
+def _archive_rows(scope: "Scope", vehicle_id: int | None, date_from: str | None, date_to: str | None, with_orders: bool = False, with_countries: bool = False):
     store = service().store
     routes = store.archive_routes(scope.scope, scope.owner, vehicle_id, _date_param(date_from, "date_from"), _date_param(date_to, "date_to"))
-    return routes, (store.archive_orders([r["route_id"] for r in routes]) if with_orders else [])
+    ids = [r["route_id"] for r in routes]
+    rows = store.archive_orders(ids) if with_orders else []
+    return routes, rows, (store.archive_countries(ids) if with_countries else [])
 
 
 @app.get("/api/archive", dependencies=[Depends(auth)])
 def archive(vehicle_id: int | None = None, date_from: str | None = None, date_to: str | None = None, orders: bool = False, scope: Scope = Depends()):
     """Archiwum zakończonych tras trybu pracy: rekordy tras (płaskie kolumny do analiz), sumy i - na życzenie - ich zlecenia. Filtr: auto i daty zakończenia."""
-    routes, rows = _archive_rows(scope, vehicle_id, date_from, date_to, orders)
+    routes, rows, _ = _archive_rows(scope, vehicle_id, date_from, date_to, orders)
     out = {"routes": routes, "totals": arch.totals(routes)}
     if orders:
         meta = {r["route_id"]: r for r in routes}
@@ -962,19 +964,19 @@ def archive(vehicle_id: int | None = None, date_from: str | None = None, date_to
 @app.get("/api/archive/export.xlsx", dependencies=[Depends(auth)])
 def archive_xlsx(vehicle_id: int | None = None, date_from: str | None = None, date_to: str | None = None, scope: Scope = Depends()):
     """Excel z archiwum: arkusze „Trasy”, „Zlecenia”, „Założenia” i „Informacje” (jedno zlecenie = jeden wiersz - gotowe do tabel przestawnych)."""
-    routes, orders = _archive_rows(scope, vehicle_id, date_from, date_to, True)
-    data = arch.archive_to_xlsx(routes, orders, "osobista" if scope.scope == "personal" else "grupowa", scope.user)
+    routes, orders, countries = _archive_rows(scope, vehicle_id, date_from, date_to, True, True)
+    data = arch.archive_to_xlsx(routes, orders, "osobista" if scope.scope == "personal" else "grupowa", scope.user, countries)
     return RawResponse(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        headers={"Content-Disposition": f"attachment; filename=\"archiwum_tras_{datetime.now():%Y-%m-%d}.xlsx\""})
 
 
 @app.get("/api/archive/export.csv", dependencies=[Depends(auth)])
 def archive_csv(kind: str = "routes", vehicle_id: int | None = None, date_from: str | None = None, date_to: str | None = None, scope: Scope = Depends()):
-    """CSV z archiwum (średniki, BOM): ``kind`` = routes (jedna trasa = wiersz) albo orders (jedno zlecenie = wiersz)."""
-    if kind not in ("routes", "orders"):
-        raise HTTPException(422, "kind: routes albo orders")
-    routes, orders = _archive_rows(scope, vehicle_id, date_from, date_to, kind == "orders")
-    data = arch.archive_to_csv(routes if kind == "routes" else orders, kind, routes)
+    """CSV z archiwum (średniki, BOM): ``kind`` = routes (jedna trasa = wiersz), orders (jedno zlecenie = wiersz) albo countries (trasa x kraj: km, myto, paliwo)."""
+    if kind not in ("routes", "orders", "countries"):
+        raise HTTPException(422, "kind: routes, orders albo countries")
+    routes, orders, countries = _archive_rows(scope, vehicle_id, date_from, date_to, kind == "orders", kind == "countries")
+    data = arch.archive_to_csv({"routes": routes, "orders": orders, "countries": countries}[kind], kind, routes)
     return RawResponse(content=data, media_type="text/csv; charset=utf-8",
                        headers={"Content-Disposition": f"attachment; filename=\"archiwum_{kind}_{datetime.now():%Y-%m-%d}.csv\""})
 

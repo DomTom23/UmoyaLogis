@@ -1,12 +1,14 @@
 /** Typy Symulatora (odpowiedzi `/api/sim/*`). */
 export type FieldWhen = { key: string; truthy?: boolean; equals?: string | number } | null;
 export interface SimField {
-  key: string; label: string; kind: "number" | "bool" | "choice" | "multi" | "rules" | "text";
+  key: string; label: string; kind: "number" | "bool" | "choice" | "multi" | "rules" | "text" | "countries";
   min?: number; max?: number; step?: number; int?: boolean; unit?: string; help?: string; placeholder?: string; when: FieldWhen;
   options?: { value: string | number; label: string }[];
 }
 export interface SimGroup { id: string; title: string; shared: boolean; open: boolean; note?: string; fields: SimField[] }
-export type SettingValue = number | boolean | string | string[];
+/** Stawki myta i paliwa jednego kraju (``null`` = stawka ogólna). */
+export interface CountryRate { cc: string; toll: number | null; fuel: number | null }
+export type SettingValue = number | boolean | string | string[] | CountryRate[];
 export type Rule = Record<string, string | number | boolean | null>;
 export interface SimSettings {
   format: string; formats: string[]; values: Record<string, SettingValue>; rules: Rule[]; rule_columns: string[]; rule_directions: string[];

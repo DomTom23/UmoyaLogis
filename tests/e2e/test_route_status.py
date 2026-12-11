@@ -135,7 +135,7 @@ def test_archive_tab_lists_finished_routes_and_exports(make_stack, page, tmp_pat
     path = tmp_path / "a.xlsx"
     dl.value.save_as(path)
     wb = load_workbook(path)
-    assert wb.sheetnames == ["Trasy", "Zlecenia", "Założenia", "Informacje"] and wb["Trasy"].max_row == 2 and wb["Zlecenia"].max_row == 3
+    assert wb.sheetnames == ["Trasy", "Zlecenia", "Kraje", "Założenia", "Informacje"] and wb["Trasy"].max_row == 2 and wb["Zlecenia"].max_row == 3
     with page.expect_download() as dl2:
         page.get_by_role("button", name="CSV zleceń").click()
     text = io.open(dl2.value.path(), encoding="utf-8-sig").read()

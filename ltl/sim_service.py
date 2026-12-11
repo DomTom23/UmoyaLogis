@@ -37,7 +37,7 @@ from .routing import LRUCache
 from .runtime import RouteConfig
 from .sample import SAMPLE_TEXT
 from .schedule import from_h, order_windows
-from .settings import (DEFAULT_FORMAT, FORMAT_KEYS, GLOBAL_KEYS, RULES_KEY, SETTING_KEYS, global_part, load_global, sanitize,
+from .settings import (COUNTRY_KEY, DEFAULT_FORMAT, FORMAT_KEYS, GLOBAL_KEYS, RULES_KEY, SETTING_KEYS, global_part, load_global, sanitize,
                        settings_ui)
 from .storage import OUTCOMES, Store
 from .ws_eval import make_route_fn
@@ -153,6 +153,7 @@ class SimService:
         values, rules = self._values(name)
         keys = [k for k in SETTING_KEYS if k not in ("opt_online", "opt_drop", "opt_history", "origin_country", "origin_postal")]
         out = {k: values[k] for k in keys}
+        out[COUNTRY_KEY] = values[COUNTRY_KEY]                              # tabela stawek wg kraju (lista) - poza SPEC, jak reguły cen
         return {"format": name, "formats": self.formats(), "values": out,
                 "rules": rules if rules else rules_to_frame(DEFAULT_RULES).to_dict("records"),
                 "rule_columns": list(RULE_COLUMNS), "rule_directions": list(DIRECTION_LABELS.values()), "groups": settings_ui(admin),
@@ -169,7 +170,7 @@ class SimService:
                           DEFAULT_BODIES, ALL_BODIES)
         self.store.save_format(name, {k: merged[k] for k in FORMAT_KEYS})
         glob = load_global(self.store)
-        new_glob = global_part(sanitize({**glob, **{k: v for k, v in changes.items() if k in GLOBAL_KEYS}}, DEFAULT_BODIES, ALL_BODIES))
+        new_glob = global_part(sanitize({**glob, **{k: v for k, v in changes.items() if k in GLOBAL_KEYS or k == COUNTRY_KEY}}, DEFAULT_BODIES, ALL_BODIES))
         if rules is not None:           # zapisujemy też niekompletne wiersze (edytor ich nie gubi); do obliczeń `build_params` pomija je
             rec = pd.DataFrame(rules, columns=list(rules_to_frame(DEFAULT_RULES).columns))
             new_glob[RULES_KEY] = rec.astype(object).where(rec.notna(), None).to_dict("records")

@@ -328,7 +328,7 @@ def test_archive_filters_exports_and_scope(client):
     assert xlsx.status_code == 200 and "archiwum_tras_" in xlsx.headers["content-disposition"]
     from openpyxl import load_workbook
     wb = load_workbook(io.BytesIO(xlsx.content))
-    assert wb.sheetnames == ["Trasy", "Zlecenia", "Założenia", "Informacje"]
+    assert wb.sheetnames == ["Trasy", "Zlecenia", "Kraje", "Założenia", "Informacje"]
     heads = [c_.value for c_ in wb["Trasy"][1]]
     assert {"Nr trasy", "Pojazd", "Przychód (€)", "Marża łącznie (€)", "Marża €/km"} <= set(heads)
     assert wb["Trasy"].max_row == 3 and wb["Zlecenia"].max_row == 4 and wb["Założenia"].max_row == 3
