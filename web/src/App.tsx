@@ -149,6 +149,7 @@ export default function App() {
 
   /** Wykonuje zmianę; konflikt wersji (ktoś zapisał wcześniej) = ostrzeżenie i odświeżenie. */
   const undoStack = useRef<UndoItem[]>([]);
+  const doneDirty = useRef(false);                                   // ostatnia zmiana dotknęła zakończonej trasy (płatności, wznowienie)
   const undoRef = useRef<() => void>(() => undefined);
   const run = useCallback(async (fn: () => Promise<unknown>, ok?: string, undo?: UndoItem) => {
     try {
@@ -166,8 +167,11 @@ export default function App() {
       qc.invalidateQueries({ queryKey: ["vehicles"] });
       qc.invalidateQueries({ queryKey: ["map"] });
       qc.invalidateQueries({ queryKey: ["compare"] });
-      qc.invalidateQueries({ queryKey: ["done"] });                 // zakończone trasy (płatności) i archiwum
-      qc.invalidateQueries({ queryKey: ["archive"] });
+      if (doneDirty.current) {                                       // zakończone trasy to duży, zamrożony zestaw - odświeżamy go tylko po zmianie, która go dotyczy
+        doneDirty.current = false;
+        qc.invalidateQueries({ queryKey: ["done"] });
+        qc.invalidateQueries({ queryKey: ["archive"] });
+      }
       qc.invalidateQueries({ queryKey: ["pool"] });                 // edycje zleceń wracają też na listę zleceń (pula), a dodane zlecenia znikają z podpowiedzi
     }
   }, [qc, toast]);
@@ -176,8 +180,9 @@ export default function App() {
   // zmiany tej samej osoby (np. status i termin płatności) nie kończą się fałszywym konfliktem wersji.
   const queues = useRef<Record<number, Promise<unknown>>>({});
   const versions = useRef<Record<number, number>>({});
-  const mutate = useCallback((r: RouteSheet, call: (version: number) => Promise<{ version: number }>, ok?: string, undo?: UndoItem) =>
-    run(() => {
+  const mutate = useCallback((r: RouteSheet, call: (version: number) => Promise<{ version: number }>, ok?: string, undo?: UndoItem) => {
+    if (r.status === "done") doneDirty.current = true;
+    return run(() => {
       const next = (queues.current[r.variant_id] ?? Promise.resolve()).catch(() => undefined).then(async () => {
         const res = await call(Math.max(r.version, versions.current[r.variant_id] ?? 0));
         versions.current[r.variant_id] = res.version;
@@ -185,7 +190,8 @@ export default function App() {
       });
       queues.current[r.variant_id] = next;
       return next;
-    }, ok, undo), [run]);
+    }, ok, undo);
+  }, [run]);
 
   /** Najświeższa wersja wariantu (z ostatniej odpowiedzi serwera albo z listy) - odwrócenia i przenoszenia nie mogą używać starej. */
   const verOf = (variantId: number) => Math.max(routesRef.current.find((x) => x.variant_id === variantId)?.version ?? 0, versions.current[variantId] ?? 0);
@@ -377,6 +383,7 @@ export default function App() {
              { label: `rozpoczęcie trasy ${r.code}`, run: async () => { await api.setStatus(r.route_id, "draft", { fmt: effFmt }); } });
   };
   const reopenRoute = (r: RouteSheet, to: "draft" | "active") => {
+    if (r.status === "done") doneDirty.current = true;
     const back = r.status === "done" ? "wznowiona" : "cofnięta do roboczych";
     void run(() => api.setStatus(r.route_id, to, { fmt: effFmt }), to === "active" ? `Trasa ${r.code} wznowiona (w trakcie).` : `Trasa ${r.code} ${back}.`,
              r.status === "active" ? { label: `cofnięcie trasy ${r.code} do roboczych`, run: async () => { await api.setStatus(r.route_id, "active", { fmt: effFmt }); } } : undefined);

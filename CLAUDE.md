@@ -197,7 +197,7 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   25,9 s -> 9,3 s, ciepła 82 -> ok. 40 ms. **JSON**: ciężkie odpowiedzi (`/fleet`, `/variants/{id}`, `/compare`, `/map`, `/pool`, Symulator `parse/analyze/search/map`) zwracaj przez `api/fastjson.fast_json` -
   dane z usług są już typami JSON, a `jsonable_encoder` FastAPI kosztował ok. 5x więcej niż sam zapis (przy typie spoza JSON helper wraca do zwykłej drogi, wynik ten sam). **Front**: `App` nie może czytać
   `fleet.isFetching` (każde odpytanie przerysowywało całą tabelę dwa razy: ok. 1500 mutacji DOM i długie zadania co 8 s) - wskaźnik „Odświeżanie…” to osobny `FleetFetching` (`useIsFetching`); pola filtrów
-  i wyszukiwania w dużych tabelach to `DebouncedInput` (tekst od razu, filtr po 180 ms przerwy, Enter/blur od razu) - bez tego każdy znak przeliczał i przerysowywał całą tabelę (ok. 100 ms).
+  **Odpytywanie**: `Store.list_variants` liczy zlecenia w SQL (`json_array_length`, bez wczytywania planów); zakończone trasy (`["done"]`, ok. 5,5 KB/trasę) odświeżają się tylko po zmianie, która ich dotyczy (`doneDirty` w `App.tsx`), a nie po każdej edycji. Pola filtrów i wyszukiwania w dużych tabelach to `DebouncedInput` (tekst od razu, filtr po 180 ms przerwy, Enter/blur od razu) - bez tego każdy znak przeliczał i przerysowywał całą tabelę (ok. 100 ms).
 
 ## Struktura
 - `app.py` - tylko router: logowanie kontami (`ltl.accounts`), CSS i jedna strona (`st.navigation` z ukrytym menu). Nie dodawaj tu logiki.

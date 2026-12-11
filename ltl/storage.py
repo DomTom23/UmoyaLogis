@@ -794,17 +794,26 @@ class Store:
                       (int(variant_id), datetime.now().isoformat(timespec="seconds"), int(route_id)))
 
     def list_variants(self, route_id: int) -> list[dict]:
+        """Warianty trasy z liczbą zleceń. Liczbę liczy SQLite (``json_array_length``) - lista tras woła to dla każdej trasy co kilka sekund, a wczytywanie
+        całych planów tylko po to, by je zliczyć, było najdroższą częścią odpytywania; przy uszkodzonym JSON-ie wracamy do wolniejszej drogi."""
         with self._conn() as c:
-            rows = c.execute("SELECT id, seq, label, data, version, updated_at, updated_by FROM variants "
-                             "WHERE route_id=? ORDER BY seq, id", (int(route_id),)).fetchall()
-        out = []
-        for vid, seq, label, data, ver, upd, by in rows:
             try:
-                n = len(json.loads(data).get("orders", []))
-            except ValueError:
-                n = 0
-            out.append({"id": vid, "seq": seq, "label": label, "n_orders": n, "version": ver, "updated_at": upd, "updated_by": by})
-        return out
+                rows = c.execute("SELECT id, seq, label, COALESCE(json_array_length(json_extract(data, '$.orders')), 0), version, updated_at, updated_by "
+                                 "FROM variants WHERE route_id=? ORDER BY seq, id", (int(route_id),)).fetchall()
+            except sqlite3.OperationalError:
+                rows = None
+            if rows is None:
+                rows = c.execute("SELECT id, seq, label, data, version, updated_at, updated_by FROM variants WHERE route_id=? ORDER BY seq, id",
+                                 (int(route_id),)).fetchall()
+                counts = []
+                for r in rows:
+                    try:
+                        counts.append(len(json.loads(r[3]).get("orders", [])))
+                    except ValueError:
+                        counts.append(0)
+                rows = [(r[0], r[1], r[2], n, r[4], r[5], r[6]) for r, n in zip(rows, counts)]
+        return [{"id": vid, "seq": seq, "label": label, "n_orders": n, "version": ver, "updated_at": upd, "updated_by": by}
+                for vid, seq, label, n, ver, upd, by in rows]
 
     def get_variant(self, variant_id: int) -> dict | None:
         """Wariant z danymi planu; ``route_status`` i ``route_active`` to status trasy i jej wybrany wariant (do blokad edycji)."""
