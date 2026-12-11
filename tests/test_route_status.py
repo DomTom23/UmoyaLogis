@@ -393,3 +393,19 @@ def test_finish_refuses_a_snapshot_when_the_plan_changed_meanwhile(client):
     assert store.get_route(route["route_id"])["status"] == "draft" and c.get("/api/archive").json()["routes"] == []
     svc.base_sheet = real
     assert _status(c, route["route_id"], "done").status_code == 200                        # ponowna próba po odświeżeniu przechodzi
+
+
+def test_done_route_can_be_copied_as_a_new_draft_and_vehicle_delete_clears_the_archive(client):
+    c, store, vid = client
+    route = _fleet(c, vid)[0]
+    assert _status(c, route["route_id"], "done").status_code == 200
+    done = _done(c, vid)[0]
+    r = c.post(f"/api/variants/{done['variant_id']}/copy?scope=group", json={"to_scope": "group"})       # „Kopiuj jako nową trasę roboczą”
+    assert r.status_code == 200
+    [copy] = _fleet(c, vid)
+    assert copy["status"] == "draft" and copy["route_id"] == r.json()["route_id"] and [k["order_id"] for k in copy["children"]] == ["T0", "T1"]
+    assert len(c.get("/api/archive").json()["routes"]) == 1                                              # kopia nie rusza archiwum
+    store.delete_vehicle(vid)
+    with store._conn() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM archive_routes").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM archive_orders").fetchone()[0] == 0
