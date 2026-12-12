@@ -1,4 +1,4 @@
-# Optymalizator Tras LTL
+# Symulator Tras LTL
 
 Streamlit + Pandas + Leaflet (własny komponent mapy). Wklejasz dane z Timocom / Trans.eu, aplikacja liczy koszty
 i podpowiada najbardziej zyskowne doładunki (TOP 10).
@@ -73,7 +73,7 @@ wczytuje i usuwa się w kroku 1 („Zapisane tabele zleceń”), rankingi ogląd
   oraz eksport CSV.
 * **Czas pracy:** 2 h na każdy załadunek i rozładunek (ustawienie w panelu bocznym).
 * **Ceny szacunkowe** dla ofert bez ceny: stawka × LDM wg kraju załadunku/rozładunku (domyślnie z CH 150 EUR/LDM,
-  do CH 250, do GB 300, z GB 150, z/do BENELUX i DE 200 EUR/LDM; min. przychód 500 EUR; w polu „Kraj” można podać
+  do CH 250, do GB 300, z GB 150, z/do Europy (BE, NL, LU, DE, IT, AT, CZ, SK, FR) 200 EUR/LDM; z GB i z CH do całej Europy obowiązuje jednak stawka 150 z Anglii / ze Szwajcarii (reguły „do …” i „Europa” mają na to wyjątki GB>*, CH>*); min. przychód 500 EUR; w polu „Kraj” można podać
   kilka kodów po przecinku, a kierunek „z lub do kraju” obejmuje oba końce trasy). Oferta wchodzi do wariantów tylko, gdy cena szacunkowa
   osiąga minimum; przy kilku pasujących regułach obowiązuje najwyższa stawka. Reguły edytuje się w panelu bocznym.
 * **Kabotaż:** oferty z załadunkiem i rozładunkiem w tym samym kraju są wykluczane (można wyłączyć w „Dopasowanie
@@ -104,5 +104,79 @@ wczytuje i usuwa się w kroku 1 („Zapisane tabele zleceń”), rankingi ogląd
 * „Dopasowanie ofert do zestawu” (panel boczny): tylko oferty dopuszczające naczepę, nadwozia zestawu, ADR, winda,
   FTL. Powód wykluczenia każdej oferty widać w szczegółach pod tabelą zleceń. Położenie kodów pocztowych jest ustalane
   tylko dla ofert, które wejdą do wyszukiwania (równolegle, z paskiem postępu).
-* Ten sam ładunek ofertowany kilka razy (np. z różnymi stawkami) nigdy nie trafia do jednego wariantu dwa razy.
+* **Okna czasowe i harmonogram** (panel boczny „Terminy i czas pracy”, krok 3 „Data i godzina wyjazdu”): parser kart
+  Trans.eu czyta okna załadunku i rozładunku (godziny, zakresy „od - do”, dwie linie dat); oferta z samą datą ma okno w
+  godzinach przeładunków z ustawień (domyślnie 6-18). Optymalizator dobiera KOLEJNOŚĆ punktów tak, żeby wariant mieścił
+  się w oknach przy zadanej prędkości, dniu pracy 9 h (jazda + obsługa), limicie 56 h jazdy w tygodniu i odpoczynkach
+  (dobowy 11 h, tygodniowy 45 h); warianty, które się nie mieszczą (także po prawdziwych trasach), odpadają. Przyjazd przed
+  otwarciem okna = czekanie; dni kalendarzowe ponad dni pracy wchodzą do kosztów (można wyłączyć). Wyjazd: automatyczny
+  (pojazd rusza tak, by zdążyć na początek pierwszego okna) albo z podanej daty i godziny. Tabela „krok po kroku” pokazuje
+  przyjazd, okno, status (czeka / spóźnienie / odpoczynek), a ranking kolumny „Harmonogram” i „Zakończenie”. Okna można
+  poprawić w tabeli zleceń (przełącznik „Pokaż szczegóły ofert”). Tolerancja spóźnienia i wyłączenie okien: w ustawieniach.
+* **Duplikaty ofert** (panel boczny „Duplikaty ofert”): dwie oferty z **tymi samymi punktami** to duplikat **niezależnie od
+  wagi i LDM** - gdy mają niewykluczające się daty załadunku oraz: ten sam kod pocztowy odbioru i zrzutu (nazwa
+  miejscowości nie ma znaczenia) ALBO jeden koniec identyczny, a drugi z podobnym kodem (ten sam kraj, wspólne 3 pierwsze
+  znaki; w GB część przed spacją) ALBO załadunek i rozładunek wypadają w tych samych punktach na mapie (promień w
+  ustawieniach, domyślnie 10 km) ALBO ta sama miejscowość. Daty załadunku to okna: wykluczają się tylko rozłączne. Duplikaty łączą się
+  w grupy (A~B, B~C = jedna grupa); „ostre wykrywanie” (miejscowość, okna, grupy) można wyłączyć. Z grupy zostaje oferta pasująca do
+  zestawu i najlepiej płatna, pozostałe mają w tabeli powód „duplikat Tn” i nie wchodzą do wariantów.
+* **Zapora w wariancie** (domyślnie 35 km): dwa zlecenia, których załadunki i rozładunki leżą w tym promieniu (przy zgodnych datach),
+  nigdy nie trafiają do jednego wariantu - to prawie na pewno ten sam ładunek, który podwoiłby przychód. Dotyczy też ofert, które
+  przeszły przez filtr duplikatów. Uwaga: osobne ładunki z tej samej okolicy do tej samej okolicy też się wtedy nie połączą.
 * Stratne warianty (zysk ≤ 0) są ukrywane.
+
+## Interfejs: Symulator (Streamlit) i Kalkulator (React)
+
+Aplikacja ma dwie części, które łączą przyciski w nagłówkach (i wspólne logowanie kontami):
+
+* **🧮 Symulator** (Streamlit, port 8501) - wyszukiwanie doładunków. Pięć zakładek: **1 · Dane**, **2 · Zlecenia**, **3 · Start i punkty**,
+  **4 · Warianty i trasa** (ranking i mapa w jednym miejscu: trasa wybranego wariantu jest niebieska, pozostałe szare i podpisane numerem z tabeli)
+  oraz **5 · Warianty FTL** (osobny ranking wariantów ze zleceniem FTL: typ FTL albo ponad 11,9 LDM; FTL nie dostaje cen szacunkowych). Po „Szukaj doładunków” widok sam przechodzi do zakładki Zlecenia, a przyciski „Dalej →” prowadzą do
+  kolejnych etapów. Panel „Ustawienia” (koszty, szukanie, terminy, trasy) zapisuje się automatycznie w formacie ustawień konta.
+  Wygląd ustawia `.streamlit/config.toml` oraz `ltl/ui.py`. Wymaga Streamlit ≥ 1.67.
+* **✨ Nowy Symulator (beta)** (React, adres `/symulator` w Kalkulatorze, przełącznik „Symulator | Kalkulator” w pasku) - Symulator przenoszony stopniowo ze Streamlita:
+  ustawienia (generowane ze schematu, koszty i kursy wspólne dla wszystkich kont), wczytanie ofert z tekstu i plików, tabela zleceń z kwalifikacją i poprawkami liczb,
+  ranking wariantów LTL i FTL po drogach z mapą (szare pozostałe warianty), start pojazdu, data wyjazdu, punkty dodatkowe i własne ładunki, zapisane tabele, historia ofert
+  oraz wysyłka wariantu do Kalkulatora. Wczytane oferty i poprawki zapisują się na serwerze (przeżywają odświeżenie, nową kartę i inne urządzenie). W Streamlicie zostają
+  jeszcze edycja przebiegu trasy na mapie i diagnostyka kodu pocztowego.
+* **🧰 Kalkulator** (React + API, port 8502, katalog `web/` i `api/`) - jedyny panel do układania tras. Lista „Trasy/Zlecenia”:
+  tabela tras z rozwijanymi zleceniami (kolumny jak w arkuszu firmy: frachty, anulowanie, dodatkowe wynagrodzenie, płatności z listami
+  rozwijanymi, km, stawki, marża zlecenia i trasy, koszty, prom/tunel), filtry pod nagłówkami, sortowanie, wybór kolumn, edycja w
+  komórkach, warianty tras (⭐ = aktywny), płatne odcinki, szczegóły trasy (podsumowanie kosztów, kolejność punktów, punkty dodatkowe,
+  dane zleceń, ustawienia, kopiowanie i czyszczenie), mapa z punktami pośrednimi (klik w linię, przeciągnięcie, prawy przycisk),
+  kalendarz, **zapisane widoki tabeli** (per konto, z widokiem startowym), **eksport** do Excela (wszystkie trasy auta + podsumowanie
+  + płatne odcinki) i CSV (bieżący widok), pojazdy (przycisk „Pojazdy”), praca **osobista** (widoczna tylko dla konta) i **grupowa**.
+  Koszty i silnik tras bierze z formatu ustawień konta (zmieniasz je w Symulatorze). Zlecenia do dodawania pochodzą z ostatniego
+  wyszukiwania w Symulatorze (pula w bazie) albo wpisujesz je ręcznie. Wariant z zakładki „4 · Warianty i trasa” Symulatora wysyłasz do Kalkulatora
+  jako nową trasę auta albo nowy wariant istniejącej trasy.
+
+Trasy mają numery `TR-RRRR/MM-NNNN`, ich zlecenia `...-01`, `...-02`. Zmiany zapisują się od razu i przeliczają trasę, koszty,
+harmonogram i zysk. Wszystko trafia do bazy SQLite (`vehicles`, `routes`, `variants`, ...; kopia zapasowa obejmuje je razem z resztą).
+Gdy dwie osoby edytują ten sam wariant, druga dostaje ostrzeżenie i najnowszą wersję zamiast po cichu nadpisanych danych.
+Uruchomienie lokalne Kalkulatora: `cd web && npm ci && npm run build`, potem `uvicorn api.app:app --port 8502`.
+
+## Ustalanie położenia kodów pocztowych
+
+Kod pocztowy → współrzędne: pamięć podręczna na dysku → zippopotam.us (kilka wariantów zapisu kodu: np. NL `4611AA` i `4611`,
+PL `62800` i `62-800`, CZ/SK ze spacją, GB/IE pierwszy człon) → Nominatim (kod, potem kod + miejscowość) → przybliżenie z podobnych
+znanych kodów (`prefiks`) → środek kraju. Chwilowe błędy sieci tylko na minutę wstrzymują usługę (nie wyłączają jej na stałe).
+Kody bez dokładnej lokalizacji są wypisane w zakładce „2 · Zlecenia” (z możliwością ponowienia próby i ręcznego podania
+współrzędnych, zapamiętywanych na stałe), a w zakładce „1 · Dane” jest narzędzie „Sprawdź kod pocztowy” pokazujące krok po kroku,
+co zwróciła która usługa.
+
+## Wydajność
+
+Przeładowanie strony (kliknięcie, zmiana zakładki) trwa ułamek sekundy także przy kilkuset ofertach: kosztowne etapy
+(ceny, kwalifikacja, duplikaty, historia ofert) są buforowane do zmiany danych lub ustawień, scalanie poprawek z tabeli i
+wykrywanie duplikatów działa na całych kolumnach, a optymalizator (`ltl/optimizer.py`) używa szybszych struktur i odsiewa
+pary zleceń, które i tak nie zmieszczą się w limicie objazdu. Pamięć podręczna tras jest ograniczona (LRU), a równoległe
+zapytania o ten sam odcinek są łączone. Stare wersje funkcji są zachowane w `tests/ref_*.py`; testy sprawdzają, że nowe
+dają identyczne wyniki.
+
+## Formaty ustawień
+
+Wszystkie ustawienia z panelu bocznego (koszty, szukanie, terminy, dopasowanie do zestawu, duplikaty, ceny szacunkowe, trasy,
+parametry zestawu) oraz opcje z zakładek „Dane” i „Start” zapisują się **same przy każdej zmianie** w wybranym **formacie**
+(lista „Format ustawień” na górze panelu). Każdy użytkownik może mieć własny format (np. „Andrzej”, „Ania”): „Nowy / usuń format”
+tworzy go z bieżących ustawień, wybór z listy wczytuje jego dane. Format zapamiętuje adres strony (`?f=Ania`). Formaty są w bazie
+(tabela `settings_formats`) i wchodzą do kopii zapasowej; hasła i klucze API nie są zapisywane.

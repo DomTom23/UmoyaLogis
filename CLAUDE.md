@@ -1,0 +1,285 @@
+# Symulator tras LTL (UmoyaLogis)
+
+Aplikacja Streamlit dla firmy transportowej: wczytuje oferty z giełd (Timocom, Trans.eu), szuka opłacalnych doładunków
+LTL (naczepa 13,6 LDM / 24 t), liczy trasy po drogach dla ciężarówek (Valhalla), a w osobnym module **Kalkulator** pozwala układać
+trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są po polsku; zmienne i komentarze w kodzie też.
+
+## Uruchamianie i testy
+- Uruchomienie lokalne: `pip install -r requirements.txt && streamlit run app.py` (trasy: publiczny Valhalla, domyślnie).
+- Testy: `pip install -r requirements-dev.txt && python -m pytest tests -q` (ok. 25 s, ponad 100 testów). Muszą przechodzić po każdej zmianie.
+- Testy przeglądarkowe (Playwright, prawdziwe procesy Streamlit + API na wolnych portach, tymczasowa baza, atrapa Valhalli): wymagają
+  `cd web && npm ci && npm run build` oraz `python -m playwright install chromium`; uruchomienie `python -m pytest -m e2e tests/e2e -q`
+  (domyślnie wyłączone w `pytest.ini`). Własna przeglądarka: `PLAYWRIGHT_CHROMIUM_EXECUTABLE`; diagnostyka Streamlita: `E2E_KEEP_LOGS=1`.
+  Po zmianach w `web/` lub `api/` uruchom je przed merge. Scenariusze: `tests/e2e/test_react_list.py` (lista, filtry, listy rozwijane,
+  widoki, eksport), `test_react_features.py` (punkty, mapa, konflikt), `test_offers_compare.py` (lista zleceń z wyszukiwania, porównanie wariantów),
+  `test_route_status.py` (statusy tras, lista wariantów, archiwum), `test_integration.py`, `test_accounts_e2e.py`, `test_layout.py` (brak ucinania tekstu i poziomego przewijania strony przy 1280/800/390 px, Esc zamyka okna).
+- Zmienne środowiskowe: `LTL_DB_PATH` (baza SQLite, domyślnie `data/umoyalogis.db`), `LTL_GEOCACHE_PATH`, `VALHALLA_URL`,
+  `APP_PASSWORD` (opcjonalne wspólne hasło), `ORS_API_KEY`.
+- Test w przeglądarce: Playwright z Chromium; do trasowania bez serwera użyj atrapy `tests/fake_valhalla.py`.
+
+## Kalkulator w React (jedyny Kalkulator - starego panelu w Streamlicie już nie ma)
+- **Nazwy modułów (użytkownik widzi)**: **Symulator** = Streamlit, port 8501 (`app.py`, `calculator.py`; wyszukiwanie doładunków) i **Kalkulator** = React + API,
+  port 8502 (`web/`, `api/`; układanie tras i warianty; dawniej „Workspace”). Nazwy w kodzie zostają dawne (`calculator.py`, `ltl/workspace.py`, `WorkspaceService`,
+  `workspace_url`, `WORKSPACE_PORT/URL`) - nie zmieniaj ich razem z tekstami interfejsu.
+- `api/app.py` - FastAPI (port 8502), używa `ltl/ws_service.py` (usługa bez frameworka) i `ltl/ws_eval.py` (wyliczenia wspólne
+  ze Streamlitem). Tożsamość: nagłówek `X-User` (kodowany), zakres `scope=group|personal`; wersjonowanie: `version` w body, błąd 409.
+- `web/` - React + TypeScript (Vite), tabela `@tanstack/react-table` (drzewo trasa → zlecenia, filtry pod nagłówkami, edycja
+  inline), Leaflet. Wygląd ma być jak wzorzec użytkownika (lista „Trasy/Zlecenia”: nagłówki wielkimi literami, filtry
+  „Wszystko”, chipy kraj+miejscowość, awatary, odznaki płatności). Kolumny wg `ltl/route_sheet.COLUMNS`.
+- Wydajność frontu: widoki z Leaflet/wykresami (`MapTab`, `RouteEditor`, `CompareDialog`) są ładowane leniwie (`React.lazy` w `App.tsx`), API
+  kompresuje odpowiedzi (GZip), pliki `/assets` mają `immutable`. Nagłówki tabeli zawijają się po „/" (`<wbr>`), wąskie kolumny
+  (<140 px) mają filtr bez ikon; sortuje klik w nagłówek. Nowe okna: zawsze `Esc` w `App.tsx` + test `test_layout.py`.
+- Uruchomienie dev: `uvicorn api.app:app --port 8502` oraz `cd web && npm ci && npm run dev` (proxy `/api` na 8502).
+  Build: `cd web && npm run build` (API serwi `web/dist`). Testy API: `tests/test_api.py` (TestClient, bez serwera).
+- Pula zleceń z Symulatora trafia do bazy (`Store.save_pool`, klucz = nazwa formatu), skąd czyta ją API (`/api/pool`).
+- Docker: jeden kontener, dwa procesy (`scripts/start.sh`): Streamlit 8501 + uvicorn 8502 (wspólna baza SQLite).
+- **Konta i logowanie** (`ltl/accounts.py`, tabele `users`/`sessions`): hasła scrypt, sesja w ciasteczku `ltl_session` (host-only, więc
+  wspólne dla portów 8501 i 8502). Tryby: `open` (brak kont i APP_PASSWORD), `setup` (brak kont, APP_PASSWORD = hasło do założenia
+  pierwszego admina), `login`. Logowanie/wylogowanie robi API (`/login`, `/api/logout?next=`); Streamlit czyta ciasteczko przez
+  `st.context.cookies` (router `app.py`) i linkuje do API. Konto = `display_name` (podpis i dyspozytor), `username` (klucz planów
+  osobistych, casefold), `format_name` (własny format ustawień). Z kontem nagłówek `X-User` jest ignorowany. Dostęp do cudzych planów
+  osobistych blokują `_guard_route/_guard_variant`. CLI: `scripts/manage_users.py`.
+  **Rejestracja** (`Accounts.register`, `POST /api/register`): tryb w `meta.registration` = `code` (domyślny, gdy jest APP_PASSWORD; kod = APP_PASSWORD, konto
+  od razu aktywne), `approval` (domyślny bez APP_PASSWORD; konto z `users.pending=1`, `active=0` do czasu „Zatwierdź” -
+  `update_user(active=True)` zdejmuje `pending`; limit `MAX_PENDING`) albo `closed`; administrator zmienia tryb w `AccountsDialog` (`/api/settings/registration`), odrzucenie =
+  `DELETE /api/users/{id}/pending`. Rola konta z rejestracji zawsze `user`; niezatwierdzone konto nie loguje się (osobny komunikat).
+- **Ustawienia** (`ltl/settings.py`, panel boczny `calculator.py`): osobiste per format (`FORMAT_KEYS`, autozapis w `settings_formats`) i **wspólne dla
+  wszystkich kont i formatów** (`GLOBAL_KEYS`: koszty pojazdu, przeprawy, kursy PLN/GBP/CHF + reguły cen szacunkowych; baza `meta.global_settings`,
+  `Store.save_global_settings`, sesje wykrywają zmianę po `global_settings_rev`; pierwszy raz przejmują wartości formatu „Domyślny”). Kalkulator bierze je
+  przez `runtime.format_values(format, load_global(store))`. Duplikaty: poziom `s_dlevel` (Łagodny / Standard / Mocny / Własny, `DUP_PRESETS`) ustawia
+  `s_dpre/s_dgeo2/s_dvar/s_dagg` (w `sanitize`); dokładność `s_ncheck` = 10/20/40. Jeden model odpoczynku tygodniowego: `s_wrest` (h) liczy i harmonogram,
+  i koszty (`costs.weekly_rest_days`, pełne doby). Sekcja „Techniczne” (silnik tras, adres Valhalli, klucz ORS) tylko dla administratora lub trybu bez kont.
+  Kontrolki w ukrytych sekcjach tracą stan w sesji - dlatego pola szczegółowe duplikatów są zawsze rysowane (wyszarzone dla poziomów gotowych).
+- **Symulator w React (w budowie, `/symulator` w aplikacji 8502)** - stopniowe przenoszenie Symulatora ze Streamlita. Przełącznik „Symulator | Kalkulator” w pasku
+  (`App.tsx`, adres `/` albo `/symulator`; SPA fallback API). Logika w `ltl/sim_service.py` (`SimService`: ustawienia, `parse`, `analyze`, `search`, mapa wariantu; analiza
+  trzymana w pamięci serwera pod `analysis_id`, wygasa -> 410) + `ltl/pipeline.analyze_orders` (cała kwalifikacja zleceń bez UI) + endpointy `api/sim.py` (`/api/sim/*`;
+  modele body na poziomie modułu - przy `from __future__ import annotations` FastAPI nie widzi klas lokalnych). Panel ustawień jest **generowany ze schematu**
+  `settings.settings_ui()` (etykiety, podpowiedzi, zakresy z `SPEC`, `when` = pole aktywne warunkowo) - nowe ustawienie dopisz tam i w `SPEC`. Front: `web/src/sim/`
+  (`SimApp` etapy i przepływ danych, `useSimSettings` autozapis z szkicem, `useWorkspace` stan roboczy, `SettingsPanel`, `DataStage` + `TablesPanel` (zapisane tabele) +
+  `HistoryPanel` (historia ofert z edycją ceny zrealizowanej), `OrdersStage` (filtry po kodach/zleceniodawcach, edycja zleceniodawcy/dat/LDM/wagi/km/ceny, ręczne dodawanie, kody bez
+  lokalizacji z ręcznymi współrzędnymi, zapis tabeli, CSV), `VariantsStage` + `PointsPanel` (start, data wyjazdu, punkty dodatkowe i własne ładunki), `SimMap` (lazy; szare
+  trasy pozostałych wariantów z numerem #), `SendDialog` -> nowa trasa w Kalkulatorze, `ErrorBoundary`). **Zlecenia wariantu w interfejsie idą w kolejności załadunków**
+  (`Variant.loading_order()`; JSON wariantu: `order_ids`/`clients`/`estimated_ids`; Streamlit: ranking, nagłówki, „Zlecenia w wariancie”) - klucz wariantu (posortowany zestaw) i `Variant.order_ids` zostają bez zmian;
+  w „Przebiegu krok po kroku” (`variant_detail.stop_table`) kolumna „Krok” to **S** dla startu, dalej 1, 2, 3… **Stan roboczy** (wczytane oferty, poprawki, usunięcia, punkty, źródła tekstowe,
+  kursy z chwili wczytania) leży na serwerze: `Store.save_sim_workspace` (tabela `meta`, klucz `sim_ws:<format>`, `rev` = wersja zapisu), `/api/sim/workspace`; front zapisuje odroczone (700 ms),
+  dokańcza przy `pagehide` (`fetch keepalive`) i przyjmuje zmianę z innej karty po powrocie do okna, jeśli nie ma własnych niezapisanych zmian. **Kursy walut**: `parsers.to_dataframe(keep_fx=True)`
+  (tylko wczytanie z React; Streamlit jej nie używa) dokłada kolumny `price_orig` / `price_cur` / `price_auto` (kwota i waluta z oferty oraz cena EUR z chwili wczytania), a `SimService.analyze`
+  przelicza po nich ceny PLN/GBP/CHF po **bieżących** kursach (`parsers.reprice_foreign`): zmiana kursu działa od razu, bez ponownego wczytania; cena poprawiona ręcznie (różna od
+  `price_auto`) zostaje. Odpowiedź `analyze` ma `repriced` (front zapisuje poprawki w tabeli wczytanych ofert, `useEffect` w `SimApp`) i `summary.fx_legacy` (oferty w walucie wczytane
+  dawniej, bez kwoty - tylko dla nich zostaje „Przelicz oferty ponownie”). Zapisane tabele pamiętają te kolumny (`saved_orders`, migracja `ALTER TABLE`, `load_orders(with_fx=True)`).
+  Kalkulator dostaje z puli cenę po kursie z chwili analizy i dalej trzyma ją jako EUR. Test: `tests/e2e/test_simulator.py`
+  + `tests/test_api.py` (`sim`). **Jeszcze tylko w Streamlicie**: edycja przebiegu trasy wariantu na mapie (drag), harmonogram okien w szczegółach wariantu, sprawdzanie kodu pocztowego
+  (diagnostyka). Streamlit zostaje do czasu przeniesienia reszty.
+  Kwalifikację zleceń (ceny, zestaw, duplikaty, położenie, limit szacunku) robi **jedna funkcja `pipeline.analyze_orders`** - używają jej Streamlit (z buforowanymi
+  `classify=`/`geo_dups=`) i API; `tests/ref_analysis.py` to wzorzec dawnego kodu, a `test_shared_analysis_matches_the_original_streamlit_logic` pilnuje równoważności.
+- **„Znajdź na Trans.eu”** (`web/src/sim/transeu.ts`, `TranseuDialog.tsx`; przycisk lupy w wierszu zlecenia i „Znajdź na Trans.eu” w szczegółach wariantu): skopiowana karta oferty
+  z Trans.eu nie ma numeru ani linku, więc zlecenie wyszukuje się po kryteriach formularza giełdy - kraj + kod (i miejscowość) załadunku i rozładunku, data/okno załadunku - plus
+  cechy do rozpoznania (waga, LDM, km, cena). Każde kryterium ma „Kopiuj”, jest też „Szerzej” (sam początek kodu, np. `FR 77`, `GB G1`) i „Kopiuj wszystkie” (jedna linia na zlecenie).
+  Kopiowanie działa także po zwykłym http (serwer biurowy, adres IP): bez `navigator.clipboard` używa ukrytego pola i `execCommand`. Opcjonalny **szablon adresu** wyszukiwania
+  (`s_transeu_url`, ustawienie wspólne, tylko http/https, zmienia go wyłącznie administrator w „Techniczne”; podstawienia `{from_country} {from_postal} {from_city} {to_country}
+  {to_postal} {to_city} {date_from} {date_to}`) włącza przycisk „Otwórz na Trans.eu” - bez szablonu go nie ma (adresów wyszukiwania Trans.eu nie ma w publicznej dokumentacji).
+- **Szybka praca w Kalkulatorze** (`web/src/dnd.ts`, `RoutesTable.tsx`, `OffersTab.tsx`, `StopsPanel.tsx`, `ShortcutsDialog.tsx`, `App.tsx`): **przeciąganie** natywnym HTML5 (bez bibliotek) za uchwyt ⠿:
+  zlecenie na inną trasę = przeniesienie (`POST /api/variants/{id}/orders/{oid}/move`, atomowo `Store.save_variants`, oddaje dawne miejsce `at`), zlecenia z puli („Zlecenia z wyszukiwania”)
+  na kartę trasy w panelu po prawej = dodanie (zaznaczone jadą razem), trasa na trasę = kolejność (`POST /api/routes/{id}/reorder`, tylko bez sortowania/filtrów), pływający pasek „Nowa trasa”
+  przy przeciąganiu, wiersze punktów w szufladzie. **Pułapki**: bieżący ładunek czytaj `getDrag()` (nie ze stanu - `dragover` bywa szybszy niż rerender), a rerender po `dragstart` odkładaj
+  (`setTimeout`), bo zmiana DOM w jego trakcie przerywa przeciąganie w Chromium; pasek „Nowa trasa” nie może przesuwać układu. **Cofnij** (przycisk w komunikacie i Ctrl+Z, stos do 10): dodanie
+  z puli, usunięcie zlecenia (`DELETE .../orders/{oid}` zwraca `removed`, „Cofnij” dodaje je przez `manual`), przeniesienie (z `at`), kolejność tras i punktów (odwrócona permutacja `undoOrder`).
+  Wersje do odwróceń: `verOf`/`setVer` (świeżo z odpowiedzi serwera, nie ze starej listy). **Skróty**: `?` pomoc, `/` szukaj (`globalFilter` tabeli), `N` nowa trasa, `A` dodaj zlecenie, `1`-`5` zakładki,
+  poza polami tekstowymi. Test: `tests/e2e/test_kalkulator_dnd.py` (Playwright `drag_to` wysyła zdarzenia bardzo szybko - dobry test odporności).
+- **Edycje zleceń wracają na listę zleceń** (`WorkspaceService.sync_order_lists`, `edit_orders_synced`, `update_order_data`): zmiana wspólnych pól zlecenia w Kalkulatorze (`LIST_FIELDS`: zleceniodawca, cena, LDM,
+  waga, dystans, daty, kraje/kody/miejscowości) zapisuje się na stałe w puli („Zlecenia z wyszukiwania”, z ceną „oferta”, współrzędnymi i zyskiem pojedynczego zlecenia przeliczonymi) i we wczytanych ofertach stanu
+  roboczego Symulatora (`base` w `sim_ws:<format>`, nowy `rev`, więc otwarty Symulator przyjmie zmianę po powrocie do okna). Lista = format zapisany w zleceniu (`pool_fmt`, ustawiany przy dodawaniu z puli/wysyłce
+  z Symulatora; dla starszych zleceń bieżący format), a wiersz musi mieć **ten sam numer i te same kody sprzed zmiany** (`Store.patch_pool_order` / `patch_sim_workspace_order`) - numery zleceń powtarzają się między
+  wczytaniami ofert. Dyspozytor, płatności, dodatkowe wynagrodzenie, anulowanie i uwaga zostają tylko w Kalkulatorze. API: `PATCH .../orders` ma `format`, odpowiedzi mają `lists`. Test: `tests/test_api.py`
+  (`order_edits_in_the_calculator_are_saved_permanently...`), `tests/e2e/test_order_lists.py`.
+- **„Dodaj zlecenie”: wklejanie z giełdy** (`AddDialog.tsx`, zakładka „Wklej z giełdy”; `POST /api/orders/parse` -> `WorkspaceService.parse_exchange_text`; parser `ltl/parsers.py`, `RawOrder.pay_term_days`): tekst
+  skopiowany z Timocom (wiersze) albo Trans.eu (bloki, karty) jest czytany w całości (kody, miejscowości, daty i okna godzinowe, waga, LDM, km, cena po bieżących kursach, zleceniodawca, FTL/LTL, pojazd, nadwozie,
+  dodatki, opis, termin płatności z karty), trafia do formularza (wspólnego z „Ręcznie”: dodatkowo km, termin płatności, uwaga, opis, okna), a brakujące (`missing`: zleceniodawca, fracht, daty) są podświetlone
+  („dopisz”). Kilka ofert w tekście = wybór. **Ctrl+V poza polami** (`App.tsx`) otwiera okno z wklejoną ofertą, ale tylko gdy parser ją rozpozna. Numeru z giełdy nie przenosimy (zlecenie dostaje M1, M2…). Test:
+  `tests/test_api.py` (`exchange_offer_is_read...`), `tests/e2e/test_exchange_paste.py`.
+- **Statusy tras i archiwum** (`routes.status` = `draft` / `active` / `done`, UI: **Robocze / W trakcie / Zakończone**; `ltl/storage.py`, `ltl/archive.py`, `ws_service.py`, `web/src/RoutesTable.tsx`, `StatusDialog.tsx`, `ArchiveTab.tsx`):
+  **Lista** (po wyborze auta) to trzy sekcje jednej tabeli - robocze u góry (białe, jak dotąd), w trakcie (jasna zieleń), zakończone (ciemniejsza zieleń, zwinięte domyślnie, zapamiętane w `localStorage` `ltl_sections`);
+  wspólne kolumny, filtry, sortowanie i widoki, ale każda sekcja ma własną tabelę react-table (`Section` w `RoutesTable.tsx`, wspólny nagłówek to tabela bez wierszy), stronicowanie i rozwinięcia (`rows.defaultExpanded`; ręczne
+  zmiany w `toggled` po id wiersza). **Trasa robocza**: po rozwinięciu wiersz „Warianty trasy” (`row-vhead`: **Porównaj warianty** zaraz pod trasą, „Nowy wariant (kopia wybranego)”, „Pusty wariant”), potem wiersze wariantów
+  (`row-variant`: ⭐ = wybrany, **nazwa edytowana w komórce** - `PUT /api/variants/{id}/label` bez wersji planu, więc `variant_sheet` nadpisuje `label` świeżą wartością z bazy mimo pamięci arkuszy) i ich zlecenia; arkusze
+  niewybranych wariantów dochodzą z `GET /api/routes/{id}/compare` (`useQueries` w `App.tsx`, wiersz pokazuje „liczenie…”, dopóki ich nie ma). **W trakcie / zakończona**: jeden wariant (wybrany), zlecenia od razu pod wierszem trasy,
+  reszta wariantów jest **schowana, nie usunięta** (`variants_hidden`; wracają po cofnięciu do roboczych). Przejścia (`POST /api/routes/{id}/status` `{status, variant_id?, force?}`; w wierszu ▶ rozpocznij, ✓ zakończ, ↺ wznów; menu „Więcej”):
+  draft -> active (`start_route`, wybór wariantu, pusta trasa odrzucona), active/draft -> done (`finish_route`), done -> active/draft (`reopen_route`, trasa wypada z archiwum), active -> draft. `Store.set_route_status/finish_route` są atomowe
+  (`StatusConflict` przy zmienionym statusie), trasa po zmianie statusu ląduje na końcu swojej grupy (`seq`).
+  **Kolejność jazdy auta** (`CHAIN_ORDER`, `Store.list_routes`): zakończone -> w trakcie -> robocze, w grupie wg `seq`; na niej opiera się start kolejnej trasy (koniec poprzedniej), niezależnie od kolejności na ekranie.
+  Kolejność tras (`move`/`reorder`) działa tylko w obrębie statusu (`reorder_route` liczy indeks wśród tras o tym samym statusie). **Blokady** (`WorkspaceService.check_editable`, wyjątek `Locked` -> 409 `code: "locked"`): zakończona jest
+  zamrożona (zmieniają się tylko `arch.DONE_EDITABLE` = status i termin płatności, dyspozytor, uwaga zlecenia - w komórkach tabeli; reszta komórek jest tylko do odczytu), w trasie w trakcie edytuje się tylko wybrany wariant, warianty
+  dodaje/usuwa/wybiera się tylko w roboczej (`add_variant`, `delete_variant`, `activate_variant`; `Store.add_variant` też odmawia), zakończonej nie usuwa się (najpierw „Wznów”). Nowe miejsca zapisu planu zawsze przez `edit_variant`.
+  **Zamrożona migawka**: `finish_route` liczy arkusz wariantu ostatni raz (start wg poprzednio zakończonych tras) i zapisuje `sheet` + `plan` w `archive_routes`; `fleet()` pomija zakończone, `done_routes` / `GET /api/vehicles/{vid}/done` czytają migawki
+  (bez Valhalli i bez wpływu późniejszych zmian stawek), `variant_sheet` zakończonej też oddaje migawkę; poprawka płatności zakończonej trasy (`_sync_done`) nanosi zmianę na migawkę (`archive.patch_payments`) i archiwum. Gdy trasy nie dało się
+  wyznaczyć po drogach (odcinki linią prostą / brak danych), zakończenie wymaga potwierdzenia (`NeedsForce` -> 409 `code: "routing"`, przycisk „Zakończ mimo to”, `routing_ok = 0` w archiwum). Zakończone nie wchodzą do `used_order_ids`
+  (numery zleceń powtarzają się między wczytaniami ofert), `routes_overview` liczy `n_routes` (robocze + w trakcie) i `n_done` osobno, Excel auta zawiera też zakończone (kolumna „Status” w „Podsumowaniu”, w CSV widoku status jest ostatnią kolumną).
+  **Archiwum** (do dalszych analiz; tabele `archive_routes` = jedna trasa na wiersz z kosztami, km, marżą, założeniami i znacznikami jakości, `archive_orders` = jedno zlecenie na wiersz z kosztem i marżą zlecenia, płatnościami;
+  `ltl/archive.py`: `build_record`, `build_orders`, `totals`, eksport): `GET /api/archive?vehicle_id&date_from&date_to&orders` (tryb pracy jak reszta: grupowe / osobiste), `/api/archive/export.xlsx` (arkusze Trasy, Zlecenia, Założenia, Informacje) i
+  `/api/archive/export.csv?kind=routes|orders` (średniki, BOM); zakładka **Archiwum** w Kalkulatorze (klawisz 5) z filtrami (auto, daty zakończenia, tekst), sumami i przełącznikiem Trasy/Zlecenia. Wznowienie albo usunięcie trasy kasuje jej wpis.
+  Symulator: `SendDialog` ma „Dodaj jako: Nowa trasa / Nowy wariant w trasie X” (`GET /api/vehicles/{vid}/routes?status=draft` - lekka lista bez liczenia), Streamlit (`send_ui`) wysyła tylko do tras roboczych. `selected` w `/fleet` zostaje w API, ale front go
+  nie używa (wiersz trasy zawsze pokazuje wariant wybrany ⭐; podgląd innych to wiersze wariantów, „Wybierz wariant” w porównaniu = `POST /routes/{id}/activate`). Testy: `tests/test_route_status.py` (blokady, migawka, archiwum, eksport, łańcuch tras),
+  `tests/e2e/test_route_status.py` (sekcje i odcienie, start/zakończ/wznów, lista wariantów, archiwum, wysyłka do istniejącej trasy), `test_layout.py` (sekcje, archiwum, okno zakończenia). Testy przeciągania ustawiają wyższe okno (wiersze wariantów
+  wydłużają listę, a cel upuszczenia na dolnej krawędzi okna bywa nieosiągalny dla Playwrighta).
+- **Widoki tabeli** (`table_views`, `/api/views`): kolumny, filtry, sortowanie, rozmiar strony zapisane per konto (w trybie otwartym per imię),
+  jeden widok startowy. **Eksport**: `GET /api/vehicles/{id}/export.xlsx` (`ltl/export.py`: arkusze „Trasy i zlecenia”, „Podsumowanie”,
+  „Płatne odcinki”) i CSV bieżącego widoku po stronie przeglądarki.
+- Zmiany wariantu w React idą kolejką z wersją zwracaną przez poprzednią zmianę (`mutate` w `App.tsx`) - nie obchodź jej, bo dwie szybkie
+  zmiany tej samej osoby skończą się fałszywym konfliktem 409.
+- **Zakładka „Zlecenia z wyszukiwania”** (`OffersTab.tsx`): cała pula z Symulatora (`/api/pool`, tylko oferty spełniające warunki) z filtrami
+  i sortowaniem; „Dodaj” jedno kliknięcie do wybranej trasy (przez kolejkę `mutate`) albo do nowej. **Porównanie wariantów**
+  (`CompareDialog.tsx`, `GET /api/routes/{id}/compare` = arkusze wszystkich wariantów trasy): tabela z najlepszym/najsłabszym w wierszu,
+  zalety i wady, wykresy; otwierane z wiersza „Warianty trasy” (przycisk „Porównaj warianty”), z menu trasy i z panelu szczegółów; „Wybierz wariant” ustawia ⭐ (`/activate`).
+- **Edytor przebiegu trasy** (`RouteEditor.tsx`, okno z mapą jednej trasy; otwierany z menu trasy, z panelu „Przebieg trasy” i z zakładki Mapa):
+  jak w Symulatorze - przeciągnięcie fragmentu linii na inną drogę dodaje punkt pośredni (`/vias`), po czym trasa i koszty przeliczają się
+  od razu; punkty przesuwa się przeciągnięciem, usuwa dwuklikiem/PPM; „Przelicz trasę ponownie” (`POST /variants/{id}/recalc`) czyści
+  pamięć podręczną tras (np. po chwilowej awarii Valhalli). Zakładka Mapa to tylko podgląd wszystkich tras.
+- **Punkt startowy trasy** (`plan["start"]` = kraj/kod/miejscowość/współrzędne, `plan["start_base"]`, `PUT /api/variants/{id}/start`, panel „Przebieg trasy” w szufladzie):
+  kolejność źródeł startu (`workspace.plan_start`): **własny start wariantu** -> **koniec poprzedniej trasy auta** (tam auto stoi; najbliższa poprzednia trasa ze zleceniami,
+  `WorkspaceService.prev_end(...)["start"]`, współrzędne z `ws_eval.end_point`) -> **start pojazdu z rejestru** (pierwsza trasa albo `start_base` = „Start z bazy auta”, gdy auto wraca do bazy).
+  Ten sam start liczą arkusz (`_build_sheet`), mapa, szuflada (`stops_data`, `start.source` = own/prev/vehicle) i edycja przebiegu (`edit_vias`); klucz pamięci arkuszy zawiera
+  start z poprzedniej trasy, więc zmiana jej końca przelicza następne. Dawniej kolejna trasa miała w „Skąd” koniec poprzedniej, ale km i koszty liczono od bazy (dojazd z bazy
+  zawyżał koszt); punkty pośrednie pierwszego odcinka zapisane w starych planach dotyczą teraz drogi od końca poprzedniej trasy - w razie dziwnego objazdu użyj „Usuń wszystkie punkty pośrednie” w edytorze przebiegu.
+  UI (`StopsPanel`): zwarta linia „Start: … · źródło · Wyjazd: …” z szybkimi przyciskami („Start z bazy auta” itd.), a formularz własnego startu i daty dopiero pod „Zmień start i wyjazd” (test `test_edit_route_start_point_and_departure`).
+  **Wysyłka z Symulatora a start**: wariant z ustalonym punktem początkowym (przystanek `S` - Symulator dostał kraj i kod startu pojazdu) trafia do Kalkulatora z **tym samym własnym startem**
+  (`workspace.start_of_variant` -> `plan["start"]`, `apply_start`; przystanek `S` nie jest punktem trasy) oraz z ręczną datą wyjazdu (`start_at`, tylko razem z punktem). React: `SendDialog` wysyła
+  `start`/`start_at` w `POST /api/variants/{id}/orders` (checkbox „Przenieś punkt początkowy z Symulatora”, domyślnie włączony; współrzędne ustala serwer z kodu - `WorkspaceService.start_point`);
+  Streamlit: `send_ui.send_variant_ui(start_at=...)` -> `workspace.from_variant(start_at=...)`. Wariant bez punktu początkowego nie dostaje własnego startu (liczy Kalkulator: koniec poprzedniej
+  trasy auta albo baza). Test: `tests/test_ltl.py` (`variant_start_point...`), `tests/test_api.py` (`send_variant_with_start_point...`), `tests/e2e/test_simulator.py`.
+  Data wyjazdu z punktu startowego = `plan["start_at"]` = początek trasy; puste = automatycznie (harmonogram). W tabeli „Start/Załadunek” trasy to ta data
+  (`build_sheet(depart=...)`). Zmiana startu czyści punkty pośrednie pierwszego odcinka.
+- **Linia przerywana na mapie** = odcinek, którego Valhalla nie wyznaczyła (`straight_legs`); powód widać nad mapą w edytorze i w panelu trasy
+  (`map_data.error`). `routing._post_snap` po HTTP 400 (typowo 442 „No path could be found" - punkt na wiejskiej drodze z limitem dla
+  ciężarówek) próbuje: radius 2 km -> przyciągnięcie do dróg min. tertiary (5 km) -> to samo bez wymiarów/wagi pojazdu; użyta uproszczona
+  próba trafia do `Leg.note` / `RouteResult.notes` i jest pokazywana użytkownikowi. Chwilowe 429/502/503/504 są ponawiane; trasy z odcinkami
+  liczonymi linią prostą nie zostają w pamięci podręcznej (30 s, arkusze wcale).
+- **Kody pocztowe i współrzędne**: `Geocoder.locate` (kolejność): ręczny wpis (`[lat, lon, "m"]` w cache) -> lokalna baza `ltl/postal.py`
+  (`PostalDB`, plik `postal_codes.db` obok bazy; budowa `scripts/build_postal_db.py` z GeoNames, `deploy/update_postal_codes.ps1`, start kontenera buduje ją
+  sam) -> cache -> zippopotam/Nominatim -> przybliżenie. Każde współrzędne przechodzą `postal.repair/plausible` (prostokąty krajów): wyniki
+  online spoza kraju są odrzucane, cache jest czyszczony przy wczytaniu (`cache_report`), `set_manual` rzuca `ValueError`, a
+  `ws_eval.heal_coordinates` liczy od nowa zapisane w planie punkty spoza kraju (Dortmund na Antarktydzie). Źródło `"baza"` = dokładne.
+  Skrypt budujący nie podmienia bazy, gdy kody kontrolne (`postal.CHECKPOINTS`) odbiegają od właściwych miejsc.
+- Funkcje Kalkulatora w React (API): kolejność punktów (`PUT /stops`), punkty dodatkowe (`/waypoints`), punkty pośrednie na mapie
+  (`/vias`: add_via/move_via/remove_via/reset), dane zlecenia (`PATCH /orders/{id}/data`), kopiowanie (`/copy`), czyszczenie (`/clear`).
+
+- **Spójność obliczeń (audyt)**: `route_edit.evaluate_route` zwraca `route_days` = dni na trasie (dni pracy z kosztów, przy oknach czasowych nie mniej niż dni kalendarzowe
+  z harmonogramu); to ono jest „Dni trasy” w arkuszu (`ws_eval.calendar_days`) i podstawą „Koszt dzienny” - arkusz nigdy nie pokazuje mniej dni, niż zapłacono w kosztach
+  (harmonogram z odpoczynkiem 11 h po 9 h pracy mieści 4 doby pracy w 3 kalendarzowych). **Dni czekania (`idle_*`) liczą się tylko przy włączonych oknach czasowych** (`s_win`);
+  bez okien harmonogram jest tylko pokazywany, a dni liczone prosto - tak samo jak w optymalizatorze i `ranking.py`. Pamięć podręczna arkuszy (`WorkspaceService.variant_sheet`)
+  ma w kluczu pojemność i start pojazdu - nowe dane, od których zależy arkusz, dopisuj do klucza. **Wysyłka z Symulatora** (`SendDialog`) przekazuje kolejność przystanków wariantu
+  (`stops` w `POST /api/variants/{id}/orders` -> `workspace.add_orders(sequence=...)`), bez niej zlecenia jadą jedno po drugim (L A, U A, L B, U B), co przy łączeniu ładunków
+  wydłuża trasę o setki km. Test: `tests/test_api.py` (`send_variant_keeps_stop_sequence...`, `vehicle_capacity_change...`), `tests/test_ltl.py` (`idle_days_are_charged_only...`).
+
+- **Użyteczność Kalkulatora (przegląd)**: menu w tabeli (wiersz „Więcej”, „Eksport”, „Kolumny”) rysuje `web/src/PopMenu.tsx` w `document.body` - menu wewnątrz komórki
+  (`.popover` w `td`) ucina przewijana tabela, a na ekranie dotykowym nie ma `mouseleave`; `PopMenu` zamyka Esc, kliknięcie poza nim i wyjechanie przycisku poza ekran; przy przewijaniu podąża za przyciskiem (zamykanie przy każdym przewinięciu psuło menu na telefonie, bo tabela przewija się po kliknięciu). Układ domyślny
+  ma 27 kolumn (3350 px), więc marża i koszty są za prawą krawędzią - „Widok” ma gotowe układy (`PRESETS` w `RoutesTable.tsx`: „Marża i koszty”, „Płatności”; suma szerokości kolumn
+  musi mieścić się w ok. 1300 px, pilnuje tego test). Arkusz trasy niesie `assumptions` (stawki, z których policzono koszty) i `start` (własny / koniec poprzedniej trasy / baza), a
+  „Podsumowanie” w szufladzie je pokazuje. Przyciski wyszarzone muszą mówić dlaczego (`title` + zdanie obok), a kontrolki mają nazwy dla czytników ekranu (`aria-label`: strzałki
+  rozwijania, pola edycji w komórkach). Liczba mnoga: `plural` z `format.ts` (zwraca samą formę, liczbę dopisz przed nią). Test: `tests/e2e/test_usability.py`.
+
+- **Narzędzia trasy w Kalkulatorze** (`ltl/route_order.py`, `ws_service.optimize_stops/suggest_orders`, `SuggestDialog.tsx`, `CostsDialog.tsx`, `PlaceEditor.tsx`): **„Optymalizuj trasę”**
+  (przycisk w „Przebieg trasy” i pozycja menu trasy; `POST /api/variants/{id}/optimize` tylko PROPONUJE `order` + `version`, front zapisuje przez `PUT /stops` z kontrolą wersji i „Cofnij”): kandydatów daje
+  `route_order.best_orders` (macierz: linia prosta x `ROAD_FACTOR`; do 6 zleceń pełne przeszukiwanie z odcinaniem, więcej - lokalne poprawianie; załadunek przed rozładunkiem, limit LDM/t, **punkty
+  dodatkowe `W` zostają na swoich pozycjach**), a wybiera `optimize_stops` po prawdziwych trasach (zysk, przy oknach czasowych także mieszczenie się w terminach) - bez poprawy odpowiada „już najlepsza”.
+  **„Znajdź doładunek do tej trasy”** (`GET /api/variants/{id}/suggest`): zlecenia z puli (poza już zajętymi na trasach trybu pracy, w limicie objazdu, naczepy i `s_gap` dni od załadunków trasy), najtańsze
+  wstawienie L i U w środek kolejności (`route_order.cheapest_insertion`), dla ~10 najlepszych prawdziwy zysk po dołożeniu (`delta_profit`, `add_km`, `worsens_windows`); „Dodaj” = `POST /orders` z
+  `insert: {order_id, load_at, unload_at}` (`workspace.insert_order`), z `Cofnij`. **„Koszty…”** (przycisk w nagłówku Kalkulatora): te same pola kosztów i czasu co w Symulatorze (`Field` z `SettingsPanel`,
+  `useSimSettings`), autozapis, po zapisie odświeżenie tras/mapy/porównań/podpowiedzi. **Edycja wartości zleceń w tabeli**: LDM, waga, km, daty i miejsca (`Col.data` / `Col.place` w `columns.ts`) zapisują się
+  od razu przez `PATCH .../orders/{id}/data` (`ctx.onEditData`: serwer ustala położenie od nowa, czyści punkty pośrednie, trasa się przelicza; „Cofnij” przywraca poprzednie wartości); w Symulatorze
+  kody (kraj, kod, miejscowość) edytuje się w tabeli zleceń (`onEditMany` = jedna zmiana, jedno przeliczenie). Testy: `tests/e2e/test_route_tools.py`, `tests/test_ltl.py` (`route_order_*`), `tests/test_api.py` (`optimize_stops`, `suggest_orders`).
+
+- **Wydajność (przegląd)**: zimna lista tras auta (`WorkspaceService.fleet`) liczy trasy **równolegle** (`run_parallel`, `FLEET_WORKERS` = 8): start każdej trasy wynika tylko z planów poprzednich
+  (`_end_info`: koniec trasy z `route_sheet.end_of` + `ws_eval.end_point`, pamięć `_end_cache`; trasa bez zleceń nie przesuwa startu), więc arkusze nie czekają na siebie; pulę wątków pomija się, gdy wszystko
+  jest w pamięci (odpytywanie co 8 s). Łączną liczbę zapytań do Valhalli ogranicza `routing._REQUESTS` (domyślnie 8, zmienna `LTL_ROUTE_CONCURRENCY` - lokalna Valhalla w Dockerze zniesie więcej niż publiczna).
+  Wynik ma być identyczny z liczeniem po kolei - pilnuje tego `test_fleet_parallel_matches_sequential_reference` (wzorzec `tests/ref_fleet.py`). Tak samo równolegle: kandydaci „Optymalizuj trasę”
+  (`optimize_stops`, wybór jak po kolei) i warianty w `/compare`. Plan (głęboka kopia) powstaje tylko przy chybieniu pamięci arkuszy; `WsCtx.sig` liczony raz. **Geokoder**: `save()` jest pod blokadą
+  i zapisuje atomowo (wiele wątków), a wątki czekające w kolejce do Nominatim nie pytają, gdy usługę ktoś już wstrzymał. Pomiar (atrapa Valhalli z opóźnieniem 150 ms/zapytanie, 20 tras x 4 zlecenia): zimna lista
+  25,9 s -> 9,3 s, ciepła 82 -> ok. 40 ms. **JSON**: ciężkie odpowiedzi (`/fleet`, `/variants/{id}`, `/compare`, `/map`, `/pool`, Symulator `parse/analyze/search/map`) zwracaj przez `api/fastjson.fast_json` -
+  dane z usług są już typami JSON, a `jsonable_encoder` FastAPI kosztował ok. 5x więcej niż sam zapis (przy typie spoza JSON helper wraca do zwykłej drogi, wynik ten sam). **Front**: `App` nie może czytać
+  `fleet.isFetching` (każde odpytanie przerysowywało całą tabelę dwa razy: ok. 1500 mutacji DOM i długie zadania co 8 s) - wskaźnik „Odświeżanie…” to osobny `FleetFetching` (`useIsFetching`); pola filtrów
+  **Odpytywanie**: `Store.list_variants` liczy zlecenia w SQL (`json_array_length`, bez wczytywania planów); zakończone trasy (`["done"]`, ok. 5,5 KB/trasę) odświeżają się tylko po zmianie, która ich dotyczy (`doneDirty` w `App.tsx`), a nie po każdej edycji. Pola filtrów i wyszukiwania w dużych tabelach to `DebouncedInput` (tekst od razu, filtr po 180 ms przerwy, Enter/blur od razu) - bez tego każdy znak przeliczał i przerysowywał całą tabelę (ok. 100 ms).
+
+## Struktura
+- `app.py` - tylko router: logowanie kontami (`ltl.accounts`), CSS i jedna strona (`st.navigation` z ukrytym menu). Nie dodawaj tu logiki.
+- `calculator.py` - strona **Symulator** (wyszukiwanie doładunków, etapy 1-4 w zakładkach; etap 4 „Warianty i trasa" to ranking + mapa
+  w jednej zakładce: wybrany wariant niebieski, pozostałe z tabeli szare i podpisane numerem `#` - `mapview.ghost_routes`).
+  Szare trasy mają jasny obrys (widać je, gdy jadą prawie tą samą drogą co wybrana), a podpis `#` stoi tam, gdzie odbiegają od niej.
+  **Usuwanie**: `st.session_state["removed"]` (per `analysis["id"]`: `orders`, `variants` = zestaw zleceń `a+b+c`) - usunięte zlecenia
+  wylatują z `orders` przed `_classify` (znikają też z puli Kalkulatora), usunięte warianty są odfiltrowywane po `_search` (szukamy o tyle
+  więcej kandydatów, ile usunięto); sekcja „Usunięte z wyszukiwania" cofa zmiany. Callbacki `_remove_cb/_restore_cb` dostają `aid` przez `args`.
+- **FTL** (`eligibility.is_ftl`): typ „FTL" z oferty albo LDM > `FTL_MIN_LDM` (11,9) - niezależnie od typu z oferty. „Łącz też oferty FTL" (`s_ftl`)
+  wyłączone = takie oferty są wykluczone (`exclusion` „FTL"). FTL bez ceny **nie dostaje ceny szacunkowej** (`pricing.apply_price_rules`).
+  **Limit szacunku**: cena szacunkowa wchodzi do wariantów tylko, gdy przychód <= `s_estratio` (2,0, ustawienie wspólne) x koszt samego zlecenia, tzn. koszt >= 50% przychodu. Koszt =
+  **paliwo + dni pracy + opłaty drogowe** za dystans zlecenia (`costs.operating_cost`, 2 przystanki); przeprawy (prom, Eurotunel, płatne tunele) do niego **nie wchodzą**. Dystans = `pipeline.distance_used`
+  (z oferty; 0/brak = szacunek z położenia kodów); szacunek bez żadnego dystansu odpada (nie da się go sprawdzić). `pricing.limit_estimates_by_cost` działa po geokodowaniu, nie dotyczy cen z ofert,
+  a opis odrzucenia pokazuje rozbicie kosztu. **Duplikaty**: `pipeline.dup_priority` - oferta z ceną z giełdy wygrywa z szacunkiem (szacunek nie wypiera prawdziwej ceny, a potem sam wypada przez filtr).
+  Pula Kalkulatora (`Store.save_pool`) jest zawsze wynikiem ostatniej analizy, także pustej. Test: `tests/test_ltl.py` (`no_estimated_price_above_the_cost_limit...`, `offer_price_beats_estimate...`), `tests/test_api.py`.
+  Ranking: LTL (zakładka 4, bez FTL) i **osobna zakładka 5 „Warianty FTL"** (warianty z co najmniej jednym FTL, `OptimizerParams.allow_single`
+  dopuszcza wariant z jednym zleceniem); oba rysuje `render_ranking(tab, kind, ...)` w `calculator.py` (klucze widgetów z sufiksem `kind`, stan
+  `ranked` / `ranked_ftl`). Własne ładunki z punktów dodatkowych nie są dzielone na FTL/LTL.
+- **Ceny szacunkowe** (`ltl/pricing.py`): oferta bez ceny dostaje cenę wg **krótkiej trasy** (`ShortRule`, ustawienia wspólne `s_sh_*`: do `s_sh_km` = 300 km włącznie, LDM od `s_sh_from` do
+  `s_sh_split` (włącznie z dolną, bez górnej) = `s_sh_p1` 300 EUR, od `s_sh_split` do `s_sh_to` 11,9 włącznie = `s_sh_p2` 500 EUR) albo - dalej niż limit, poniżej dolnej granicy LDM
+  lub bez reguły - wg **stawek krajów** (`PriceRule`, jak dotąd). Kolejność: krótka trasa pierwsza; FTL nigdy nie dostaje szacunku; `s_est` (osobisty) wyłącza wszystkie szacunki; po wszystkim
+  działa jeszcze limit szacunku `s_estratio` (przychód <= 2 x koszt zlecenia). Dystans do progu 300 km = dystans z oferty, a gdy go brak - odległość z położenia kodów (linia prosta x 1,3):
+  `apply_price_rules` stosuje regułę tylko dla ofert z dystansem, resztę dopełnia `pipeline.analyze_orders` **drugim przebiegiem** (`short_rule_candidates` -> kody takich ofert trafiają do
+  ustalania położenia mimo braku ceny -> `apply_short_rule_by_distance`, z wykluczenia zdejmowany jest tylko powód „bez ceny”). Każdy szacunek ma **opis** `price_note` (skąd cena: dystans i jego
+  źródło, przedział LDM, stawka x LDM, minimum reguły) i nazwę reguły `price_rule` - oba są w puli, w planie zlecenia (`price_estimated`, `price_note`, `price_rule` w `workspace.ORDER_FIELDS`;
+  ręczna zmiana ceny zdejmuje znacznik) i w eksporcie (żółta komórka z komentarzem). **Wyróżnienie w interfejsie**: `~` przed kwotą, odznaka „szac.”, żółte tło `.est-cell`, nazwa reguły pod ceną,
+  opis w `title`, lista reguł nad tabelą zleceń (`summary.est_rules`), ostrzeżenie w szczegółach wariantu (`estimated`, `estimated_revenue`); każde nowe miejsce z ceną musi je mieć. Streamlit: te same
+  ustawienia w panelu bocznym (`_short_rule` z `runtime`), `_classify` przyjmuje `short`. Test: `tests/test_ltl.py` (`short_route_*`), `tests/test_api.py`, `tests/e2e/test_estimates.py`.
+- Kalkulator to osobna aplikacja: `api/app.py` + `web/` (patrz wyżej). Streamlit zostaje tylko z Symulatorem i linkami do niej.
+- `ltl/` - cała logika bez zależności od interfejsu (to ma tak zostać): `optimizer`, `duplicates`, `pipeline`, `routing`,
+  `route_edit`, `costs`, `schedule`, `geo`, `ingest`/`parsers`, `storage` (SQLite), `workspace` (model planu),
+  `route_sheet` (tabela w układzie arkusza), `runtime` (koszty z formatu ustawień), `export`, `accounts`, `resources`.
+- `ltl/ui.py`, `ltl/send_ui.py` (wysyłanie wariantu do Kalkulatora) - warstwa Streamlit. `ltl/map_component/` - komponent mapy Leaflet.
+- Dane: SQLite (`vehicles`, `routes`, `variants`, `settings_formats`, historia ofert…). Plany zapisuje się z kontrolą
+  wersji (`save_variant(..., expected_version)`, `PlanConflict`) - nie obchodź jej.
+
+## Zasady, które obowiązują w tym projekcie
+- **Duplikaty ofert:** te same punkty (kody odbioru i zrzutu, ta sama miejscowość, ewent. ten sam punkt na mapie - promień `s_dgeo2`, domyślnie 10 km)
+  = duplikat, **niezależnie od wagi i LDM**. Daty załadunku to okna: wykluczają się tylko rozłączne. Duplikaty łączą się przechodnio
+  (grupy, `DupParams.chain`; na mapie wzorzec + dryf do 3 x promień). Opcja `s_dagg` wyłącza miejscowość/okna/grupy. **Zapora w wariancie**
+  (`OptimizerParams.dup_radius_km` = `s_dvar`, 50 km): zlecenia o obu końcach w tym promieniu i zgodnych datach nie trafiają do jednego wariantu.
+  Raport na zestawie ofert (np. eksport „Historia ofert"): `python scripts/dup_report.py plik.csv [--geo]` (dawne vs nowe wykrywanie, grupy, pary, które przeszły).
+  Wzorzec starego zachowania: `DupParams(chain=False, city_match=False, date_windows=False)` (testy porównują z `tests/ref_duplicates.py`).
+- **Myto i paliwo wg kraju** (`ltl/countries.py`, `costs.CostParams.toll_by_country` / `fuel_by_country`, ustawienie wspólne `settings.COUNTRY_KEY` = `s_countries`: lista `{cc, toll, fuel}`, `None` = stawka ogólna `s_toll` / `s_fuel`;
+  edytor `CountriesEditor` w `SettingsPanel.tsx`, w „Koszty…” i w panelu Symulatora): kilometry trasy w krajach liczy `route_km_by_country` z **kształtu odcinków** (`Leg.shape`, kawałki po 4 km; km skalowane do km serwera tras)
+  i **siatki krajów** `ltl/data/country_grid.npz` (0,05°, kraj najbliższej miejscowości GeoNames cities1000, CC BY 4.0; budowa jednorazowa `scripts/build_country_grid.py` - wymaga scipy, aplikacja tylko numpy; błąd granicy kilka km;
+  punkty poza siatką = `??` = stawki ogólne). `route_edit.evaluate_route` (jedyna ścieżka tras po drogach: Kalkulator, ranking Symulatora, Streamlit) przekazuje je do `costs.operating_cost(km_by_country=...)`: z tabelą krajów
+  myto i paliwo to suma km kraju x stawka kraju, bez tabeli wynik jest identyczny jak dotąd (stawka ogólna x dystans); wynik ma `by_country` (rozbicie `{cc, km, toll, fuel}`), które arkusz trasy niesie jako `by_country`
+  (szuflada: „Koszty wg kraju”), a archiwum zapisuje w tabeli `archive_countries` (arkusz „Kraje” w Excelu, CSV `kind=countries`) i w `assumptions.countries`. **Szacunki bez trasy po drogach** (optymalizator wariantów, `pricing`
+  limit szacunku, zysk pojedynczego zlecenia, „Znajdź doładunek”) nadal liczą stawką ogólną - ranking jest orientacyjny, a po wyznaczeniu trasy liczby wg krajów mogą się różnić. Tabela jest wspólna (`global_part`, `ctx.sig` zawiera
+  `s_countries`, więc zmiana unieważnia pamięć arkuszy); Streamlit nie ma jej edytora, ale używa jej (`_country_rates`) i **przepisuje przy autozapisie** wspólnych ustawień (`s_countries_cur`), żeby jej nie skasować. Tabela startuje pusta
+  („Dodaj typowe kraje” dopisuje kraje bez stawek) - stawek nie zgadujemy, bo oficjalne taryfy (np. BALM dla DE) zmieniają się co roku. Test: `tests/test_country_costs.py`, `tests/e2e/test_country_costs.py`.
+- **Zlecenie anulowane:** liczy się tylko „dodatkowe wynagrodzenie”, bez frachtu (`workspace.order_revenue`).
+- **Marża zlecenia** liczona osobno (przychód minus km zlecenia × średni koszt trasy na km); marża trasy liczy całość.
+- **Koszty zlecenia** (`route_sheet.build_sheet`, wiersze zleceń): „Koszt razem”, „Paliwo”, „Opłaty drogowe”, „Prom/tunel” = udział kosztów trasy wg km zlecenia (km zlecenia / km trasy; km z oferty albo szacunek z
+  współrzędnych) - ta sama stawka co w marży zlecenia, więc **marża zlecenia = łącznie - koszt razem**; „Koszt dzienny” zlecenia = koszt razem / dni zlecenia (od załadunku do rozładunku). Suma kosztów zleceń
+  (`cost.orders_total`) jest zwykle mniejsza od kosztu trasy - reszta to puste km i dojazd (widać je tylko w wierszu trasy; Podsumowanie w szufladzie to wyjaśnia). Brak km zlecenia albo trasy = puste komórki.
+  Nagłówki kolumn kosztów mają `hint` (`columns.ts`). Test: `tests/test_ltl.py` (`order_rows_get_their_share...`), `tests/test_api.py`, `tests/e2e/test_usability.py`.
+- Zmiany logiki obliczeń zawsze z testem; optymalizacje muszą dawać **te same wyniki** (testy porównują z `tests/ref_*.py`).
+- Nazwy plików/gałęzi: gałąź wdrożeniowa to `Optymalizator_tras_LTL_serwer4` (domyślna dla `install.ps1`, **nie zmieniaj**).
+  Nowe funkcje na osobnych gałęziach; do `serwer4` merge dopiero na wyraźne polecenie użytkownika. Bez PR, jeśli nie poproszono.
+
+## Pułapki Streamlita (naprawdę nam się zdarzyły)
+- Jeśli kiedyś wrócą strony wielostronicowe: Streamlit usuwa stan kontrolek, których bieżąca strona nie rysuje (przed startem skryptu),
+  więc wartości trzeba zapamiętywać w zwykłym kluczu sesji (kiedyś robił to moduł `keepstate`, usunięty razem ze starym panelem Workspace).
+- Po `st.stop()` nie wolno dotykać `st.session_state` (rzuca ponownie `StopException`).
+- Pól w `st.form` nie ma w stanie sesji do czasu wysłania formularza. Przycisków i `data_editor` nie można ustawiać przez
+  `session_state`.
+- W callbacku (`on_click`) nie czytaj stanu `st.radio` z formatowaniem (bywa tekstem etykiety) - przekaż wartość przez `args`.
+- Kontrolki z kluczem nie dostają `value=` razem z ustawieniem w `session_state` (ostrzeżenie Streamlita).
+- Klucze edytorów tabel zawierają licznik (`nonce`), żeby po zapisie pokazały świeże dane; klucze formularzy są stałe.
+- Edycji komórek `st.data_editor` (canvas) nie da się wiarygodnie sterować Playwrightem - logikę testuj funkcjami.
+
+## Serwer biurowy i skrypty PowerShell (`deploy/`)
+- Windows 11, Docker Desktop (WSL2), PowerShell **5.1**: skrypty `*.ps1` tylko w **ASCII** (bez polskich znaków), uwaga na stderr
+  poleceń natywnych. Uruchamianie: `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force`.
+- Kopia zapasowa bazy codziennie 15:30 (`scripts/backup_db.py`). Valhalla: wolumen `umoyalogis_valhalla_data`, mapy
+  scalane jednym plikiem (kilka PBF naraz zabija budowę przy pierwszym „Failed tile”). Nie uruchamiaj `install.ps1`,
+  gdy trwa budowa map (`add_maps.ps1 -Status`). Szczegóły: `DEPLOY.md`.
+
+## Hooki (`.claude/settings.json`)
+- Po edycji pliku `.py` sprawdzana jest składnia, a po edycji `web/src/*.ts(x)` - typy TypeScript (`tsc --noEmit`, gdy jest `node_modules`);
+  na koniec tury, jeśli zmieniono kod, odpalane są szybkie testy (`pytest`, bez przeglądarkowych).
+- Zablokowana jest edycja plików danych (`*.db`, `data/*.json`, `backups/`, `.env`).

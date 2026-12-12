@@ -1,0 +1,87 @@
+/** Typy Symulatora (odpowiedzi `/api/sim/*`). */
+export type FieldWhen = { key: string; truthy?: boolean; equals?: string | number } | null;
+export interface SimField {
+  key: string; label: string; kind: "number" | "bool" | "choice" | "multi" | "rules" | "text" | "countries";
+  min?: number; max?: number; step?: number; int?: boolean; unit?: string; help?: string; placeholder?: string; when: FieldWhen;
+  options?: { value: string | number; label: string }[];
+}
+export interface SimGroup { id: string; title: string; shared: boolean; open: boolean; note?: string; fields: SimField[] }
+/** Stawki myta i paliwa jednego kraju (``null`` = stawka ogólna). */
+export interface CountryRate { cc: string; toll: number | null; fuel: number | null }
+export type SettingValue = number | boolean | string | string[] | CountryRate[];
+export type Rule = Record<string, string | number | boolean | null>;
+export interface SimSettings {
+  format: string; formats: string[]; values: Record<string, SettingValue>; rules: Rule[]; rule_columns: string[]; rule_directions: string[];
+  groups: SimGroup[]; import: { opt_online: boolean; opt_drop: boolean; opt_history: boolean; origin_country: string; origin_postal: string };
+}
+
+export interface SimOrder {
+  id: string; source: string; client: string; start_country: string; start_postal: string; start_city: string;
+  end_country: string; end_postal: string; end_city: string; load_date: string | null; unload_date: string | null;
+  weight_t: number; ldm: number; distance_km: number | null; price_eur: number | null; load_type: string; status: string;
+  defaults_used: string; [k: string]: unknown;
+  // po kwalifikacji
+  price_used_eur?: number | null; price_kind?: "oferta" | "szacunek" | "brak"; price_note?: string; price_rule?: string; exclusion?: string;
+  distance_est_km?: number | null; profit_single_eur?: number | null; geo_precise?: boolean;
+  // kwota i waluta z oferty (PLN/GBP/CHF) oraz cena EUR z chwili wczytania: po nich serwer przelicza ceny po zmianie kursu
+  price_orig?: number | null; price_cur?: string | null; price_auto?: number | null;
+}
+export interface SourceReport { name: string; found: number; kept: number; empty: boolean }
+export interface TextSource { name: string; text: string }
+export interface Fx { pln: number; gbp: number; chf: number }
+export interface ParseResult {
+  orders: SimOrder[]; report: SourceReport[]; errors: string[]; recorded: { new: number; repeated: number } | null; empty: string; note?: string;
+  sources: TextSource[]; reparsable: boolean; fx: Partial<Fx>;
+}
+export interface Unlocated { country: string; postal: string; city: string; src: "kraj" | "prefiks"; ids: string[] }
+export interface Summary {
+  total: number; used: number; excluded: number; estimated: number; reasons: { reason: string; count: number }[]; unlocated: Unlocated[]; geo_missing?: number;
+  est_rules?: { rule: string; count: number }[];     // ile ofert dostało cenę szacunkową wg której reguły
+  repriced?: number; fx_legacy?: number;               // ceny przeliczone po zmianie kursu / oferty w walucie bez zapamiętanej kwoty (wczytane dawniej)
+}
+export interface Repriced { id: string; price_eur: number | null; price_auto: number | null; status: string; defaults_used: string }
+export interface AnalyzeResult { analysis_id: string | null; orders: SimOrder[]; summary: Summary; repriced?: Repriced[] }
+
+export interface SimStop { kind: "S" | "L" | "U" | "W"; order_id: string; country: string; postal: string; city: string }
+export interface SimVariant {
+  rank: number; key: string; order_ids: string[]; clients: string[]; estimated_ids: string[];
+  profit: number; profit_per_day: number; revenue: number; cost: number; km: number; empty_km: number; days: number;
+  ldm: number; weight_t: number; eur_per_km: number; schedule: string; feasible: boolean; end: string; crossings: string;
+  stops: SimStop[]; fuel?: number | null; tolls?: number | null; labor?: number | null;
+  estimated?: { id: string; price: number; rule: string; note: string }[]; estimated_revenue?: number;      // ceny szacunkowe wliczone w przychód wariantu
+}
+export interface Ranking { variants: SimVariant[]; estimated: boolean; truncated: boolean; all_loss: boolean }
+export interface SearchResult {
+  ltl: Ranking; ftl: Ranking; origin_note: string; windows: boolean; n_ftl: number; ftl_allowed: boolean; point_notes: string[]; own_orders: SimOrder[]; forced: string[];
+}
+export interface SimMapData {
+  stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];
+  legs: [number, number][][]; straight_legs: number[]; error: string; notes: string[];
+}
+export interface Origin { country: string; postal: string }
+
+/** Punkt dodatkowy (obowiązkowy) z opcjonalnym własnym ładunkiem i zrzutem. */
+export interface PointRow {
+  country: string; postal: string; desc: string; ldm: number | null; weight: number | null; price: number | null; date: string;
+  drop_country: string; drop_postal: string; drop_desc: string;
+}
+/** Stan roboczy zapisywany na serwerze (per format): przeżywa odświeżenie, nową kartę i inne urządzenie. */
+export interface Workspace {
+  base: SimOrder[]; removed: string[]; banned: string[]; sources: TextSource[]; reparsable: boolean; fx: Fx | null;
+  points: PointRow[]; startManual: boolean; startAt: string; rev?: string;
+}
+export interface SavedTable { name: string; n_rows: number; created_at: string; updated_at: string; note: string }
+export interface Ghost { rank: number; ids: string[]; shape: [number, number][]; at: [number, number]; max_dev_km: number }
+export interface HistoryRow {
+  id: number; first_seen_at: string; last_seen_at: string; seen_count: number; client: string; start_country: string; start_postal: string;
+  start_city: string; end_country: string; end_postal: string; end_city: string; load_date: string | null; weight_t: number | null; ldm: number | null;
+  distance_km: number | null; price_eur: number | null; realized_price_eur: number | null; outcome: string; note: string;
+}
+export interface HistoryResult {
+  token: string; total: number; rows: HistoryRow[]; outcomes: string[]; clients: string[]; from_countries: string[]; to_countries: string[];
+  stats: { count: number; median: number | null; per_ldm: number | null; per_km: number | null };
+}
+export interface HistoryFilter {
+  clients: string[]; text: string; from_countries: string[]; to_countries: string[]; date_from: string | null; date_to: string | null;
+  outcome: string; from_codes: string; to_codes: string; limit: number;
+}
