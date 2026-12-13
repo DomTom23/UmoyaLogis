@@ -303,7 +303,7 @@ table.sim-grid { table-layout: auto; width: 100%; min-width: 1080px; }
 .sim-grid .cell-num:hover { border-color: var(--line); background: #fff; } .sim-grid .cell-num:focus { border-color: var(--blue); outline: 0; background: #fff; }
 .sim-grid .why { display: inline-block; max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #92400e; vertical-align: bottom; }
 .badge.est { background: #fef3c7; color: #92400e; margin-left: 5px; border: 1px solid #f6c85f; }
-.est-cell { background: #fffbeb; box-shadow: inset 3px 0 0 #f59e0b; } .est-price { font-style: italic; color: #92400e; font-weight: 600; } .est-note { font-size: 11px; color: #92400e; line-height: 1.25; margin-top: 2px; text-align: right; }
+.est-cell, table td.est-cell, .grid tr td.est-cell, .mini tr td.est-cell { background: #fffbeb; box-shadow: inset 3px 0 0 #f59e0b; }   /* td.est-cell: musi przebić `.grid td { background: inherit }` */ .est-price { font-style: italic; color: #92400e; font-weight: 600; } .est-note { font-size: 11px; color: #92400e; line-height: 1.25; margin-top: 2px; text-align: right; }
 .alert.est { background: #fffbeb; color: #78350f; border: 1px solid #f6c85f; border-left: 4px solid #f59e0b; } .est-rules { margin: 6px 0 0 18px; padding: 0; } .est-rules li { margin: 2px 0; }
 .est-fracht { display: inline-block; background: #fffbeb; border-radius: 4px; padding: 1px 5px; box-shadow: inset 3px 0 0 #f59e0b; }
 .kpi.est { border-color: #f6c85f; background: #fffbeb; } .badge.ftl { background: #ede9fe; color: #5b21b6; margin-left: 6px; }
@@ -481,3 +481,20 @@ table.archive-grid { border-collapse: separate; border-spacing: 0; min-width: 10
 @media (max-width: 800px) { .archive-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .status-pill { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700; background: #e6e9ef; color: #4b5563; }
 .status-pill.st-active { background: #d4eddc; color: #166534; } .status-pill.st-done { background: #b9dcc5; color: #14532d; }
+
+/* ciężkie oferty (więcej ton na 1 LDM niż norma z ustawień): jasna czerwień przy wadze i LDM; oferta NIE jest wykluczana */
+.heavy-cell, table td.heavy-cell, .grid tr td.heavy-cell, .mini tr td.heavy-cell { background: #fdecec; box-shadow: inset 3px 0 0 #f1a3a3; }
+.heavy-note { font-size: 11px; color: #9f1d1d; line-height: 1.25; margin-top: 2px; }
+.alert.heavy { background: #fdf2f2; border-color: #f1c0c0; color: #7f1d1d; }
+.badge.heavy-b { background: #fde2e2; color: #991b1b; margin-left: 5px; border: 1px solid #f1a3a3; }
+/* kolumna zysku w rankingu wariantów: własny kolor (niebieskawy), na czerwono tylko wartości ujemne */
+.ranking th.profit-col { background: #e4ebff; color: #25397a; }
+.ranking tbody tr td.profit-col { background: #eef2ff; font-weight: 600; }
+.ranking tbody tr:hover td.profit-col { background: #e2e9ff; } .ranking tbody tr.sel td.profit-col { background: #d4defc; }
+.ranking tbody tr td.profit-col.neg { background: #fdecec; color: var(--bad); } .ranking tbody tr.sel td.profit-col.neg { background: #fbd9d9; }
+.profit-sub { display: block; font-size: 11px; font-weight: 500; color: var(--muted); white-space: nowrap; } .profit-sub.neg { color: var(--bad); }
+.kpi.profit { border-color: #8fa5ee; background: #eef2ff; } .kpi.profit.negative { border-color: #f1a3a3; background: #fdecec; }
+.kpi .kpi-sub.neg { color: var(--bad); }
+.offers-hint { padding: 0 14px 8px; }
+.kpi em span { display: inline; text-transform: none; letter-spacing: normal; font-size: inherit; color: inherit; } .kpi em .neg, .kpi .kpi-sub.neg { color: var(--bad); }
+.offers-grid .editable { border-bottom-color: #c9d3e6; }          /* w liście zleceń z wyszukiwania wartości do poprawienia klikiem są od razu widoczne */

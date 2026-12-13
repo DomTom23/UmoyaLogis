@@ -3,7 +3,7 @@ import { Trash2, X } from "lucide-react";
 import type { Vehicle } from "./types";
 
 type Draft = Pick<Vehicle, "name" | "note" | "body" | "max_ldm" | "max_weight_t" | "start_country" | "start_postal" | "start_city">;
-const blank: Draft = { name: "", note: "", body: "", max_ldm: 13.6, max_weight_t: 24, start_country: "PL", start_postal: "", start_city: "" };
+const blank: Draft = { name: "", note: "", body: "", max_ldm: 15.6, max_weight_t: 26, start_country: "PL", start_postal: "", start_city: "" };
 
 export function VehiclesDialog({ vehicles, onClose, onSave, onRetire }: {
   vehicles: Vehicle[]; onClose: () => void; onSave: (d: Draft, id?: number) => void; onRetire: (id: number) => void;

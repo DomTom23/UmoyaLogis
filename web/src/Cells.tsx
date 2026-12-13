@@ -6,7 +6,7 @@ import { PlaceEditor } from "./PlaceEditor";
 import type { Col } from "./columns";
 import { displayText } from "./columns";
 import { useTableCtx } from "./ctx";
-import { fmtDec1, fmtInt, fmtMoney, initials, plural, splitPlace } from "./format";
+import { fmtDec1, fmtInt, fmtMoney, heavyTitle, initials, plural, splitPlace } from "./format";
 import type { TRow } from "./rows";
 import type { Cell } from "./types";
 
@@ -24,8 +24,8 @@ export const Person = ({ value }: { value: Cell }) =>
   value ? <span className="person"><span className="avatar">{initials(String(value))}</span>{String(value)}</span> : <span className="muted">—</span>;
 
 /** Pole edytowane po kliknięciu: tekst, kwota albo lista; zapis przy Enter / utracie fokusu, Esc anuluje. */
-function Editable({ display, raw, type, options, suggestions, onCommit, label }: {
-  display: React.ReactNode; raw: string; type: "text" | "money" | "select" | "date"; label?: string;
+export function Editable({ display, raw, type, options, suggestions, onCommit, label, title }: {
+  display: React.ReactNode; raw: string; type: "text" | "money" | "select" | "date"; label?: string; title?: string;
   options?: { value: string; label: string }[]; suggestions?: string[]; onCommit: (v: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -38,7 +38,7 @@ function Editable({ display, raw, type, options, suggestions, onCommit, label }:
     if (commit && val !== raw) onCommit(val);
     else setVal(raw);
   };
-  if (!editing) return <span className="editable" title="Kliknij, aby edytować" role="button" tabIndex={0} onClick={() => setEditing(true)}
+  if (!editing) return <span className="editable" title={title ?? "Kliknij, aby edytować"} role="button" tabIndex={0} onClick={() => setEditing(true)}
                              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setEditing(true); } }}>{display}</span>;
   const common = {
     ref, className: "cell-input", value: val, onBlur: () => done(true), "aria-label": label ?? "Edytuj wartość",
@@ -170,7 +170,9 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
     const o = orderOf(row);
     const field = col.data.field;
     const rawVal = o ? o[field] : null;
+    const hint = heavyHint(row, col);
     return <Editable label={`${col.label}, zlecenie ${row.orderId}`} display={node} raw={rawVal === null || rawVal === undefined ? "" : String(rawVal)} type={col.data.type === "date" ? "date" : "money"}
+                     title={hint ? `${hint} Kliknij, aby edytować.` : undefined}
                      onCommit={(s) => { if (col.data!.type === "num" && s !== "" && Number(s) < 0) return; ctx.onEditData(row, { [field]: s === "" ? null : col.data!.type === "num" ? Number(s) : s }); }} />;
   }
   if (!canEdit) return <>{node}</>;
@@ -187,6 +189,14 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
     return <Editable label={`${col.label}, zlecenie ${row.orderId}`} display={node} raw={raw} type="select" options={options} onCommit={commit} />;
   }
   return <Editable label={`${col.label}, zlecenie ${row.orderId}`} display={node} raw={raw} type={col.edit === "money" ? "money" : "text"} onCommit={commit} />;
+}
+
+/** Ciężka oferta (więcej ton na 1 LDM niż norma z ustawień): opis do podpowiedzi w komórce LDM / Waga zlecenia, inaczej null. Oferta nie jest wykluczana, tylko zaznaczona. */
+export function heavyHint(row: TRow, col: Col): string | null {
+  if (row.kind !== "order" || (col.key !== "LDM" && col.key !== "Waga (t)")) return null;
+  const c = row.route.children.find((x) => x.order_id === row.orderId);
+  if (!c || !c.heavy) return null;
+  return heavyTitle(typeof c["Waga (t)"] === "number" ? c["Waga (t)"] : null, typeof c["LDM"] === "number" ? c["LDM"] : null);
 }
 
 /** Dane zlecenia z planu (surowe wartości: kody, daty ISO, liczby) - do edycji w komórce. */

@@ -58,11 +58,14 @@ export interface Suggestion {
 export interface SuggestResult {
   version: number; current: { profit: number; km: number; revenue: number } | null; candidates: Suggestion[]; considered: number; pool: number; message: string;
 }
+/** LDM przeliczone z wagi (1 LDM = 1,75 t), gdy waga nie zgadzała się z LDM: co było i co jest. */
+export interface LdmRecalc { from: number | null; to: number; weight_t: number; t_per_ldm: number }
 export interface PoolOrder {
   id: string; client?: string; start_country: string; start_postal: string; start_city?: string; end_country: string;
   end_postal: string; end_city?: string; load_date?: string; unload_date?: string; ldm: number; weight_t: number;
   price_eur: number; price_used_eur?: number; distance_km?: number | null; distance_est_km?: number | null; profit_single_eur?: number | null;
   price_kind?: "oferta" | "szacunek" | "brak"; price_note?: string; price_rule?: string;     // szacunek: opis wyliczenia i reguła
+  heavy?: boolean; t_per_ldm?: number | null;                                                  // ciężka oferta (więcej ton na 1 LDM niż norma): tylko zaznaczona
 }
 export interface MapData {
   stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];

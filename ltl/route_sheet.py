@@ -15,6 +15,7 @@ from typing import Callable
 
 import pandas as pd
 
+from .cargo import is_heavy
 from .geo import ROAD_FACTOR, haversine_km
 from .workspace import PAY_STATUSES, PAY_TERMS, order_revenue
 
@@ -119,12 +120,13 @@ def warm_places(plans: list[dict], namer: Callable[[str, str], str], workers: in
 
 def build_sheet(code: str, plan: dict, ev: dict | None, km: float | None, calendar_days: float | None,
                 prev_end: dict | None, namer: Callable[[str, str], str] | None = None,
-                depart: date | None = None) -> tuple[dict, list[dict], dict]:
+                depart: date | None = None, heavy_warn: float = 0.0) -> tuple[dict, list[dict], dict]:
     """(wiersz trasy, wiersze zleceń, {"place", "date"} końca trasy - do łączenia z następną trasą).
 
     ``ev`` - wynik ``evaluate_route`` (None, gdy trasy nie dało się policzyć), ``km`` - długość całej trasy,
     ``calendar_days`` - dni trasy z harmonogramu, ``prev_end`` - koniec poprzedniej trasy pojazdu (lub miejsce startu),
-    ``depart`` - data wyjazdu z punktu startowego (początek trasy); bez niej data końca poprzedniej trasy."""
+    ``depart`` - data wyjazdu z punktu startowego (początek trasy); bez niej data końca poprzedniej trasy.
+    ``heavy_warn`` > 0: wiersze zleceń z więcej niż tyle ton na 1 LDM dostają ``heavy`` = True (tylko zaznaczenie w tabeli, nic nie wyklucza)."""
     start_place = place_label(plan["start"]["country"], plan["start"]["postal"], plan["start"].get("city", ""), namer) if plan.get("start") else None
     orders = plan["orders"]
     revenue = sum(o["price_eur"] for o in orders if not o.get("cancelled"))          # frachty zleceń nieanulowanych
@@ -159,6 +161,7 @@ def build_sheet(code: str, plan: dict, ev: dict | None, km: float | None, calend
             "Dodatkowe wynagrodzenie (€)": o.get("extra_pay_eur") or 0.0, "Łącznie (€)": line,
             **payment_cells(o),
             "price_estimated": bool(o.get("price_estimated")), "price_note": o.get("price_note", ""), "price_rule": o.get("price_rule", ""),
+            "heavy": is_heavy(o["weight_t"], o["ldm"], heavy_warn, o.get("load_type", "")), "t_per_ldm": round(o["weight_t"] / o["ldm"], 2) if o["ldm"] and o["weight_t"] else None,
             "Km": round(k) if k else None, "Stawka €/km": _ratio(line, k), "LDM": o["ldm"] or None,
             "€/LDM": _ratio(line, o["ldm"]), "Waga (t)": o["weight_t"] or None,
             "Marża €/km": _ratio(margin, k), "Marża łącznie (€)": round(margin, 2) if margin is not None else None,

@@ -17,6 +17,7 @@ from ltl.duplicates import DupParams
 from ltl.pipeline import analyze_orders, classify_orders, geo_duplicates
 from ltl.eligibility import ALL_BODIES, DEFAULT_BODIES, FTL_MIN_LDM, FleetProfile, check_eligibility, is_ftl
 from ltl.geo import ROAD_FACTOR, Geocoder
+from ltl.cargo import MIN_T_PER_LDM, CargoRules, heavy_text
 from ltl.ingest import UnreadableFile, append_orders, clean_edited, parse_sources_report, read_source
 from ltl.mapview import ghost_routes, route_map
 from ltl.optimizer import OptimizerParams, Stop, TimeCtx, find_best_combinations
@@ -58,10 +59,11 @@ def eur(x: float) -> str:
 
 # ------------------------------------------------------------ zasoby / cache
 @st.cache_data(show_spinner="Rozpoznawanie zleceń…", max_entries=8)
-def _parse(named: tuple, drop_no_price: bool, pln_per_eur: float, gbp_eur: float, chf_eur: float):
+def _parse(named: tuple, drop_no_price: bool, pln_per_eur: float, gbp_eur: float, chf_eur: float, cargo: CargoRules = CargoRules()):
     # format każdego źródła wykrywany automatycznie; zwraca (tabela, raport źródeł)
     return parse_sources_report(list(named), drop_without_price=drop_no_price, pln_per_eur=pln_per_eur,
-                                gbp_eur=gbp_eur, chf_eur=chf_eur)
+                                gbp_eur=gbp_eur, chf_eur=chf_eur, t_per_ldm=cargo.t_per_ldm or 1.75,
+                                max_ldm=cargo.max_ldm, max_weight_t=cargo.max_weight_t)
 
 
 @st.cache_data(show_spinner="Szukanie najlepszych doładunków…", max_entries=10)
@@ -88,13 +90,46 @@ def _history_clients(token: tuple) -> list:
 
 @st.cache_data(show_spinner=False, max_entries=6)
 def _classify(orders: pd.DataFrame, price_rules, use_est: bool, fleet: FleetProfile, dup_params: DupParams,
-              short: ShortRule | None = None) -> pd.DataFrame:
-    return classify_orders(orders, price_rules, use_est, fleet, dup_params, short)
+              short: ShortRule | None = None, min_offer_eur: float = 0.0) -> pd.DataFrame:
+    return classify_orders(orders, price_rules, use_est, fleet, dup_params, short, min_offer_eur)
 
 
 @st.cache_data(show_spinner=False, max_entries=6)
 def _geo_dups(located: pd.DataFrame, prio: pd.Series, dup_params: DupParams) -> dict:
     return geo_duplicates(located, prio, dup_params)
+
+
+def _num_pl(x: float) -> str:
+    """Liczba bez zbędnych zer i z przecinkiem dziesiętnym: 1.5 -> „1,5”."""
+    return f"{x:g}".replace(".", ",")
+
+
+def _styled(frame: pd.DataFrame, fn, **kwargs):
+    """Tabela z kolorami (pandas Styler wymaga pakietu jinja2). Bez niego pokazujemy zwykłą tabelę - kolory są dodatkiem, a nie warunkiem działania strony."""
+    try:
+        return frame.style.apply(fn, axis=None, **kwargs)
+    except (AttributeError, ImportError):
+        return frame
+
+
+def _profit_styles(df: pd.DataFrame) -> pd.DataFrame:
+    """Ranking wariantów: kolumna zysku ma własny kolor (niebieskawe tło), a na czerwono są tylko wartości ujemne (zysk i zysk na dzień każdy osobno)."""
+    css = pd.DataFrame("", index=df.index, columns=df.columns)
+    if "Zysk (EUR)" in df.columns:
+        css["Zysk (EUR)"] = ["font-weight: 600; " + ("color: #dc2626; background-color: #fdecec;" if pd.notna(x) and x < 0 else "background-color: #e4ebff;")
+                             for x in df["Zysk (EUR)"]]
+    if "Zysk/dzień (EUR)" in df.columns:
+        css["Zysk/dzień (EUR)"] = ["color: #dc2626;" if pd.notna(x) and x < 0 else "" for x in df["Zysk/dzień (EUR)"]]
+    return css
+
+
+def _heavy_styles(df: pd.DataFrame, heavy_ids: set) -> pd.DataFrame:
+    """Tabela zleceń wariantu: waga, LDM i t/LDM ciężkich ofert (więcej ton na 1 LDM niż norma z ustawień) na jasnoczerwonym tle; oferta nie jest wykluczana."""
+    css = pd.DataFrame("", index=df.index, columns=df.columns)
+    for col in ("LDM", "Waga (t)", "t/LDM"):
+        if col in df.columns:
+            css[col] = ["background-color: #fdecec;" if z in heavy_ids else "" for z in df["Zlecenie"]]
+    return css
 
 
 _variant_key = variant_key
@@ -263,6 +298,10 @@ with st.sidebar:
                                     help="Cena szacunkowa jest używana tylko, gdy nie przekracza tylu razy kosztów samego zlecenia: paliwo + dni pracy + "
                                          "opłaty drogowe za jego dystans (bez przepraw: promu, Eurotunelu i płatnych tuneli). 2,0 = koszt musi stanowić "
                                          "co najmniej 50% przychodu; droższy szacunek jest odrzucany jak brak ceny. Nie dotyczy cen z ofert. 0 = bez limitu.")
+        min_offer = st.number_input("Oferty tańsze niż … wyceniaj szacunkiem (EUR)", 0.0, 5000.0, step=10.0, key="s_minprice",
+                                    help="Oferta z ceną poniżej tej kwoty jest traktowana jak oferta bez ceny (taka cena bywa tylko symboliczna): dostaje cenę "
+                                         "szacunkową wg reguł poniżej, a cena z oferty zostaje w kolumnie „Cena oferty”. Gdy reguły nie dadzą szacunku (FTL, brak "
+                                         "pasującej reguły, szacunek odrzucony limitem kosztów), szacunek nie jest wyższy od ceny z oferty albo ceny szacunkowe są wyłączone, zostaje cena z oferty. 0 = wyłączone.")
         st.markdown("**Krótkie trasy** (osobne szacowanie)")
         st.checkbox("Osobne szacowanie krótkich tras", key="s_sh_on",
                     help="Ładunek LTL bez ceny na trasie do podanej odległości dostaje stałą cenę zależną od LDM zamiast stawki za LDM wg kraju. "
@@ -300,6 +339,23 @@ with st.sidebar:
                 st.caption(f"**{_r.label}**: {', '.join(_r.countries)}" +
                            (f" (z wyjątkiem tras {', '.join(a + '→' + b for a, b in sorted(_r.excluded_pairs))})" if _r.exceptions else ""))
         st.session_state["s_rules_cur"] = rules_df.to_dict("records")       # bieżące reguły (do zapisu jako wspólne)
+
+    # 1b. ładunek i limity naczepy: też WSPÓLNE (działają w Symulatorze i w Kalkulatorze)
+    with st.expander("📦 Ładunek i limity naczepy (wspólne dla wszystkich)"):
+        st.caption("Te same zasady działają w Symulatorze i w Kalkulatorze.")
+        t_per_ldm = st.number_input("Przelicznik: ton na 1 LDM", 0.0, 5.0, step=0.05, key="s_tpl",
+                                    help="1 LDM = tyle ton (domyślnie 1,75). Gdy waga oferty nie zgadza się z LDM, czyli na 1 LDM przypada więcej ton, LDM = tony ÷ przelicznik "
+                                         "(np. 10 t przy 3 LDM = 5,71 LDM). Gdy LDM z oferty jest większy, niż wynika z wagi (ładunek lekki), zostaje bez zmian. "
+                                         "Rozbieżność do 2% uznajemy za zgodną. Brakujące LDM albo wagę uzupełnia ten sam przelicznik. 0 = bez przeliczania LDM.")
+        heavy_warn = st.number_input("Zaznacz ciężkie oferty od (t/LDM)", 0.0, 5.0, step=0.05, key="s_tplwarn",
+                                     help="Oferta z większą liczbą ton na 1 LDM jest zaznaczona na czerwono (waga i LDM). Oferta NIE jest wykluczana - to tylko ostrzeżenie. "
+                                          "Dotyczy ofert częściowych (LTL): pełna naczepa (FTL) ma z natury ok. 1,76 t/LDM i nie jest zaznaczana. 0 = bez zaznaczania.")
+        cap_ldm = st.number_input("Limit zestawu: LDM", 1.0, 30.0, step=0.1, key="s_maxldm",
+                                  help="Tyle metrów ładownych może być na naczepie w każdym punkcie trasy (domyślnie 15,6: np. dwa pakunki po 7 LDM). "
+                                       "Pojedyncza oferta większa niż limit ma status „Za duże dla naczepy”.")
+        cap_t = st.number_input("Limit zestawu: waga (t)", 1.0, 60.0, step=0.5, key="s_maxt",
+                                help="Tyle ton może być na naczepie w każdym punkcie trasy (domyślnie 26).")
+        cargo = CargoRules(t_per_ldm=t_per_ldm if t_per_ldm >= MIN_T_PER_LDM else 0.0, warn_t_per_ldm=heavy_warn, max_ldm=cap_ldm, max_weight_t=cap_t)
 
     # 2. zestaw i oferty (co z giełdy w ogóle bierzemy)
     with st.expander("🚚 Zestaw i oferty"):
@@ -360,7 +416,7 @@ with st.sidebar:
                                         "nie są łączone. Okna czasowe (jeśli włączone) sprawdzają wykonalność dodatkowo. "
                                         "0 = bez limitu.")
         max_orders = st.slider("Maks. zleceń w wariancie", 2, 12, key="s_maxord",
-                               help="Górny limit liczby zleceń na jednej naczepie (poza limitem 13,6 LDM / 24 t).")
+                               help="Górny limit liczby zleceń na jednej naczepie (poza limitami LDM i wagi zestawu z sekcji „Ładunek i limity naczepy”).")
         top_n = st.slider("Ile wariantów pokazać", 3, 20, key="s_topn")
         n_check = st.radio("Dokładność szukania", NCHECK_OPTIONS, key="s_ncheck", horizontal=True,
                            format_func={10: "Szybko", 20: "Standard", 40: "Dokładnie"}.get,
@@ -442,13 +498,15 @@ cost = CostParams(day_cost_eur=day_cost, avg_speed_kmh=speed, fuel_l_per_100km=c
                   waypoint_stop_h=waypoint_h, weekly_rest_days=weekly_rest_days(weekly_rest),
                   toll_by_country=_country_rates()[0], fuel_by_country=_country_rates()[1])
 route_opts = RouteOptions(avoid_switzerland=avoid_ch)
-opt = OptimizerParams(max_detour_km=max_detour, top_n=max(n_check, top_n),   # kandydaci do sprawdzenia na drogach
+opt = OptimizerParams(max_detour_km=max_detour, max_ldm=cargo.max_ldm, max_weight_t=cargo.max_weight_t,
+                      top_n=max(n_check, top_n),   # kandydaci do sprawdzenia na drogach
                       hard_cap_orders=max_orders, max_load_date_gap_days=int(date_gap) or None,
                       dup_radius_km=dup_params.var_radius_km if dup_params.enabled else 0.0)
 
 # ------------------------------------------------------------------ nagłówek
 HERO_TITLE = "🚛 Symulator tras LTL"
-HERO_SUB = "Wklej oferty z giełdy, a aplikacja znajdzie najbardziej opłacalne doładunki: naczepa 13,6 LDM / 24 t, terminy i trasy po drogach."
+HERO_SUB = ("Wklej oferty z giełdy, a aplikacja znajdzie najbardziej opłacalne doładunki: zestaw do "
+            f"{cargo.max_ldm:g} LDM / {cargo.max_weight_t:g} t, terminy i trasy po drogach.").replace(".", ",")
 hero_slot = st.empty()          # nagłówek ze wskaźnikami; dopisujemy je na końcu skryptu, gdy znane są wyniki
 with hero_slot:
     hero(HERO_TITLE, HERO_SUB)
@@ -600,7 +658,7 @@ with tab_data:
             current = st.session_state.get("current_orders")
             if submitted_add and current is not None and not current.empty:
                 # dopisanie: nowe oferty łączymy z bieżącą tabelą (razem z poprawkami), wyszukiwanie liczy się od nowa
-                new_df, new_report = _parse(tuple(named), drop_no_price, pln_per_eur, gbp_eur, chf_eur)
+                new_df, new_report = _parse(tuple(named), drop_no_price, pln_per_eur, gbp_eur, chf_eur, cargo)
                 combined, stat = append_orders(current, new_df)
                 note = (f"Dopisano {stat['added']} nowych zleceń do {len(current)} wcześniejszych"
                         + (f" (pominięto {stat['duplicates']} powtórzeń)" if stat["duplicates"] else "")
@@ -627,7 +685,7 @@ if analysis:
     if "df" in analysis:
         parsed, src_report = analysis["df"], []
     else:
-        parsed, src_report = _parse(analysis["texts"], analysis["drop"], pln_per_eur, gbp_eur, chf_eur)
+        parsed, src_report = _parse(analysis["texts"], analysis["drop"], pln_per_eur, gbp_eur, chf_eur, cargo)
     if analysis.get("record") and not analysis.get("recorded") and not parsed.empty:
         analysis["recorded"] = True       # raz na import
         rec = _store().record_offers(parsed)
@@ -924,7 +982,7 @@ with tab_orders:
             "unload_from": st.column_config.DatetimeColumn("Okno rozł. od", format="DD.MM HH:mm"),
             "unload_to": st.column_config.DatetimeColumn("Okno rozł. do", format="DD.MM HH:mm"),
             "weight_t": st.column_config.NumberColumn("Waga (t)", min_value=0.0, max_value=40.0, format="%.2f", width=90),
-            "ldm": st.column_config.NumberColumn("LDM", min_value=0.0, max_value=13.6, format="%.2f", width=80),
+            "ldm": st.column_config.NumberColumn("LDM", min_value=0.0, max_value=cargo.max_ldm, format="%.2f", width=80),
             "distance_km": st.column_config.NumberColumn("Dystans (km)", min_value=0.0, format="%.0f"),
             "price_eur": st.column_config.NumberColumn("Cena (EUR)", min_value=0.0, format="%.0f", width=105),
             "load_type": st.column_config.TextColumn("Typ", width="small", help="FTL = cały pojazd, LTL = ładunek częściowy."),
@@ -938,7 +996,7 @@ with tab_orders:
         },
     )
     st.session_state.last_view = {"ids": view["id"].tolist(), "edited": edited}
-    orders = clean_edited(merge_edits(work, view["id"].tolist(), edited))
+    orders = clean_edited(merge_edits(work, view["id"].tolist(), edited), cargo.max_ldm, cargo.max_weight_t)
     if not orders.empty:
         st.session_state.current_orders = orders.copy()       # baza do „Dopisz do wczytanych” (z ręcznymi poprawkami)
     if orders.empty:
@@ -987,7 +1045,8 @@ with tab_orders:
         geo_bar[0].progress(min(done / max(total, 1), 1.0), text=f"Kody pocztowe: {done}/{total}")
 
     orders, use, geo_stats = analyze_orders(orders, price_rules, use_est, fleet, dup_params, cost, est_ratio, geocoder,
-                                            progress=_geo_progress, classify=_classify, geo_dups=_geo_dups, short=short)
+                                            progress=_geo_progress, classify=_classify, geo_dups=_geo_dups, short=short,
+                                            cargo=cargo, min_offer_eur=min_offer)
     for bar in geo_bar:
         bar.empty()
 
@@ -1007,14 +1066,28 @@ with tab_orders:
         by_rule = est_rows["price_rule"].value_counts()
         st.warning(f"💡 **{len(est_rows)} ofert ma cenę szacunkową** (nie z oferty): " + "; ".join(f"{r or '—'} - {n}" for r, n in by_rule.items())
                    + ". Dokładny opis wyliczenia każdej ceny jest w tabeli „Szczegóły” (kolumna „Uzasadnienie ceny”); reguły zmienisz w panelu bocznym („Ceny szacunkowe”).")
+    heavy_rows = orders[orders["heavy"]] if "heavy" in orders.columns else orders.iloc[0:0]
+    if len(heavy_rows):
+        n_recalc = int(heavy_rows["ldm_orig"].notna().sum())
+        _n = len(heavy_rows)
+        _verb = "zlecenie ma" if _n == 1 else "zlecenia mają" if 2 <= _n % 10 <= 4 and not 12 <= _n % 100 <= 14 else "zleceń ma"
+        st.info(f"⚖️ **{_n} {_verb} dużo ton na 1 LDM** (więcej niż {_num_pl(cargo.warn_t_per_ldm)} t/LDM): "
+                + ", ".join(heavy_rows["id"].astype(str).head(15)) + ("…" if len(heavy_rows) > 15 else "")
+                + ". Takie oferty **nie są wykluczane**, tylko oznaczone (jasna czerwień przy wadze i LDM w tabeli zleceń wariantu)."
+                + (f" W {n_recalc} z nich waga nie zgadzała się z LDM, więc LDM przeliczono (1 LDM = {_num_pl(cargo.t_per_ldm)} t: LDM = tony ÷ {_num_pl(cargo.t_per_ldm)}); "
+                   "wartość z oferty jest w tabeli „Szczegóły” (kolumna „LDM z oferty”)." if n_recalc else ""))
     if n_use and not orders.loc[use, "geo_precise"].all():
         _unlocated_codes(orders[use & ~orders["geo_precise"]], geocoder)
     with st.expander("Szczegóły: kwalifikacja ofert, ceny szacunkowe, dystans i zysk pojedynczych zleceń"):
         st.dataframe(
-            orders[["id", "client", "start_postal", "end_postal", "price_eur", "price_used_eur", "price_kind", "price_rule",
-                    "price_note", "exclusion", "distance_km", "distance_est_km", "profit_single_eur"]],
+            orders[["id", "client", "start_postal", "end_postal", "weight_t", "ldm", "ldm_orig", "t_per_ldm", "price_eur", "price_used_eur", "price_kind",
+                    "price_rule", "price_note", "exclusion", "distance_km", "distance_est_km", "profit_single_eur"]],
             width="stretch", hide_index=True,
             column_config={"id": "Nr", "client": "Zleceniodawca", "start_postal": "Kod zał.", "end_postal": "Kod rozł.",
+                           "weight_t": st.column_config.NumberColumn("Waga (t)", format="%.2f"),
+                           "ldm": st.column_config.NumberColumn("LDM", format="%.2f", help="LDM po przeliczeniu wg wagi (1 LDM = 1,75 t), gdy waga nie zgadzała się z LDM."),
+                           "ldm_orig": st.column_config.NumberColumn("LDM z oferty", format="%.2f", help="Wartość z oferty - tylko gdy LDM przeliczono wg wagi."),
+                           "t_per_ldm": st.column_config.NumberColumn("t/LDM", format="%.2f"),
                            "price_eur": st.column_config.NumberColumn("Cena oferty (EUR)", format="%.0f"),
                            "price_used_eur": st.column_config.NumberColumn("Cena użyta (EUR)", format="%.0f"),
                            "price_kind": "Cena z", "price_rule": "Reguła szacunku", "price_note": "Uzasadnienie ceny",
@@ -1071,7 +1144,7 @@ with tab_start:
                 "warsztat). Każdy trafia w najtańsze miejsce trasy: po starcie, przed ostatnim rozładunkiem. "
                 "Opcjonalnie możesz podać **własny ładunek** zbierany w tym punkcie (LDM i/lub waga) oraz **miejsce "
                 "zrzutu** - taki ładunek jedzie w każdym wariancie razem ze zleceniami z giełdy (mieści się w limicie "
-                "13,6 LDM / 24 t), a cena jest opcjonalna (puste = 0 EUR).")
+                f"{cargo.max_ldm:g} LDM / {cargo.max_weight_t:g} t), a cena jest opcjonalna (puste = 0 EUR).".replace(".", ","))
     wp_df = st.data_editor(
         pd.DataFrame({"Kraj": pd.Series(dtype=str), "Kod pocztowy": pd.Series(dtype=str),
                       "Opis": pd.Series(dtype=str), "Ładunek LDM": pd.Series(dtype=float),
@@ -1084,9 +1157,9 @@ with tab_start:
                                                 help="Dwuliterowy kod kraju, np. PL."),
             "Kod pocztowy": st.column_config.TextColumn("Kod", width=110),
             "Opis": st.column_config.TextColumn("Opis (opcjonalnie)", width=160),
-            "Ładunek LDM": st.column_config.NumberColumn("LDM", min_value=0.0, max_value=13.6, format="%.1f",
+            "Ładunek LDM": st.column_config.NumberColumn("LDM", min_value=0.0, max_value=cargo.max_ldm, format="%.1f",
                                                          width=105, help="Pusty = punkt bez ładunku."),
-            "Ładunek (t)": st.column_config.NumberColumn("Tony", min_value=0.0, max_value=24.0, format="%.1f",
+            "Ładunek (t)": st.column_config.NumberColumn("Tony", min_value=0.0, max_value=cargo.max_weight_t, format="%.1f",
                                                          width=95, help="Pusty = wyliczone z LDM."),
             "Cena (EUR)": st.column_config.NumberColumn("Cena EUR", min_value=0.0, format="%.0f", width=105,
                                                         help="Przychód za ten ładunek; puste = 0 (własny towar)."),
@@ -1104,7 +1177,7 @@ with tab_start:
           "weight": r["Ładunek (t)"], "price": r["Cena (EUR)"], "date": r["Data odbioru"],
           "drop_country": r["Zrzut: kraj"], "drop_postal": r["Zrzut: kod"], "drop_desc": r["Zrzut: opis"]}
          for r in wp_df.to_dict("records")),
-        lambda c, p: (geocoder.prefetch([(c, p)]), geocoder.locate(c, p))[1])
+        lambda c, p: (geocoder.prefetch([(c, p)]), geocoder.locate(c, p))[1], cargo)
     geocoder.save()
     for note in wp_notes:
         st.warning(note)
@@ -1219,8 +1292,8 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                        "okna czasowe ofert” w ustawieniach („Terminy i czas pracy”).")
         st.markdown(f"<div class='best'><div class='big'>🏆 Najlepszy wariant: {len(bv.order_ids)} {plural(len(bv.order_ids))} "
                     f"({html.escape(' + '.join(map(str, bv.loading_order())))}) · zysk {eur(bev['profit'])} · {bev['days']:.1f} dnia · "
-                    f"{eur(bev['profit'] / max(bev['days'], 1))}/dzień</div><div class='sub'>naczepa {bv.peak_ldm:.1f}/13,6 LDM, "
-                    f"{bv.peak_weight_t:.1f}/24 t{'' if estimated else ' · trasa po drogach dla ciężarówek'}. "
+                    f"{eur(bev['profit'] / max(bev['days'], 1))}/dzień</div><div class='sub'>naczepa {bv.peak_ldm:.1f}/{cargo.max_ldm:g} LDM, "
+                    f"{bv.peak_weight_t:.1f}/{cargo.max_weight_t:g} t{'' if estimated else ' · trasa po drogach dla ciężarówek'}. "
                     "Kliknij wiersz w tabeli, aby wybrać inny wariant.</div></div>",
                     unsafe_allow_html=True)
 
@@ -1264,7 +1337,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
         if (frame["Przeprawy i tunele"] != "—").any():
             core.append("Przeprawy i tunele")
         shown_cols = [c for c in frame.columns if c not in blank] if all_cols else [c for c in core if c in frame.columns]
-        event = st.dataframe(frame[shown_cols], width="stretch", hide_index=True, on_select="rerun", selection_mode="single-row",
+        event = st.dataframe(_styled(frame[shown_cols], _profit_styles), width="stretch", hide_index=True, on_select="rerun", selection_mode="single-row",
                              key=f"variants_table_{abs(hash((tuple(sel_vc), vq, vcodes_txt, tuple(removed['orders']), tuple(removed['variants']))))}_{kind}", column_config={
                                  "#": st.column_config.NumberColumn("#", width="small"),
                                  "Liczba": st.column_config.NumberColumn("Liczba", width="small",
@@ -1288,7 +1361,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                    f"{' (z ' + str(stats['eligible']) + ' kwalifikujących się - zbadano ' + str(stats['candidates']) + ' o najlepszej cenie za km)' if stats['eligible'] > stats['candidates'] else ''}; "
                    f"na drogach policzono {len(candidates)} najlepszych"
                    f"{', ukryto ' + str(n_hidden) + ' stratnych' if n_hidden and profitable else ''}. 🟢▲ załadunek, 🔴▼ rozładunek. W wariancie maks. {max_orders} zleceń, "
-                   "a naczepa nie może przekroczyć 13,6 LDM / 24 t w żadnym punkcie trasy.")
+                   f"a zestaw nie może przekroczyć {cargo.max_ldm:g} LDM / {cargo.max_weight_t:g} t w żadnym punkcie trasy.".replace(".", ","))
 
         with st.expander("💾 Zapisz ranking pod nazwą / zobacz zapisane rankingi"):
             with st.form(f"save_ranking_form_{kind}", border=False):
@@ -1382,8 +1455,9 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
 
         d_est = ev["profit"] - v.profit
         kpis([
-            ("Zysk", eur(ev["profit"]), f"{d_est:+,.0f} EUR vs szacunek".replace(",", " "), "pos" if d_est >= 0 else "neg",
-             "Przychód minus koszty operacyjne."),
+            # na czerwono tylko wartości ujemne: zysk na plusie zostaje niebieski, a różnica „vs szacunek” ma własny kolor (czerwony tylko, gdy jest na minusie)
+            ("Zysk", eur(ev["profit"]), f"{d_est:+,.0f} EUR vs szacunek".replace(",", " "), "accent neg" if ev["profit"] < 0 else "accent",
+             "Przychód minus koszty operacyjne.", "neg" if d_est < -0.5 else "pos" if d_est > 0.5 else ""),
             ("Przychód", eur(ev["revenue"]), None, "", "Suma cen wszystkich zleceń w wariancie."),
             ("Koszty", eur(ev["total"]), None, "", "Paliwo + myto + praca (dni × koszt dnia) + opłaty za przeprawy."),
             ("Km pełne / puste", f"{ev['loaded_km']:,.0f} / {ev['empty_km']:,.0f}".replace(",", " "), None, "",
@@ -1435,8 +1509,10 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
 
         est_in = [i for i in v.loading_order() if i in est_ids]
         if est_in:
+            _firm = ev["profit"] - sum(price_map[i] for i in est_in)
             st.warning(f"Przychód zawiera ceny szacunkowe: {', '.join(est_in)} "
-                       f"({eur(sum(price_map[i] for i in est_in))} z {eur(ev['revenue'])}). Zweryfikuj je przed ofertą.")
+                       f"({eur(sum(price_map[i] for i in est_in))} z {eur(ev['revenue'])}). Zysk bez cen szacunkowych: {eur(_firm)}{' 🔴' if _firm < 0 else ''}. "
+                       "Zweryfikuj je przed ofertą.")
 
         sub_steps, sub_orders = st.tabs(["Przebieg krok po kroku", "Zlecenia w wariancie"])
         with sub_steps:
@@ -1457,7 +1533,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                 "Ładunek": st.column_config.TextColumn("Ładunek", width=135,
                                                        help="Ile ładunku zlecenia jest brane lub zostawiane w tym punkcie."),
                 "Na naczepie po": st.column_config.TextColumn(
-                    "Na naczepie po", width=135, help="Zajęte miejsce i masa po tej operacji (limit 13,6 LDM / 24 t)."),
+                    "Na naczepie po", width=135, help=f"Zajęte miejsce i masa po tej operacji (limit {cargo.max_ldm:g} LDM / {cargo.max_weight_t:g} t).".replace(".", ",")),
                 "Do następnego": st.column_config.TextColumn("Do następnego", width=130,
                                                              help="Odcinek po drogach do kolejnego punktu."),
                 "Od startu (km)": st.column_config.NumberColumn("Od startu (km)", format="%d", width=90)})
@@ -1467,7 +1543,8 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
             ord_df = order_table(v, orders_opt, est_ids)
             if (ord_df["Zleceniodawca"] == "—").all():
                 ord_df = ord_df.drop(columns="Zleceniodawca")
-            st.dataframe(ord_df, width="stretch", hide_index=True, column_config={
+            _heavy_ids = set(orders.loc[orders["heavy"], "id"]) if "heavy" in orders.columns else set()
+            st.dataframe(_styled(ord_df, _heavy_styles, heavy_ids=_heavy_ids), width="stretch", hide_index=True, column_config={
                 "Zlecenie": st.column_config.TextColumn("Zlecenie", width=70),
                 "Zleceniodawca": st.column_config.TextColumn("Zleceniodawca", width=120),
                 "Kody do wyszukania": st.column_config.TextColumn("Kody do wyszukania", width=150),
@@ -1483,7 +1560,8 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                 "EUR/LDM": st.column_config.NumberColumn("EUR/LDM", format="%.0f", width=75,
                                                          help="Cena zlecenia / jego LDM (każde zlecenie osobno)."),
                 "t/LDM": st.column_config.NumberColumn("t/LDM", format="%.2f", width=60,
-                                                       help="Waga zlecenia (t) / jego LDM: ile ton przypada na metr ładowny."),
+                                                       help="Waga zlecenia (t) / jego LDM: ile ton przypada na metr ładowny. Jasna czerwień = więcej niż norma z ustawień "
+                                                            "(„Ładunek i limity naczepy”); taka oferta nie jest wykluczana, tylko oznaczona."),
                 "Cena z": st.column_config.TextColumn("Cena z", width=70)})
 
     return ranked, bev

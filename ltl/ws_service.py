@@ -14,6 +14,7 @@ from typing import Callable
 
 import pandas as pd
 
+from . import cargo
 from . import route_sheet as rsh
 from . import runtime
 from . import workspace as ws
@@ -77,6 +78,11 @@ class WsCtx:
     @cached_property
     def sig(self) -> tuple:                      # ustawienia kontekstu nie zmieniają się po utworzeniu - podpis liczymy raz
         return (self.fmt, tuple(sorted((k, str(v)) for k, v in self.vals.items() if k.startswith("s_") or k == "opt_online")))
+
+    @cached_property
+    def cargo(self):
+        """Reguły ładunku z ustawień wspólnych: przelicznik t/LDM, próg zaznaczania ciężkich ofert i limity zestawu (``cargo.CargoRules``)."""
+        return runtime.cargo_rules(self.vals)
 
 
 class WorkspaceService:
@@ -225,7 +231,7 @@ class WorkspaceService:
             depart = from_h(e.sch.start_h).date()
         shown_prev = {"place": self._vehicle_place(ctx, vehicle), "date": prev.get("date")} if plan.get("start_base") else prev
         route_row, order_rows, end = rsh.build_sheet(route["code"], plan, e.ev if e else None, e.route.km if e else None,
-                                                     calendar_days(e), shown_prev, ctx.place, depart)
+                                                     calendar_days(e), shown_prev, ctx.place, depart, ctx.cargo.warn_t_per_ldm)
         info = None
         by_country: list = []
         cost = None
@@ -636,6 +642,57 @@ class WorkspaceService:
         return {"pool": self.store.patch_pool_order(list_fmt, after["id"], before, pool_patch),
                 "workspace": self.store.patch_sim_workspace_order(list_fmt, after["id"], before, ws_patch)}
 
+    POOL_EDIT_FIELDS = ("client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city",
+                        "load_date", "unload_date", "ldm", "weight_t", "price_eur", "distance_km")
+
+    def edit_pool_order(self, ctx: WsCtx, order_id: str, expect: dict, fields: dict) -> dict:
+        """Poprawia zlecenie bezpośrednio w tabeli „Zlecenia z wyszukiwania” (pula): zleceniodawca, miejsca, daty, LDM, waga, cena, dystans. Zmiana zapisuje się
+        w puli i - tak jak edycja w trasie - na stałe we wczytanych ofertach Symulatora (``sync_order_lists``), więc przetrwa kolejne wyszukiwanie. ``expect`` = kraje
+        i kody zlecenia sprzed zmiany (numery zleceń powtarzają się między wczytaniami ofert). Waga większa niż wynika z LDM podnosi LDM (1 LDM = 1,75 t) -
+        ``ldm_recalc`` w odpowiedzi mówi, co przeliczono. Zwraca ``{"order": wiersz puli po zmianie, "lists": {...}, "ldm_recalc"?}``."""
+        rows, _ = self.store.get_pool(ctx.fmt)
+        before = next((r for r in rows if r.get("id") == order_id and Store._codes(r) == Store._codes(expect)), None)
+        if before is None:
+            raise ValueError("Tego zlecenia nie ma już na liście (wyszukiwanie zostało powtórzone) - odśwież listę.")
+        clean = {k: v for k, v in (fields or {}).items() if k in self.POOL_EDIT_FIELDS}
+        if not clean:
+            raise ValueError("Brak pól do zmiany.")
+        after = dict(before)
+        for k, v in clean.items():
+            if k in ("client", "start_city", "end_city", "start_postal", "end_postal", "start_country", "end_country"):
+                after[k] = str(v or "").strip()
+                if k.endswith("country"):
+                    after[k] = after[k].upper()
+            elif k in ("load_date", "unload_date"):
+                after[k] = ws._iso(v)
+            else:
+                after[k] = ws._num(v)
+        for k in ("ldm", "weight_t"):
+            if k in clean and not (after[k] and after[k] > 0):
+                raise ValueError("LDM i waga muszą być większe od zera.")
+        for k in ("price_eur", "distance_km"):
+            if k in clean and after[k] is not None and after[k] < 0:
+                raise ValueError("Cena i dystans nie mogą być ujemne.")
+        for side in ("start", "end"):
+            if f"{side}_country" in clean or f"{side}_postal" in clean:
+                c, pc = after[f"{side}_country"], after[f"{side}_postal"]
+                if len(c) != 2 or not c.isalpha() or not pc:
+                    raise ValueError("Podaj dwuliterowy kod kraju i kod pocztowy.")
+                after[f"{side}_lat"], after[f"{side}_lon"] = ctx.geocode(c, pc)          # nowe współrzędne (odległość szacunkowa i zysk liczą się od nowa)
+        result: dict = {}
+        if ("ldm" in clean or "weight_t" in clean) and ctx.cargo.t_per_ldm:                  # 1 LDM = 1,75 t: waga większa niż wynika z LDM podnosi LDM
+            fixed = cargo.effective_ldm(after["ldm"], after["weight_t"], ctx.cargo.t_per_ldm)
+            if fixed is not None and abs(fixed - float(after["ldm"] or 0.0)) > 1e-9:
+                result["ldm_recalc"] = {"from": after["ldm"], "to": fixed, "weight_t": after["weight_t"], "t_per_ldm": ctx.cargo.t_per_ldm}
+                after["ldm"] = fixed
+        lists = self.sync_order_lists(ctx, before, after, ctx.fmt)
+        fresh = next((r for r in self.store.get_pool(ctx.fmt)[0] if r.get("id") == order_id and Store._codes(r) == Store._codes(after)), None)
+        if fresh is None:
+            raise ValueError("Nie udało się zapisać zmiany - lista zleceń zmieniła się w międzyczasie. Odśwież listę.")
+        fresh["heavy"] = cargo.is_heavy(fresh.get("weight_t"), fresh.get("ldm"), ctx.cargo.warn_t_per_ldm, fresh.get("load_type", ""))
+        fresh["t_per_ldm"] = cargo.t_per_ldm_of(fresh.get("weight_t"), fresh.get("ldm"))
+        return {"order": fresh, "lists": lists, **result}
+
     def set_paid_sections(self, variant_id: int, version: int, sections: list[dict], user: str) -> int:
         clean = rsh.clean_paid_sections(sections)
         return self.edit_variant(variant_id, version, lambda p: p.__setitem__("paid_sections", clean), user)
@@ -936,6 +993,11 @@ class WorkspaceService:
                 if o["id"] == order_id:
                     before = dict(o)
                     o = {**o, **{k: v for k, v in fields.items() if k in self.ORDER_DATA_FIELDS}}
+                    if ("ldm" in fields or "weight_t" in fields) and ctx.cargo.t_per_ldm:         # 1 LDM = 1,75 t: waga większa niż wynika z LDM podnosi LDM
+                        fixed = cargo.effective_ldm(o.get("ldm"), o.get("weight_t"), ctx.cargo.t_per_ldm)
+                        if fixed is not None and abs(fixed - float(o.get("ldm") or 0.0)) > 1e-9:
+                            result["ldm_recalc"] = {"from": o.get("ldm"), "to": fixed, "weight_t": o.get("weight_t"), "t_per_ldm": ctx.cargo.t_per_ldm}
+                            o["ldm"] = fixed
                 rows.append(o)
             result.update(ws.update_orders(plan, rows, geocode=ctx.geocode))
             after = next((o for o in plan["orders"] if o["id"] == order_id), None)
@@ -956,7 +1018,9 @@ class WorkspaceService:
             return {"orders": [], "source": ""}
         v = ctx.vals
         source = parsers.detect_source(raw)
-        df = parsers.to_dataframe(raw, source, pln_per_eur=float(v["s_pln"]), gbp_eur=float(v["s_gbp"]), chf_eur=float(v["s_chf"]), keep_fx=True)
+        df = parsers.to_dataframe(raw, source, pln_per_eur=float(v["s_pln"]), gbp_eur=float(v["s_gbp"]), chf_eur=float(v["s_chf"]), keep_fx=True,
+                                  t_per_ldm=ctx.cargo.t_per_ldm or cargo.T_PER_LDM, max_ldm=ctx.cargo.max_ldm, max_weight_t=ctx.cargo.max_weight_t)
+        df = cargo.apply_cargo_rules(df, ctx.cargo)          # waga większa niż wynika z LDM: LDM = tony / 1,75 (notatka w ``defaults``)
         orders = []
         for o, (_, r) in zip(raw, df.iterrows()):
             def num(x):

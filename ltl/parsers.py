@@ -21,7 +21,9 @@ from typing import Optional
 
 import pandas as pd
 
-FULL_TRUCK_LDM = 13.6
+from .cargo import MAX_LDM, MAX_T, T_PER_LDM, TOO_BIG
+
+FULL_TRUCK_LDM = 13.6        # pełna naczepa: tyle zakładamy, gdy oferta nie podaje ani wagi, ani LDM
 FULL_TRUCK_TONS = 24.0
 
 COUNTRIES = set(
@@ -804,8 +806,9 @@ def to_dataframe(
     *,
     default_weight_t: float = FULL_TRUCK_TONS,
     default_ldm: float = FULL_TRUCK_LDM,
-    max_ldm: float = FULL_TRUCK_LDM,
-    max_weight_t: float = FULL_TRUCK_TONS,
+    max_ldm: float = MAX_LDM,
+    max_weight_t: float = MAX_T,
+    t_per_ldm: float = T_PER_LDM,
     drop_without_price: bool = False,
     keep_fx: bool = False,
     pln_per_eur: float = DEFAULT_PLN_PER_EUR,
@@ -814,11 +817,13 @@ def to_dataframe(
 ) -> pd.DataFrame:
     """Normalizuje zlecenia do DataFrame, uzupełnia braki i oznacza podejrzane dane.
 
-    * brak LDM  -> proporcjonalnie do wagi (waga/max_waga*max_ldm), a gdy brak obu: default_ldm
-    * brak wagi -> proporcjonalnie do LDM, a gdy brak obu: default_weight_t
+    * brak LDM  -> z wagi: tony / t_per_ldm (1 LDM = 1,75 t), a gdy brak obu: default_ldm
+    * brak wagi -> z LDM: LDM x t_per_ldm, a gdy brak obu: default_weight_t
     * brak ceny -> status "Do negocjacji" (nie bierze udziału w optymalizacji)
     * cena w PLN/GBP/CHF jest przeliczana na EUR; ceny nierealne (< 30 EUR) i ceny za tonę są odrzucane
-    * waga > 24 t lub LDM > 13,6 -> status "Za duże dla naczepy" (wyłączone z wariantów)
+    * waga > max_weight_t (26 t) lub LDM > max_ldm (15,6) -> status "Za duże dla naczepy" (wyłączone z wariantów)
+
+    Przeliczenie LDM wg wagi (gdy waga nie zgadza się z LDM) i zaznaczanie ciężkich ofert robi ``cargo.apply_cargo_rules`` w analizie zleceń.
     """
     fx = {**FX_TO_EUR, "PLN": 1.0 / pln_per_eur, "GBP": gbp_eur, "CHF": chf_eur}
     rows = []
@@ -831,10 +836,10 @@ def to_dataframe(
             weight, ldm = default_weight_t, default_ldm
             used += ["waga", "LDM"]
         elif ldm is None:
-            ldm = min(max_ldm, weight / max_weight_t * max_ldm)
+            ldm = min(max_ldm, weight / t_per_ldm)
             used.append("LDM")
         elif weight is None:
-            weight = min(max_weight_t, ldm / max_ldm * max_weight_t)
+            weight = min(max_weight_t, ldm * t_per_ldm)
             used.append("waga")
         if o.distance_km is None:
             used.append("dystans (szac.)")
@@ -873,7 +878,7 @@ def to_dataframe(
             "client": o.client,
             "load_type": o.load_type, "vehicles": o.vehicles, "body": o.body, "extras": o.extras,
             "description": o.description,
-            "status": "Za duże dla naczepy" if too_big else ("OK" if price is not None else "Do negocjacji"),
+            "status": TOO_BIG if too_big else ("OK" if price is not None else "Do negocjacji"),
             "defaults_used": ", ".join(used),
             **({"price_orig": orig, "price_cur": cur, "price_auto": price if cur else None} if keep_fx else {}),
         })

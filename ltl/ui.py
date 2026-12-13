@@ -104,10 +104,13 @@ def step(n, title: str, hint: str = "") -> None:
 
 
 def cards(items: list[tuple]) -> None:
-    """Karty ze wskaźnikami. items: (etykieta, wartość, podpis | None, 'pos' | 'neg' | 'accent' | '', podpowiedź)."""
+    """Karty ze wskaźnikami. items: (etykieta, wartość, podpis | None, 'pos' | 'neg' | 'accent' | '', podpowiedź[, kolor podpisu]).
+    ``tone`` barwi kartę i jej wartość (można łączyć, np. 'accent neg': niebieska karta z czerwoną wartością); podpis ma własny kolor
+    (6. element: 'pos' | 'neg' | ''), a gdy go nie podano, dziedziczy 'pos' / 'neg' z ``tone``."""
     parts = []
-    for label, value, delta, tone, help_ in items:
-        delta_cls = tone if tone in ("pos", "neg") else ""
+    for item in items:
+        label, value, delta, tone, help_ = item[:5]
+        delta_cls = item[5] if len(item) > 5 else (tone if tone in ("pos", "neg") else "")
         delta_html = f"<div class='d {delta_cls}'>{delta}</div>" if delta else ""
         parts.append(f"<div class='card {tone}' title='{html.escape(help_ or '')}'><div class='l'>{label}</div>"
                      f"<div class='v'>{value}</div>{delta_html}</div>")

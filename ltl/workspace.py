@@ -12,6 +12,7 @@ from datetime import date, datetime
 
 import pandas as pd
 
+from .cargo import MAX_LDM, MAX_T
 from .costs import CostParams, profit
 from .geo import ROAD_FACTOR, haversine_km
 from .optimizer import Stop, Variant
@@ -326,7 +327,7 @@ def _order_map(plan: dict) -> dict:
     return {o["id"]: o for o in plan["orders"]}
 
 
-def validate(plan: dict, max_ldm: float = 13.6, max_t: float = 24.0) -> list[str]:
+def validate(plan: dict, max_ldm: float = MAX_LDM, max_t: float = MAX_T) -> list[str]:
     """Problemy planu: załadunek po rozładunku, brak punktu zlecenia, przeładowanie naczepy."""
     problems = []
     omap = _order_map(plan)

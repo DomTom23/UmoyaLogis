@@ -1,7 +1,7 @@
 # Symulator tras LTL (UmoyaLogis)
 
 Aplikacja Streamlit dla firmy transportowej: wczytuje oferty z giełd (Timocom, Trans.eu), szuka opłacalnych doładunków
-LTL (naczepa 13,6 LDM / 24 t), liczy trasy po drogach dla ciężarówek (Valhalla), a w osobnym module **Kalkulator** pozwala układać
+LTL (zestaw do 15,6 LDM / 26 t - limity są ustawieniem), liczy trasy po drogach dla ciężarówek (Valhalla), a w osobnym module **Kalkulator** pozwala układać
 trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są po polsku; zmienne i komentarze w kodzie też.
 
 ## Uruchamianie i testy
@@ -12,7 +12,7 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   (domyślnie wyłączone w `pytest.ini`). Własna przeglądarka: `PLAYWRIGHT_CHROMIUM_EXECUTABLE`; diagnostyka Streamlita: `E2E_KEEP_LOGS=1`.
   Po zmianach w `web/` lub `api/` uruchom je przed merge. Scenariusze: `tests/e2e/test_react_list.py` (lista, filtry, listy rozwijane,
   widoki, eksport), `test_react_features.py` (punkty, mapa, konflikt), `test_offers_compare.py` (lista zleceń z wyszukiwania, porównanie wariantów),
-  `test_route_status.py` (statusy tras, lista wariantów, archiwum), `test_integration.py`, `test_accounts_e2e.py`, `test_layout.py` (brak ucinania tekstu i poziomego przewijania strony przy 1280/800/390 px, Esc zamyka okna).
+  `test_route_status.py` (statusy tras, lista wariantów, archiwum), `test_cargo_ui.py` (ciężkie oferty, kolor zysku, edycja zleceń w „Zleceniach z wyszukiwania”), `test_integration.py`, `test_accounts_e2e.py`, `test_layout.py` (brak ucinania tekstu i poziomego przewijania strony przy 1280/800/390 px, Esc zamyka okna).
 - Zmienne środowiskowe: `LTL_DB_PATH` (baza SQLite, domyślnie `data/umoyalogis.db`), `LTL_GEOCACHE_PATH`, `VALHALLA_URL`,
   `APP_PASSWORD` (opcjonalne wspólne hasło), `ORS_API_KEY`.
 - Test w przeglądarce: Playwright z Chromium; do trasowania bez serwera użyj atrapy `tests/fake_valhalla.py`.
@@ -227,6 +227,27 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   ręczna zmiana ceny zdejmuje znacznik) i w eksporcie (żółta komórka z komentarzem). **Wyróżnienie w interfejsie**: `~` przed kwotą, odznaka „szac.”, żółte tło `.est-cell`, nazwa reguły pod ceną,
   opis w `title`, lista reguł nad tabelą zleceń (`summary.est_rules`), ostrzeżenie w szczegółach wariantu (`estimated`, `estimated_revenue`); każde nowe miejsce z ceną musi je mieć. Streamlit: te same
   ustawienia w panelu bocznym (`_short_rule` z `runtime`), `_classify` przyjmuje `short`. Test: `tests/test_ltl.py` (`short_route_*`), `tests/test_api.py`, `tests/e2e/test_estimates.py`.
+- **Oferta z ceną poniżej progu = cena szacunkowa** (`s_minprice`, ustawienie wspólne, domyślnie 250 EUR, 0 = wyłączone; `pricing.apply_price_rules(min_offer_eur=...)`, `pipeline.analyze_orders(min_offer_eur=...)`): oferta z ceną
+  **poniżej** progu jest traktowana jak oferta bez ceny - dostaje szacunek (reguła krótkiej trasy albo stawka kraju; ten sam opis `price_note`, poprzedzony „Cena z oferty X EUR jest poniżej progu Y EUR - użyto szacunku.”), a cena z oferty zostaje
+  w `price_eur` (kolumna „Cena oferty”; `price_used_eur` = szacunek). Gdy szacunku **nie da się policzyć** (FTL, brak pasującej reguły/kabotaż, szacunek poniżej minimum reguły) albo go odrzuci limit kosztów (`limit_estimates_by_cost` - dla takiej oferty
+  wraca cena z oferty, bez wykluczenia), a także gdy szacunki są wyłączone (`s_est` osobisty), **zostaje cena z oferty** (dawna oferta bez ceny wypadłaby jako „bez ceny”); szacunek **nigdy nie obniża** niskiej ceny z oferty (gdy jest od niej niższy lub równy, zostaje oferta - przy domyślnych regułach i progu 250 EUR szacunek jest zawsze wyższy: minimum 300 EUR). Drugi przebieg krótkiej trasy (`short_rule_candidates` / `apply_short_rule_by_distance`) obejmuje
+  też takie oferty bez dystansu. Streamlit: `_classify(..., min_offer_eur)`. Test: `tests/test_cargo_rules.py` (`test_offer_below_the_threshold...`, `test_low_offer_keeps_its_price...`, `test_analysis_prices_low_offers...`).
+- **Ładunek: przelicznik t/LDM, ciężkie oferty, limity zestawu** (`ltl/cargo.py`, `CargoRules`; ustawienia **wspólne** `s_tpl` = 1,75 t na 1 LDM (0 = bez przeliczania), `s_tplwarn` = 1,5 t/LDM, `s_maxldm` = 15,6, `s_maxt` = 26 - grupa „Ładunek i limity naczepy”
+  w panelu; `runtime.cargo_rules(values)`, `WsCtx.cargo`, `SimParams.cargo`): (1) **LDM = max(LDM z oferty, tony / 1,75)** - gdy waga nie zgadza się z LDM (na 1 LDM przypada więcej ton), LDM jest przeliczany z wagi; ładunek lekki (LDM większy, niż wynika z wagi) zostaje bez zmian;
+  rozbieżność do 2% (`TOLERANCE`) jest „zgodna” (pełna naczepa 24 t / 13,6 LDM = 1,76 t/LDM nie zmienia się na 13,71). Robi to `cargo.apply_cargo_rules` na początku `pipeline.analyze_orders(cargo=...)` (Streamlit i API; dane z przeglądarki, stare zapisane tabele
+  i zmiana ustawienia działają od razu, bo dane źródłowe zostają nietknięte): kolumny `ldm_orig` (wartość z oferty, tylko gdy przeliczono), `t_per_ldm`, `heavy`, notatka w `defaults_used` („LDM 3 → 5,71 (waga 10 t ÷ 1,75 t/LDM)”) i **przeliczone LDM zasila dalej wszystko**
+  (cena szacunkowa = stawka x LDM, przedziały krótkiej trasy, próg FTL 11,9 LDM, optymalizator). `to_dataframe`/`ownpoints` uzupełniają brakujące LDM albo wagę tym samym przelicznikiem. Kalkulator: `cargo.effective_ldm` przy ręcznym dodaniu zlecenia, edycji wagi/LDM w tabeli tras
+  (`update_order_data` zwraca `ldm_recalc`, front pokazuje komunikat, a „Cofnij” przywraca dawny LDM) i edycji w tabeli puli. (2) **Ciężka oferta** (`heavy` = więcej niż `s_tplwarn` t na 1 LDM) **nie jest wykluczana** - tylko zaznaczana jasną czerwienią (`.heavy-cell`, podpowiedź `heavyTitle`) przy wadze i LDM:
+  tabela zleceń Symulatora, tabela zleceń wariantu, „Zlecenia z wyszukiwania” (`/api/pool` oddaje `heavy`/`t_per_ldm` liczone z bieżącej normy), tabela tras (`route_sheet.build_sheet(heavy_warn=...)` -> `children[].heavy`); Streamlit: komunikat i `Styler` w tabeli zleceń wariantu. (3) **Limity zestawu** to teraz ustawienie:
+  `OptimizerParams.max_ldm/max_weight_t` (domyślnie z `cargo`), `build_extra_points(rules)`, `to_dataframe`/`clean_edited(max_ldm, max_weight_t)`; status „Za duże dla naczepy” jest wyliczany na bieżąco z limitów (`apply_cargo_rules` poprawia też status zapisany przy dawnych limitach).
+  Pojazdy w Kalkulatorze mają własne limity (`vehicles.max_ldm/max_weight_t`): nowe dostają 15,6 / 26, a **jednorazowa migracja** (`Store._migrate_vehicle_limits`, znacznik `meta.vehicle_limits_v2`) podnosi pojazdy mające dokładnie dawne domyślne 13,6 / 24; własne wartości zostają.
+  Pełna naczepa przy braku wagi i LDM w ofercie nadal = 13,6 LDM / 24 t (`parsers.FULL_TRUCK_*`). Test: `tests/test_cargo_rules.py`, `tests/test_api.py` (`cargo_*`, `heavy_offers_*`, `new_vehicle_limits_*`), `tests/e2e/test_cargo_ui.py`.
+- **Kolor zysku w rankingu wariantów**: kolumna „Zysk” ma własny kolor (niebieskawe tło, `.profit-col`; Streamlit: `_profit_styles`), a **na czerwono są tylko wartości ujemne** (zysk i zysk/dzień osobno; zero i plus nie są czerwone). Wariant z cenami szacunkowymi niesie `profit_firm`
+  (zysk bez przychodu z szacunków): w tabeli jako mały podpis „bez szac.”, w karcie „Zysk” - czerwony tylko, gdy ujemny, a sam zysk na plusie zostaje niebieski. Streamlit: `ui.cards` ma 6. element krotki (kolor podpisu niezależny od koloru wartości), karta „Zysk” = „accent” (+ „neg” tylko przy ujemnym zysku),
+  różnica „vs szacunek” ma własny kolor. **Pułapka CSS**: `.grid td { background: inherit }` ma wyższą swoistość niż pojedyncza klasa - tło komórki ustawiaj selektorem `td.klasa` / `.grid tr td.klasa` (dlatego `.heavy-cell` i `.est-cell` mają takie selektory; wcześniej żółte tło `.est-cell` w tabelach w ogóle się nie pokazywało).
+- **Edycja zleceń w tabeli „Zlecenia z wyszukiwania”** (`OffersTab.tsx`, `PATCH /api/pool/orders/{id}` body `{expect: {kraje i kody sprzed zmiany}, fields, format}` -> `WorkspaceService.edit_pool_order`): klik w komórkę (zleceniodawca, miejsca przez `PlaceEditor`, daty, LDM, waga, fracht, km) zapisuje zmianę w puli
+  i - przez `sync_order_lists` - na stałe we wczytanych ofertach Symulatora (przeżyje kolejne wyszukiwanie); cena wpisana w tabeli to cena „z oferty” (zdejmuje szacunek), zmiana kodu ustala współrzędne od nowa, a waga większa niż wynika z LDM podnosi LDM (`ldm_recalc` -> komunikat). Zlecenia już dodane do tras są w liście tylko do odczytu
+  (edytuje się je w tabeli tras, gdzie edycja komórek działała już wcześniej). Test: `tests/test_api.py` (`pool_orders_are_editable...`), `tests/e2e/test_cargo_ui.py`.
 - Kalkulator to osobna aplikacja: `api/app.py` + `web/` (patrz wyżej). Streamlit zostaje tylko z Symulatorem i linkami do niej.
 - `ltl/` - cała logika bez zależności od interfejsu (to ma tak zostać): `optimizer`, `duplicates`, `pipeline`, `routing`,
   `route_edit`, `costs`, `schedule`, `geo`, `ingest`/`parsers`, `storage` (SQLite), `workspace` (model planu),

@@ -7,6 +7,7 @@ import re
 
 import pandas as pd
 
+from .cargo import MAX_LDM, MAX_T, TOO_BIG
 from .parsers import COLUMNS, TEXT_COLUMNS, WINDOW_COLUMNS, parse_orders
 from .schedule import sync_windows
 from .tabular import has_header, rows_to_text
@@ -204,8 +205,8 @@ def parse_sources(texts: list[str], **kwargs) -> pd.DataFrame:
     return parse_sources_report([(f"źródło {i}", t) for i, t in enumerate(texts, start=1)], **kwargs)[0]
 
 
-def clean_edited(df: pd.DataFrame) -> pd.DataFrame:
-    """Porządkuje tabelę po ręcznej edycji: puste wiersze, typy liczb, id, status."""
+def clean_edited(df: pd.DataFrame, max_ldm: float = MAX_LDM, max_weight_t: float = MAX_T) -> pd.DataFrame:
+    """Porządkuje tabelę po ręcznej edycji: puste wiersze, typy liczb, id, status (oferta ponad limity zestawu: „Za duże dla naczepy”)."""
     df = df.copy()
     for c in ("start_country", "end_country", "start_postal", "end_postal"):
         df[c] = df[c].fillna("").astype(str).str.strip().str.upper() if c.endswith("country") \
@@ -221,8 +222,8 @@ def clean_edited(df: pd.DataFrame) -> pd.DataFrame:
     df.loc[df["price_eur"] <= 0, "price_eur"] = float("nan")
     df["id"] = [str(i) if isinstance(i, str) and i and i != "nan" else f"M{n}"
                 for n, i in enumerate(df["id"], start=1)]
-    too_big = (df["weight_t"] > 24.0 + 1e-9) | (df["ldm"] > 13.6 + 1e-9)
-    df["status"] = ["Za duże dla naczepy" if big else ("OK" if pd.notna(p) else "Do negocjacji")
+    too_big = (df["weight_t"] > max_weight_t + 1e-9) | (df["ldm"] > max_ldm + 1e-9)
+    df["status"] = [TOO_BIG if big else ("OK" if pd.notna(p) else "Do negocjacji")
                     for p, big in zip(df["price_eur"], too_big)]
     for c in WINDOW_COLUMNS:                         # kolumny okien mogły zniknąć (np. stare zapisane tabele)
         df[c] = pd.to_datetime(df[c], errors="coerce") if c in df.columns else pd.NaT

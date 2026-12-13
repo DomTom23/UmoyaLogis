@@ -2,7 +2,7 @@ import { DebouncedInput } from "../DebouncedInput";
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Download, Info, MapPin, Plus, RefreshCw, RotateCcw, Save, Search, X } from "lucide-react";
 import { simApi } from "../api";
-import { fmtInt, plural } from "../format";
+import { fmtDec1, fmtInt, heavyTitle, plural } from "../format";
 import { PlaceEditor } from "../PlaceEditor";
 import { AddOrderDialog } from "./AddOrderDialog";
 import { downloadCsv } from "./csv";
@@ -80,8 +80,8 @@ function UnlocatedPanel({ codes, onRetry, onSaved, notify }: { codes: Unlocated[
   );
 }
 
-export function OrdersStage({ result, loading, removed, source, fxNotice, onReparse, onEdit, onEditMany, onRemove, onRestore, onAdd, onSaveTable, onRetryGeo, onTranseu, notify }: {
-  result: AnalyzeResult | undefined; loading: boolean; removed: string[]; source: string;
+export function OrdersStage({ result, loading, removed, source, fxNotice, tpl, onReparse, onEdit, onEditMany, onRemove, onRestore, onAdd, onSaveTable, onRetryGeo, onTranseu, notify }: {
+  result: AnalyzeResult | undefined; loading: boolean; removed: string[]; source: string; tpl?: number;
   fxNotice: string; onReparse: (() => void) | null;
   onEdit: (id: string, field: string, value: number | string | null) => void; onEditMany: (id: string, patch: Record<string, string | number | null>) => void; onRemove: (id: string) => void; onRestore: () => void;
   onAdd: (o: Partial<SimOrder>) => void; onSaveTable: (name: string, overwrite: boolean) => Promise<void>; onRetryGeo: () => void; onTranseu: (orders: SimOrder[]) => void; notify: Notify;
@@ -117,6 +117,8 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
     });
   }, [orders, q, show, noPrice, clients, fromCodes, toCodes, sort]);
   const s = result?.summary;
+  const nHeavy = useMemo(() => orders.filter((o) => o.heavy).length, [orders]);
+  const nRecalc = useMemo(() => orders.filter((o) => o.ldm_orig != null).length, [orders]);
   const head = (key: SortKey, label: string, cls = "") => (
     <th className={`sortable ${cls}`} onClick={() => setSort((p) => ({ key, desc: p.key === key ? !p.desc : false }))}
         aria-sort={sort.key === key ? (sort.desc ? "descending" : "ascending") : "none"}>
@@ -148,6 +150,13 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
           <b>Ceny szacunkowe</b> są oznaczone <span className="badge est">szac.</span>, znakiem „~” i żółtym tłem - to nie są ceny z ofert, tylko wyliczenia wg reguł
           z ustawień („Koszty i ceny” → „Ceny szacunkowe”). Najedź na cenę, aby zobaczyć dokładny opis wyliczenia.
           {!!s.est_rules?.length && <ul className="est-rules">{s.est_rules.map((r) => <li key={r.rule}><b>{r.rule}</b> - {r.count} {plural(r.count, "oferta", "oferty", "ofert")}</li>)}</ul>}
+        </div>
+      )}
+      {nHeavy > 0 && (
+        <div className="alert heavy" role="note">
+          <b>{nHeavy} {plural(nHeavy, "oferta ma", "oferty mają", "ofert ma")} dużo ton na 1 LDM</b> (więcej niż norma z ustawień „Ładunek i limity naczepy”) - waga i LDM są zaznaczone jasną czerwienią,
+          najedź na komórkę po opis. <b>Takie oferty nie są wykluczane</b>, tylko oznaczone.
+          {nRecalc > 0 && <> W {nRecalc} {plural(nRecalc, "ofercie", "ofertach", "ofertach")} waga nie zgadzała się z LDM, więc LDM przeliczono (1 LDM = 1,75 t: LDM = tony ÷ 1,75); wartość z oferty widać pod liczbą.</>}
         </div>
       )}
       {fxNotice && (
@@ -209,8 +218,12 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
                   <td className="nowrap dates">
                     <input type="date" value={o.load_date ?? ""} aria-label={`Data załadunku ${o.id}`} onChange={(e) => onEdit(o.id, "load_date", e.target.value || null)} />
                     <input type="date" value={o.unload_date ?? ""} aria-label={`Data rozładunku ${o.id}`} onChange={(e) => onEdit(o.id, "unload_date", e.target.value || null)} /></td>
-                  <td className="r"><NumCell value={o.ldm} label={`LDM ${o.id}`} onCommit={(v) => onEdit(o.id, "ldm", v)} /></td>
-                  <td className="r"><NumCell value={o.weight_t} label={`Waga ${o.id}`} onCommit={(v) => onEdit(o.id, "weight_t", v)} /></td>
+                  <td className={`r ${o.heavy ? "heavy-cell" : ""}`} title={o.heavy ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : o.ldm_orig != null ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : undefined}>
+                    <NumCell value={o.ldm} label={`LDM ${o.id}`} onCommit={(v) => onEdit(o.id, "ldm", v)} />
+                    {o.ldm_orig != null && <div className="heavy-note">z oferty: {fmtDec1(o.ldm_orig)}</div>}</td>
+                  <td className={`r ${o.heavy ? "heavy-cell" : ""}`} title={o.heavy ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : undefined}>
+                    <NumCell value={o.weight_t} label={`Waga ${o.id}`} onCommit={(v) => onEdit(o.id, "weight_t", v)} />
+                    {o.heavy && o.t_per_ldm != null && <div className="heavy-note">{String(o.t_per_ldm.toFixed(2)).replace(".", ",")} t/LDM</div>}</td>
                   <td className="r"><NumCell value={o.distance_km ?? null} label={`Dystans ${o.id}`} onCommit={(v) => onEdit(o.id, "distance_km", v)} />
                     {o.distance_km == null && o.distance_est_km != null && <div className="small muted">~{fmtInt(o.distance_est_km)}</div>}</td>
                   <td className="r"><NumCell value={o.price_eur ?? null} label={`Cena ${o.id}`} onCommit={(v) => onEdit(o.id, "price_eur", v)} /></td>
@@ -246,7 +259,7 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, onRepa
           <button className="btn" disabled={!tableName.trim()} onClick={saveTable}><Save size={15} /> Zapisz tabelę</button>
         </div>
       </div>
-      {adding && <AddOrderDialog onClose={() => setAdding(false)} onAdd={(o) => { setAdding(false); onAdd(o); }} />}
+      {adding && <AddOrderDialog tpl={tpl} onClose={() => setAdding(false)} onAdd={(o) => { setAdding(false); onAdd(o); }} />}
     </div>
   );
 }

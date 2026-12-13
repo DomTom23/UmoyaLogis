@@ -1,4 +1,4 @@
-import type { Account, ArchiveData, CompareData, Config, MapData, ParsedOffer, PoolOrder, RegistrationMode, RegistrationSettings, RouteBrief, RouteSheet, RouteStatus, SavedView, Scope, SessionInfo, StopsData, SuggestResult, TableView, Vehicle } from "./types";
+import type { Account, ArchiveData, CompareData, Config, LdmRecalc, MapData, ParsedOffer, PoolOrder, RegistrationMode, RegistrationSettings, RouteBrief, RouteSheet, RouteStatus, SavedView, Scope, SessionInfo, StopsData, SuggestResult, TableView, Vehicle } from "./types";
 import type { AnalyzeResult, Ghost, HistoryFilter, HistoryResult, Origin, ParseResult, PointRow, Rule, SavedTable, SearchResult, SimMapData, SimOrder, SimSettings, TextSource, Workspace } from "./sim/types";
 
 export class ApiError extends Error {
@@ -77,7 +77,10 @@ export const api = {
   via: (id: number, version: number, ev: { action: string; leg?: number; id?: number; lat?: number; lon?: number }, fmt: string, scope: Scope) =>
     req<{ version: number }>("POST", `/api/variants/${id}/vias` + q({ scope }), { version, ...ev, format: fmt }),
   orderData: (id: number, orderId: string, version: number, fields: Record<string, unknown>, fmt: string, scope: Scope) =>
-    req<{ version: number }>("PATCH", `/api/variants/${id}/orders/${encodeURIComponent(orderId)}/data` + q({ scope }), { version, fields, format: fmt }),
+    req<{ version: number; ldm_recalc?: LdmRecalc }>("PATCH", `/api/variants/${id}/orders/${encodeURIComponent(orderId)}/data` + q({ scope }), { version, fields, format: fmt }),
+  /** Edycja zlecenia w tabeli „Zlecenia z wyszukiwania”: zapis w puli i we wczytanych ofertach Symulatora. ``expect`` = kraje i kody zlecenia sprzed zmiany. */
+  editPoolOrder: (orderId: string, expect: Record<string, unknown>, fields: Record<string, unknown>, fmt: string) =>
+    req<{ order: PoolOrder; lists: { pool: boolean; workspace: boolean }; ldm_recalc?: LdmRecalc }>("PATCH", `/api/pool/orders/${encodeURIComponent(orderId)}`, { expect, fields, format: fmt }),
   clearVariant: (id: number, version: number, scope: Scope) =>
     req<{ version: number }>("POST", `/api/variants/${id}/clear` + q({ scope }), { version }),
   copyVariant: (id: number, toScope: Scope, scope: Scope) =>

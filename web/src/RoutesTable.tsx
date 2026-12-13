@@ -10,7 +10,7 @@ import { api } from "./api";
 import { type DragPayload, dragHandle, getDrag, setDrag, useDrag } from "./dnd";
 import { STATUS_NAMES, type RouteStatus, type TableView } from "./types";
 import { COLS, displayText } from "./columns";
-import { CellView } from "./Cells";
+import { CellView, heavyHint } from "./Cells";
 import { PopMenu } from "./PopMenu";
 import { parsePlDate, plural } from "./format";
 import { type TRow, defaultExpanded, expandable } from "./rows";
@@ -172,8 +172,9 @@ function Section(p: SectionProps) {
                   {row.getVisibleCells().map((cell) => {
                     const col = cell.column.columnDef.meta as typeof COLS[number];
                     const first = cell.column.id === COLS[0].key;
+                    const heavy = heavyHint(t, col);                                       // ciężka oferta: jasna czerwień przy LDM i wadze (nie jest wykluczana)
                     return (
-                      <td key={cell.id} className={`${first ? "sticky-l" : ""} ${col.align === "right" ? "r" : ""}`}>
+                      <td key={cell.id} className={`${first ? "sticky-l" : ""} ${col.align === "right" ? "r" : ""} ${heavy ? "heavy-cell" : ""}`}>
                         {first && row.depth > 0 && <span className="indent" style={{ width: row.depth * 14 }} />}
                         {first && p.dnd && (gripOrder || (t.kind === "route" && canReorder)) && (
                           <span className="grip" {...dragHandle(isOrder ? { t: "order", routeId: t.route.route_id, variantId: t.route.variant_id, orderId: t.orderId! } : { t: "route", routeId: t.route.route_id },

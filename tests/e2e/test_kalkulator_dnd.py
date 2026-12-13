@@ -69,7 +69,7 @@ def test_drag_route_reorder_remove_with_undo_and_shortcuts(make_stack, page):
     page.keyboard.press("Escape")
     page.wait_for_selector("[role=dialog]", state="detached")
     page.keyboard.press("/")
-    assert page.evaluate("document.activeElement && document.activeElement.id") == "global-search"
+    page.wait_for_function("document.activeElement && document.activeElement.id === 'global-search'")          # fokus ustawia się po przerysowaniu (setTimeout 0)
     page.keyboard.type("GOODFERRY")
     page.wait_for_function("document.querySelectorAll('tr.row-route').length === 1")
     page.get_by_label("Szukaj w trasach i zleceniach").fill("")

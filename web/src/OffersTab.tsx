@@ -1,10 +1,12 @@
 import { DebouncedInput } from "./DebouncedInput";
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, GripVertical, Plus, RotateCcw } from "lucide-react";
 import { api } from "./api";
+import { Editable } from "./Cells";
 import { dragHandle, getDrag, setDrag, useDrag } from "./dnd";
-import { fmtDec1, fmtInt, plural } from "./format";
+import { fmtDec1, fmtInt, heavyTitle, plural } from "./format";
+import { PlaceEditor } from "./PlaceEditor";
 import type { PoolOrder, RouteSheet } from "./types";
 
 type SortKey = "id" | "client" | "from" | "to" | "load" | "ldm" | "weight" | "price" | "km" | "ekm";
@@ -31,11 +33,13 @@ const SORTERS: Record<SortKey, (o: PoolOrder) => string | number | null> = {
 };
 
 /** Lista wszystkich zleceń z ostatniego wyszukiwania w Symulatorze: filtry, sortowanie i dodanie do trasy jednym kliknięciem. */
-export function OffersTab({ routes, fmt, busy, onAdd }: {
+export function OffersTab({ routes, fmt, busy, onAdd, notify }: {
   routes: RouteSheet[]; fmt: string; busy: boolean;
   /** target: numer trasy albo "new"; zwraca numer nowo utworzonej trasy (gdy target = "new") */
   onAdd: (target: number | "new", orderIds: string[]) => Promise<number | null | void>;
+  notify: (level: "ok" | "warn" | "err", text: string) => void;
 }) {
+  const qc = useQueryClient();
   const pool = useQuery({ queryKey: ["pool", fmt], queryFn: () => api.pool(fmt), refetchInterval: 15000 });
   const [f, setF] = useState<Filters>(NO_FILTERS);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "ekm", desc: true });
@@ -89,6 +93,19 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
     <th className={cls} onClick={() => setSort(sort.key === key ? { key, desc: !sort.desc } : { key, desc: key === "ekm" || key === "price" })}
         style={{ cursor: "pointer" }}>{label}{sort.key === key && (sort.desc ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}</th>
   );
+  /** Poprawka w komórce tabeli: zapis w puli i w ofertach Symulatora (serwer), a wiersz w tabeli od razu dostaje zapisane wartości. */
+  const edit = async (o: PoolOrder, fields: Record<string, unknown>) => {
+    const expect = { start_country: o.start_country, start_postal: o.start_postal, end_country: o.end_country, end_postal: o.end_postal };
+    try {
+      const res = await api.editPoolOrder(o.id, expect, fields, fmt);
+      qc.setQueryData(["pool", fmt], (old: typeof pool.data) => old && ({ ...old, orders: old.orders.map((x) => (x.id === o.id ? res.order : x)) }));
+      if (res.ldm_recalc) notify("warn", `Zlecenie ${o.id}: LDM przeliczone z wagi (${res.ldm_recalc.weight_t} t ÷ ${String(res.ldm_recalc.t_per_ldm).replace(".", ",")} t/LDM): ${res.ldm_recalc.from ?? "brak"} → ${res.ldm_recalc.to}.`);
+      else notify("ok", `Zapisano zlecenie ${o.id} - poprawka jest też w ofertach Symulatora.`);
+    } catch (e) {
+      notify("err", e instanceof Error ? e.message : String(e));
+      void qc.invalidateQueries({ queryKey: ["pool", fmt] });
+    }
+  };
   const add = async (ids: string[]) => {
     if (!ids.length || adding) return;
     setAdding(true);
@@ -127,9 +144,15 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
         <span className="small muted">
           {pool.data?.saved_at ? `Wyszukiwanie z ${pool.data.saved_at.replace("T", " ").slice(0, 16)} · ` : ""}{list.length} z {orders.length} zleceń
         </span>
+
         <span className="grow" />
         <button className="btn-sm primary" disabled={!sel.length || adding || busy} onClick={() => add(sel)}>Dodaj zaznaczone ({sel.length}) do {targetCode}</button>
       </div>
+      {orders.length > 0 && <div className="small muted offers-hint">Kliknij wartość w tabeli, aby ją poprawić (zleceniodawca, miejsca, daty, LDM, waga, fracht, km) - zmiana zapisuje się też w ofertach Symulatora. Zlecenia już dodane do tras poprawisz w tabeli tras.</div>}
+      {orders.some((o) => o.heavy) && (
+        <div className="alert heavy" role="note"><b>{orders.filter((o) => o.heavy).length} {plural(orders.filter((o) => o.heavy).length, "zlecenie ma", "zlecenia mają", "zleceń ma")} dużo ton na 1 LDM</b> (więcej niż norma z ustawień) -
+          waga i LDM są zaznaczone jasną czerwienią. Takie zlecenia nie są wykluczane, tylko oznaczone.</div>
+      )}
       {orders.some((o) => o.price_kind === "szacunek") && (
         <div className="alert est" role="note"><b>{orders.filter((o) => o.price_kind === "szacunek").length} zleceń ma cenę szacunkową</b> (<span className="badge est">szac.</span>, „~”, żółte tło) - to nie ceny z ofert, tylko wyliczenia
           wg reguł z Symulatora; najedź na cenę, aby zobaczyć opis. Po dodaniu do trasy zlecenie zachowuje oznaczenie, dopóki nie wpiszesz ceny ręcznie.</div>
@@ -175,18 +198,37 @@ export function OffersTab({ routes, fmt, busy, onAdd }: {
                     <td><input type="checkbox" className="check" disabled={!!used} checked={picked.has(o.id)}
                                onChange={() => { const n = new Set(picked); n.has(o.id) ? n.delete(o.id) : n.add(o.id); setPicked(n); }} /></td>
                     <td className="strong">{o.id}</td>
-                    <td>{o.client || "—"}</td>
-                    <td><span className="cc">{o.start_country}</span> {o.start_postal} <span className="muted">{o.start_city}</span></td>
-                    <td><span className="cc">{o.end_country}</span> {o.end_postal} <span className="muted">{o.end_city}</span></td>
-                    <td className="nowrap">{plDate(o.load_date)}{o.unload_date ? ` → ${plDate(o.unload_date)}` : ""}</td>
-                    <td className="num">{fmtDec1(o.ldm)}</td>
-                    <td className="num">{fmtDec1(o.weight_t)}</td>
+                    <td>{used ? (o.client || "—") : <Editable label={`Zleceniodawca, zlecenie ${o.id}`} display={o.client || "—"} raw={o.client ?? ""} type="text" onCommit={(v) => void edit(o, { client: v })} />}</td>
+                    <td>{(() => {
+                      const chip = <><span className="cc">{o.start_country}</span> {o.start_postal} <span className="muted">{o.start_city}</span></>;
+                      return used ? chip : <PlaceEditor label={`Miejsce załadunku, zlecenie ${o.id}`} value={{ country: o.start_country, postal: o.start_postal, city: o.start_city ?? "" }}
+                                                       onSave={(p) => void edit(o, { start_country: p.country, start_postal: p.postal, start_city: p.city })}>{chip}</PlaceEditor>;
+                    })()}</td>
+                    <td>{(() => {
+                      const chip = <><span className="cc">{o.end_country}</span> {o.end_postal} <span className="muted">{o.end_city}</span></>;
+                      return used ? chip : <PlaceEditor label={`Miejsce rozładunku, zlecenie ${o.id}`} value={{ country: o.end_country, postal: o.end_postal, city: o.end_city ?? "" }}
+                                                       onSave={(p) => void edit(o, { end_country: p.country, end_postal: p.postal, end_city: p.city })}>{chip}</PlaceEditor>;
+                    })()}</td>
+                    <td className="nowrap">{used ? <>{plDate(o.load_date)}{o.unload_date ? ` → ${plDate(o.unload_date)}` : ""}</> : <>
+                      <Editable label={`Data załadunku, zlecenie ${o.id}`} display={plDate(o.load_date)} raw={day(o.load_date)} type="date" onCommit={(v) => void edit(o, { load_date: v || null })} />
+                      {" → "}<Editable label={`Data rozładunku, zlecenie ${o.id}`} display={o.unload_date ? plDate(o.unload_date) : "—"} raw={day(o.unload_date)} type="date" onCommit={(v) => void edit(o, { unload_date: v || null })} /></>}</td>
+                    <td className={`num ${o.heavy ? "heavy-cell" : ""}`} title={o.heavy ? heavyTitle(o.weight_t, o.ldm) : undefined}>
+                      {used ? fmtDec1(o.ldm) : <Editable label={`LDM, zlecenie ${o.id}`} display={fmtDec1(o.ldm)} raw={String(o.ldm)} type="money" title={o.heavy ? `${heavyTitle(o.weight_t, o.ldm)} Kliknij, aby edytować.` : undefined}
+                                                         onCommit={(v) => void edit(o, { ldm: v === "" ? null : Number(v) })} />}</td>
+                    <td className={`num ${o.heavy ? "heavy-cell" : ""}`} title={o.heavy ? heavyTitle(o.weight_t, o.ldm) : undefined}>
+                      {used ? fmtDec1(o.weight_t) : <Editable label={`Waga, zlecenie ${o.id}`} display={fmtDec1(o.weight_t)} raw={String(o.weight_t)} type="money" title={o.heavy ? `${heavyTitle(o.weight_t, o.ldm)} Kliknij, aby edytować.` : undefined}
+                                                              onCommit={(v) => void edit(o, { weight_t: v === "" ? null : Number(v) })} />}</td>
                     <td className={`num ${o.price_kind === "szacunek" ? "est-cell" : ""}`} title={o.price_kind === "szacunek" ? o.price_note : undefined}>
-                      {o.price_kind === "szacunek"
-                        ? <><span className="est-price" aria-label={`Cena szacunkowa ${fmtInt(priceOf(o))} EUR. ${o.price_note ?? ""}`}>~{fmtInt(priceOf(o))}</span><span className="badge est">szac.</span>
-                            {o.price_rule && <div className="est-note">{o.price_rule}</div>}</>
-                        : fmtInt(priceOf(o))}</td>
-                    <td className="num">{kmOf(o) ? fmtInt(kmOf(o)!) : "—"}</td>
+                      {(() => {
+                        const shown = o.price_kind === "szacunek"
+                          ? <><span className="est-price" aria-label={`Cena szacunkowa ${fmtInt(priceOf(o))} EUR. ${o.price_note ?? ""}`}>~{fmtInt(priceOf(o))}</span><span className="badge est">szac.</span>
+                              {o.price_rule && <div className="est-note">{o.price_rule}</div>}</>
+                          : fmtInt(priceOf(o));
+                        return used ? shown : <Editable label={`Fracht, zlecenie ${o.id}`} display={shown} raw={String(priceOf(o) || "")} type="money" title={o.price_kind === "szacunek" ? "Cena szacunkowa - wpisanie ceny zastępuje szacunek. Kliknij, aby edytować." : undefined}
+                                                         onCommit={(v) => void edit(o, { price_eur: v === "" ? null : Number(v) })} />;
+                      })()}</td>
+                    <td className="num">{used ? (kmOf(o) ? fmtInt(kmOf(o)!) : "—") : <Editable label={`Dystans, zlecenie ${o.id}`} display={kmOf(o) ? fmtInt(kmOf(o)!) : "—"} raw={String(o.distance_km ?? "")} type="money"
+                                                                                           title={o.distance_km ? undefined : "Dystans szacunkowy z położenia kodów - wpisz własny, jeśli oferta go podaje. Kliknij, aby edytować."} onCommit={(v) => void edit(o, { distance_km: v === "" ? null : Number(v) })} />}</td>
                     <td className="num">{e !== null ? fmtDec1(e) : "—"}</td>
                     <td className="nowrap">
                       {used ? <span className="badge used-b" title="To zlecenie jest już na trasie">na trasie {used}</span>

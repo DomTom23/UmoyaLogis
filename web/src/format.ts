@@ -21,3 +21,11 @@ export const parsePlDate = (s: Cell): Date | null => {
 /** Polska liczba mnoga: 1 wariant, 2-4 warianty, 5+ wariantów. */
 export const plural = (n: number, one: string, few: string, many: string) =>
   n === 1 ? one : n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 12 && n % 100 <= 14) ? few : many;
+
+/** Podpowiedź przy zaznaczonej (ciężkiej) ofercie: ile ton na 1 LDM i - gdy LDM przeliczono z wagi - jak. Oferta nie jest wykluczana, tylko zaznaczona. */
+export const heavyTitle = (weight: number | null | undefined, ldm: number | null | undefined, ldmOrig?: number | null): string => {
+  if (!weight || !ldm) return "Ciężki ładunek (ton na 1 LDM powyżej normy z ustawień). Oferta nie jest wykluczana - tylko zaznaczona.";
+  const base = `Ciężki ładunek: ${(weight / ldm).toFixed(2).replace(".", ",")} t na 1 LDM (powyżej normy z ustawień „Ładunek i limity naczepy”). Oferta nie jest wykluczana - tylko zaznaczona.`;
+  return ldmOrig != null && Math.abs(ldmOrig - ldm) > 1e-9
+    ? `${base} LDM przeliczone z wagi: ${String(ldmOrig).replace(".", ",")} → ${String(ldm).replace(".", ",")} (${String(weight).replace(".", ",")} t ÷ 1,75 t/LDM).` : base;
+};

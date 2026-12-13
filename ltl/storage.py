@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from .cargo import MAX_LDM, MAX_T
 from .parsers import COLUMNS, FX_COLUMNS, TEXT_COLUMNS, WINDOW_COLUMNS
 
 DEFAULT_DB = Path(__file__).resolve().parent.parent / "data" / "umoyalogis.db"
@@ -134,8 +135,8 @@ class Store:
                     name TEXT NOT NULL UNIQUE,
                     note TEXT NOT NULL DEFAULT '',
                     body TEXT NOT NULL DEFAULT '',
-                    max_ldm REAL NOT NULL DEFAULT 13.6,
-                    max_weight_t REAL NOT NULL DEFAULT 24,
+                    max_ldm REAL NOT NULL DEFAULT 15.6,
+                    max_weight_t REAL NOT NULL DEFAULT 26,
                     start_country TEXT NOT NULL DEFAULT '',
                     start_postal TEXT NOT NULL DEFAULT '',
                     start_city TEXT NOT NULL DEFAULT '',
@@ -299,6 +300,17 @@ class Store:
                             raise
 
         self._migrate_plans_to_routes()
+        self._migrate_vehicle_limits()
+
+    def _migrate_vehicle_limits(self) -> None:
+        """Jednorazowo: pojazdy z dawnymi limitami domyślnymi (13,6 LDM / 24 t) dostają nowe (15,6 LDM / 26 t, patrz ``cargo``) - Kalkulator ma
+        liczyć przeładowanie tak samo jak Symulator. Pojazdy z własnymi wartościami zostają bez zmian; późniejsze ręczne zmiany też (migracja nie wraca)."""
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if c.execute("SELECT 1 FROM meta WHERE key='vehicle_limits_v2'").fetchone():
+                return
+            c.execute("UPDATE vehicles SET max_ldm=?, max_weight_t=? WHERE ABS(max_ldm-13.6)<1e-9 AND ABS(max_weight_t-24)<1e-9", (MAX_LDM, MAX_T))
+            c.execute("INSERT INTO meta (key, value) VALUES ('vehicle_limits_v2', ?)", (datetime.now().isoformat(timespec="seconds"),))
 
     def _migrate_plans_to_routes(self) -> None:
         """Jednorazowo: dotychczasowe plany pojazdów (po jednym na pojazd i tryb pracy) stają się trasą z jednym wariantem."""
@@ -571,6 +583,8 @@ class Store:
                 if vehicle_id is None:
                     if "name" not in data:
                         raise InvalidName("Podaj nazwę pojazdu.")
+                    data.setdefault("max_ldm", MAX_LDM)                    # baza utworzona dawniej ma w kolumnie stary domyślny limit 13,6 / 24
+                    data.setdefault("max_weight_t", MAX_T)
                     cols = list(data) + ["updated_at"]
                     cur = c.execute(f"INSERT INTO vehicles ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
                                     [*data.values(), now])

@@ -167,7 +167,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
   return (
     <main className="page sim">
       <div className="page-head">
-        <div><h1>Symulator</h1><p>Wklej oferty z giełdy, a aplikacja znajdzie najbardziej opłacalne doładunki: naczepa 13,6 LDM / 24 t, terminy i trasy po drogach.</p></div>
+        <div><h1>Symulator</h1><p>Wklej oferty z giełdy, a aplikacja znajdzie najbardziej opłacalne doładunki: zestaw do {String(settings.values.s_maxldm ?? 15.6).replace(".", ",")} LDM / {String(settings.values.s_maxt ?? 26).replace(".", ",")} t, terminy i trasy po drogach.</p></div>
         <div className="head-actions">
           <button className="btn sim-settings-toggle" onClick={() => setSettingsOpen(!settingsOpen)} aria-expanded={settingsOpen}><SlidersHorizontal size={16} /> Ustawienia</button>
           <a className="btn" href={streamlitUrl} title="Dotychczasowy Symulator (Streamlit)."><ExternalLink size={16} /> Pełny Symulator (Streamlit)</a>
@@ -195,7 +195,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
               <HistoryPanel notify={toast} refreshKey={work.dataRev} />
             </>
           )}
-          {stage === "zlecenia" && <OrdersStage result={analysis.data} loading={analysis.isFetching} removed={removed} source={source} fxNotice={fxNotice}
+          {stage === "zlecenia" && <OrdersStage result={analysis.data} loading={analysis.isFetching} removed={removed} source={source} fxNotice={fxNotice} tpl={Number(settings.values.s_tpl) || 1.75}
                                                  onReparse={ws.reparsable && ws.sources.length ? reparse : null} onEdit={edit} onEditMany={editMany} onAdd={addOrder} onSaveTable={saveTable}
                                                  onRemove={(id) => work.update((w) => ({ removed: [...new Set([...w.removed, id])] }))}
                                                  onRestore={() => work.update({ removed: [] })} onRetryGeo={retryGeo} onTranseu={(o) => setTranseuFor(o)} notify={toast} />}

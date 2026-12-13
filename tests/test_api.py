@@ -1239,3 +1239,116 @@ def test_suggest_orders_for_a_route_ranks_by_extra_profit_and_inserts_at_the_bes
     ok = c.post(f"/api/variants/{var}/orders?scope=group", json={"version": after["version"], "order_ids": ["Z5"], "insert": {"order_id": "Z5", "load_at": 0, "unload_at": 0}})
     assert ok.status_code == 200 and next(k for k in c.get(f"/api/variants/{var}").json()["children"] if k["order_id"] == "Z5")["price_estimated"] is True
     assert c.get(f"/api/variants/{var}/stops").json()["stops"][0]["order_id"] == "Z5"
+
+
+# ------------------------------------------------------------------ reguły ładunku (t/LDM, ciężkie oferty, limity 15,6 LDM / 26 t) i próg ceny 250 EUR
+def test_cargo_and_price_threshold_settings_are_shared_and_in_the_panel(sim_client):
+    c = sim_client[0]
+    s = c.get("/api/sim/settings").json()
+    groups = {g["id"]: g for g in s["groups"]}
+    assert groups["cargo"]["shared"] is True and [f["key"] for f in groups["cargo"]["fields"]] == ["s_tpl", "s_tplwarn", "s_maxldm", "s_maxt"]
+    assert "s_minprice" in [f["key"] for f in groups["costs"]["fields"]] and [g["id"] for g in s["groups"]][:2] == ["costs", "cargo"]
+    v = s["values"]
+    assert (v["s_tpl"], v["s_tplwarn"], v["s_maxldm"], v["s_maxt"], v["s_minprice"]) == (1.75, 1.5, 15.6, 26.0, 250.0)
+    c.post("/api/sim/formats", json={"name": "Ania"})
+    c.put("/api/sim/settings", json={"format": "Ania", "values": {"s_maxldm": 13.6, "s_maxt": 24, "s_minprice": 0, "s_tpl": 1.8}})
+    d = c.get("/api/sim/settings").json()["values"]                              # ustawienie wspólne: ten sam wynik w każdym formacie
+    assert (d["s_maxldm"], d["s_maxt"], d["s_minprice"], d["s_tpl"]) == (13.6, 24.0, 0.0, 1.8)
+    bad = c.put("/api/sim/settings", json={"values": {"s_maxldm": 999, "s_tplwarn": -3}}).json()["values"]
+    assert bad["s_maxldm"] == 30.0 and bad["s_tplwarn"] == 0.0                   # zakresy jak w SPEC
+
+
+def test_heavy_offers_are_marked_and_weight_converts_to_ldm_in_simulator_and_calculator(sim_client):
+    c, store, vid = sim_client
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False}})
+    rows = _sim_rows()
+    rows[0] = {**rows[0], "weight_t": 12.0, "ldm": 3.0}                           # 4 t na 1 LDM: za dużo jak na 3 LDM
+    an = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    a1, b2 = (next(o for o in an["orders"] if o["id"] == i) for i in ("A1", "B2"))
+    assert a1["ldm"] == 6.86 and a1["ldm_orig"] == 3.0 and a1["heavy"] is True and a1["exclusion"] == "" and "LDM 3 → 6,86" in a1["defaults_used"]
+    assert b2["heavy"] is False and b2["ldm_orig"] is None and b2["ldm"] == 5.0
+    pool = c.get("/api/pool").json()                                              # Kalkulator: ta sama oferta oznaczona jako ciężka
+    assert next(o for o in pool["orders"] if o["id"] == "A1")["heavy"] is True and not next(o for o in pool["orders"] if o["id"] == "B2")["heavy"]
+    assert pool["cargo"] == {"warn": 1.5, "t_per_ldm": 1.75}
+    new = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    assert c.post(f"/api/variants/{new['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["A1", "B2"]}).status_code == 200
+    kids = {k["order_id"]: k for k in c.get(f"/api/variants/{new['variant_id']}?scope=group").json()["children"]}
+    assert kids["A1"]["heavy"] is True and kids["A1"]["t_per_ldm"] == 1.75 and kids["B2"]["heavy"] is False       # tabela tras: znacznik przy zleceniu
+    # edycja wagi w tabeli: LDM przelicza się według 1 LDM = 1,75 t i serwer mówi, co zmienił
+    ver = c.get(f"/api/variants/{new['variant_id']}?scope=group").json()["version"]
+    r = c.patch(f"/api/variants/{new['variant_id']}/orders/B2/data?scope=group", json={"version": ver, "fields": {"weight_t": 14.0}}).json()
+    assert r["ldm_recalc"] == {"from": 5.0, "to": 8.0, "weight_t": 14.0, "t_per_ldm": 1.75}
+    kid = next(k for k in c.get(f"/api/variants/{new['variant_id']}?scope=group").json()["children"] if k["order_id"] == "B2")
+    assert kid["LDM"] == 8.0 and kid["heavy"] is True
+    r2 = c.patch(f"/api/variants/{new['variant_id']}/orders/B2/data?scope=group", json={"version": r["version"], "fields": {"weight_t": 5.0}}).json()
+    assert "ldm_recalc" not in r2                                                 # lekki ładunek: LDM zostaje taki, jaki jest
+    # ręcznie dodane zlecenie: waga większa niż wynika z LDM podnosi LDM
+    man = {"start_country": "DE", "start_postal": "10115", "end_country": "FR", "end_postal": "75001", "ldm": 2.0, "weight_t": 7.0, "price_eur": 500,
+           "start_lat": 52.5, "start_lon": 13.4, "end_lat": 48.9, "end_lon": 2.35}
+    assert c.post(f"/api/variants/{new['variant_id']}/orders?scope=group", json={"version": r2["version"], "manual": [man]}).status_code == 200
+    plan_orders = {o["id"]: o for o in store.get_variant(new["variant_id"])["data"]["orders"]}
+    assert plan_orders["M1"]["ldm"] == 4.0 and plan_orders["M1"]["weight_t"] == 7.0
+    # przelicznik 0 w ustawieniach wspólnych wyłącza przeliczanie
+    c.put("/api/sim/settings", json={"values": {"s_tpl": 0}})
+    off = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    assert next(o for o in off["orders"] if o["id"] == "A1")["ldm"] == 3.0
+
+
+def test_new_vehicle_limits_and_one_time_migration_of_the_old_defaults(tmp_path):
+    import sqlite3
+    db = str(tmp_path / "v.db")
+    s = Store(db)
+    legacy = s.save_vehicle(name="Stary", max_ldm=13.6, max_weight_t=24.0)
+    s.save_vehicle(name="Własny", max_ldm=10.0, max_weight_t=12.0)
+    s.save_vehicle(name="Nowy")                                                  # bez limitów: nowe domyślne 15,6 LDM / 26 t
+    v = s.vehicles().set_index("name")
+    assert v.loc["Nowy", "max_ldm"] == 15.6 and v.loc["Nowy", "max_weight_t"] == 26.0
+    with sqlite3.connect(db) as conn:                                            # baza sprzed zmiany: znacznika migracji jeszcze nie ma
+        conn.execute("DELETE FROM meta WHERE key='vehicle_limits_v2'")
+    v = Store(db).vehicles().set_index("name")
+    assert v.loc["Stary", "max_ldm"] == 15.6 and v.loc["Stary", "max_weight_t"] == 26.0       # dawne domyślne dostają nowe limity
+    assert v.loc["Własny", "max_ldm"] == 10.0 and v.loc["Własny", "max_weight_t"] == 12.0     # własne wartości zostają
+    s.save_vehicle(legacy, max_ldm=13.6, max_weight_t=24.0)                      # ręczny powrót do dawnych wartości...
+    assert Store(db).vehicles().set_index("name").loc["Stary", "max_ldm"] == 13.6             # ...nie jest cofany przez kolejny start
+    from api.app import VehicleBody
+    assert VehicleBody(name="x").max_ldm == 15.6 and VehicleBody(name="x").max_weight_t == 26.0
+
+
+def test_pool_orders_are_editable_in_the_table_and_saved_in_the_simulator_too(sim_client):
+    """„Zlecenia z wyszukiwania” w Kalkulatorze: edycja zleceniodawcy, ceny, wagi, LDM, dat i miejsc bezpośrednio w tabeli. Zmiana zostaje w puli i we wczytanych
+    ofertach Symulatora (przeżyje kolejne wyszukiwanie), a waga większa niż wynika z LDM podnosi LDM (1 LDM = 1,75 t)."""
+    c, store, vid = sim_client
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False}})
+    rows = _sim_rows()
+    store.save_sim_workspace("Domyślny", {"base": rows, "removed": [], "points": []})
+    c.post("/api/sim/analyze", json={"orders": rows, "online": False})
+
+    def pool(oid):
+        return next(r for r in c.get("/api/pool").json()["orders"] if r["id"] == oid)
+
+    def base(oid):
+        return next(r for r in store.get_sim_workspace("Domyślny")["base"] if r["id"] == oid)
+    a1 = pool("A1")
+    expect = {k: a1[k] for k in ("start_country", "start_postal", "end_country", "end_postal")}
+    r = c.patch("/api/pool/orders/A1", json={"expect": expect, "fields": {"client": "Nowy", "price_eur": 1700, "weight_t": 14.0, "load_date": "2026-12-11"}})
+    assert r.status_code == 200
+    out = r.json()
+    assert out["order"]["client"] == "Nowy" and out["order"]["price_used_eur"] == 1700 and out["order"]["price_kind"] == "oferta"
+    assert out["order"]["ldm"] == 8.0 and out["ldm_recalc"] == {"from": 6.0, "to": 8.0, "weight_t": 14.0, "t_per_ldm": 1.75} and out["order"]["heavy"] is True
+    assert out["lists"] == {"pool": True, "workspace": True} and pool("A1")["load_date"][:10] == "2026-12-11"
+    assert base("A1")["client"] == "Nowy" and base("A1")["price_eur"] == 1700 and base("A1")["ldm"] == 8.0 and base("A1")["weight_t"] == 14.0
+    assert pool("B2")["price_used_eur"] == 1200 and base("B2")["price_eur"] == 1200                      # inne zlecenia nietknięte
+    # lekki ładunek: LDM zostaje taki, jaki wpisano
+    r = c.patch("/api/pool/orders/A1", json={"expect": expect, "fields": {"weight_t": 3.0, "ldm": 9.0}}).json()
+    assert "ldm_recalc" not in r and r["order"]["ldm"] == 9.0 and r["order"]["heavy"] is False
+    # nowe miejsce rozładunku: współrzędne i odległość szacunkowa liczą się od nowa, a kody w liście się zmieniają
+    r = c.patch("/api/pool/orders/A1", json={"expect": expect, "fields": {"end_postal": "77140", "end_city": "Nemours"}}).json()
+    assert r["order"]["end_postal"] == "77140" and r["order"]["end_lat"] == 52.5 and r["lists"]["workspace"] is True and base("A1")["end_postal"] == "77140"
+    # błędne dane i nieistniejące zlecenie
+    new_expect = {**expect, "end_postal": "77140"}
+    assert c.patch("/api/pool/orders/A1", json={"expect": new_expect, "fields": {"ldm": 0}}).status_code == 400
+    assert c.patch("/api/pool/orders/A1", json={"expect": new_expect, "fields": {"start_country": "X"}}).status_code == 400
+    assert c.patch("/api/pool/orders/A1", json={"expect": new_expect, "fields": {"price_eur": -5}}).status_code == 400
+    assert c.patch("/api/pool/orders/A1", json={"expect": new_expect, "fields": {"nieznane": 1}}).status_code == 400
+    assert c.patch("/api/pool/orders/A1", json={"expect": expect, "fields": {"client": "Stare kody"}}).status_code == 400       # kody się zmieniły: to już inne zlecenie
+    assert c.patch("/api/pool/orders/ZZ", json={"expect": expect, "fields": {"client": "X"}}).status_code == 400

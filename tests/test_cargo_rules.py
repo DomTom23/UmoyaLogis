@@ -1,0 +1,213 @@
+"""Reguły ładunku (1 LDM = 1,75 t, zaznaczanie ciężkich ofert, limity zestawu 15,6 LDM / 26 t) oraz cena szacunkowa dla ofert poniżej progu 250 EUR."""
+from datetime import date
+
+import pandas as pd
+import pytest
+
+from ltl.cargo import CargoRules, apply_cargo_rules, effective_ldm, heavy_text, is_heavy
+from ltl.costs import CostParams
+from ltl.duplicates import DupParams
+from ltl.eligibility import FleetProfile
+from ltl.ingest import clean_edited
+from ltl.parsers import COLUMNS, WINDOW_COLUMNS
+from ltl.pipeline import analyze_orders
+from ltl.pricing import DEFAULT_RULES, ShortRule, apply_price_rules, limit_estimates_by_cost
+
+COORDS = {("DE", "10115"): (52.52, 13.40), ("PL", "66-400"): (52.73, 15.23), ("FR", "75001"): (48.86, 2.35), ("DE", "20095"): (53.55, 10.0),
+          ("FR", "69001"): (45.76, 4.84), ("DE", "80331"): (48.14, 11.58), ("FR", "13001"): (43.30, 5.37), ("DE", "50667"): (50.94, 6.96),
+          ("FR", "33000"): (44.84, -0.58), ("DE", "04109"): (51.34, 12.37), ("FR", "59000"): (50.63, 3.06)}
+
+
+class Geo:
+    """Geokoder bez sieci: znane kody mają współrzędne, reszta = środek kraju."""
+    def prefetch(self, pairs, progress=None):
+        return {"missing": 0}
+
+    def locate(self, country, postal, city=""):
+        return (*COORDS[(country, postal)], "baza") if (country, postal) in COORDS else (50.0, 10.0, "kraj")
+
+    def save(self):
+        pass
+
+
+def _frame(rows):
+    """Tabela zleceń w układzie ``parsers.COLUMNS``; domyślnie DE 10115 -> FR 75001, 3 t, 2 LDM, 1000 km, 1000 EUR (każdy wiersz może to nadpisać)."""
+    base = dict(source="Timocom", start_country="DE", start_postal="10115", start_city="", end_country="FR", end_postal="75001", end_city="",
+                load_date=date(2026, 12, 10), unload_date=date(2026, 12, 12), weight_t=3.0, ldm=2.0, distance_km=1000.0, price_eur=1000.0,
+                client="Klient", load_type="LTL", vehicles="", body="", extras="", description="", status="OK", defaults_used="")
+    df = pd.DataFrame([{**base, "id": f"T{i}", **r} for i, r in enumerate(rows)]).reindex(columns=COLUMNS)
+    for c in WINDOW_COLUMNS:
+        df[c] = pd.to_datetime(df[c], errors="coerce")
+    return df
+
+
+def _analyze(rows, cargo=CargoRules(), min_offer=0.0, short=None, est_ratio=0.0, use_est=True):
+    df = clean_edited(_frame(rows))
+    return analyze_orders(df, DEFAULT_RULES, use_est, FleetProfile(), DupParams(enabled=False), CostParams(), est_ratio, Geo(),
+                          short=short, cargo=cargo, min_offer_eur=min_offer)
+
+
+# ------------------------------------------------------------------ 1 LDM = 1,75 t
+def test_ldm_is_recalculated_from_weight_when_they_do_not_match():
+    df = _frame([{"weight_t": 10.0, "ldm": 3.0},       # 3,33 t na 1 LDM: za dużo jak na 3 LDM -> 10 / 1,75 = 5,71 LDM
+                 {"weight_t": 5.0, "ldm": 5.0},        # 1 t/LDM: ładunek lekki, LDM z oferty zostaje (metry ładowne nie „kurczą się”)
+                 {"weight_t": 24.0, "ldm": 13.6},      # pełna naczepa = 1,76 t/LDM: rozbieżność do 2% jest zgodna, bez zmian
+                 {"weight_t": 7.0, "ldm": None}])      # brak LDM: z wagi
+    out = apply_cargo_rules(df, CargoRules())
+    assert out["ldm"].round(2).tolist() == [5.71, 5.0, 13.6, 4.0]
+    assert out["ldm_orig"][0] == 3.0 and pd.isna(out["ldm_orig"][1]) and pd.isna(out["ldm_orig"][2])
+    assert "LDM 3 → 5,71" in out["defaults_used"][0] and "waga 10 t ÷ 1,75 t/LDM" in out["defaults_used"][0]
+    assert out["defaults_used"][1] == "" and out["defaults_used"][2] == "" and "LDM z wagi: 4" in out["defaults_used"][3]
+    assert out["t_per_ldm"].tolist() == [1.75, 1.0, 1.76, 1.75]
+    off = apply_cargo_rules(df, CargoRules(t_per_ldm=0.0))                           # przelicznik 0 = bez przeliczania
+    assert off["ldm"].round(2).tolist()[:3] == [3.0, 5.0, 13.6] and off["ldm_orig"].isna().all()
+    # ta sama reguła dla pojedynczej wartości (Kalkulator: ręczne dodanie i edycja)
+    assert effective_ldm(3.0, 10.0, 1.75) == 5.71 and effective_ldm(5.0, 5.0, 1.75) == 5.0 and effective_ldm(None, 7.0, 1.75) == 4.0
+    assert effective_ldm(2.0, None, 1.75) == 2.0 and effective_ldm(3.0, 10.0, 0) == 3.0
+
+
+def test_missing_ldm_or_weight_is_filled_with_the_same_conversion():
+    from ltl.parsers import parse_raw, to_dataframe
+    text = "DE 20095 Hamburg\tFR 75001 Paris\t10.12\t7,00\t\t1050 km\t900 EUR\tFirma X\n"
+    raw = parse_raw(text)
+    df = to_dataframe(raw, "Timocom")
+    assert df.loc[0, "weight_t"] == 7.0 and df.loc[0, "ldm"] == 4.0           # 7 t / 1,75 (dawniej 7 / 24 x 13,6 = 3,97)
+    assert to_dataframe(raw, "Timocom", t_per_ldm=2.0).loc[0, "ldm"] == 3.5
+
+
+# ------------------------------------------------------------------ ciężkie oferty: zaznaczone, nie wykluczone
+def test_heavy_offers_are_flagged_and_stay_in_the_search():
+    rows = [{"weight_t": 3.0, "ldm": 2.0, "start_postal": "20095", "end_postal": "69001"},      # 1,5 t/LDM: norma
+            {"weight_t": 3.4, "ldm": 2.0, "start_postal": "80331", "end_postal": "13001"},      # 1,7 t/LDM: ciężka, ale w granicach przelicznika
+            {"weight_t": 10.0, "ldm": 3.0, "start_postal": "50667", "end_postal": "33000"},     # 3,3 t/LDM: LDM przeliczone i ciężka
+            {"weight_t": 2.0, "ldm": 2.0, "start_postal": "04109", "end_postal": "59000"}]
+    out, use, _ = _analyze(rows)
+    assert out["heavy"].tolist() == [False, True, True, False]
+    assert use.tolist() == [True] * 4 and (out["exclusion"] == "").all()                         # ciężka oferta niczego nie wyklucza
+    assert out.loc[2, "ldm"] == 5.71 and out.loc[2, "ldm_orig"] == 3.0
+    assert is_heavy(3.2, 2.0) and not is_heavy(3.0, 2.0) and not is_heavy(3.4, 2.0, warn=0) and not is_heavy(None, 2.0)
+    assert "Ciężki ładunek: 1.70 t na 1 LDM" in heavy_text(3.4, 2.0) and "LDM przeliczone z wagi: 3 → 5,71" in heavy_text(10.0, 5.71, ldm_orig=3.0)
+    assert heavy_text(3.0, 2.0) == ""
+    quiet, _, _ = _analyze(rows, cargo=CargoRules(warn_t_per_ldm=0.0))                           # 0 = bez zaznaczania
+    assert not quiet["heavy"].any()
+
+
+def test_full_truck_offers_are_not_marked_heavy_and_absurd_weights_are_not_recalculated():
+    """Pełna naczepa (typ FTL albo więcej niż 11,9 LDM) ma z natury ok. 1,76 t na LDM - nie jest zaznaczana jako ciężka (inaczej zaznaczone byłyby prawie wszystkie FTL).
+    Waga ponad limit zestawu (np. pomyłka 1100 t zamiast kg) nie jest przeliczana na absurdalne LDM - oferta i tak jest „za duża dla naczepy”."""
+    df = _frame([{"weight_t": 24.0, "ldm": 13.6, "load_type": "FTL"},           # 1,76 t/LDM, FTL
+                 {"weight_t": 20.0, "ldm": 11.0, "load_type": "FTL"},           # typ FTL: LDM przeliczone (1,82 t/LDM), ale nie zaznaczamy
+                 {"weight_t": 22.0, "ldm": 12.5, "load_type": "LTL"},           # > 11,9 LDM = FTL także bez typu z oferty
+                 {"weight_t": 9.0, "ldm": 5.0, "load_type": "LTL"},             # 1,8 t/LDM, ładunek częściowy: ciężki
+                 {"weight_t": 1100.0, "ldm": 0.8, "load_type": "FTL"}])         # pomyłka w wadze
+    out = apply_cargo_rules(df, CargoRules())
+    assert out["heavy"].tolist() == [False, False, False, True, False]
+    assert out["ldm"].tolist() == [13.6, 11.43, 12.5, 5.14, 0.8]                              # 1,82 i 1,8 t/LDM (ponad 2% od 1,75): LDM = tony / 1,75; pełna naczepa 1,76 bez zmian
+    assert out["ldm_orig"].tolist()[0] != out["ldm_orig"].tolist()[0] and out["ldm_orig"][1] == 11.0 and out["ldm_orig"][3] == 5.0
+    assert out["status"].tolist() == ["OK", "OK", "OK", "OK", "Za duże dla naczepy"] and "waga 1100 t > 26 t" in out["defaults_used"][4]
+    assert is_heavy(24.0, 13.6) is False and is_heavy(20.0, 11.0, load_type="FTL") is False and is_heavy(9.0, 5.0, load_type="LTL") is True
+
+
+def test_recalculated_ldm_feeds_the_price_estimate():
+    row = [{"weight_t": 10.0, "ldm": 3.0, "price_eur": None}]
+    with_rule, use, _ = _analyze(row)
+    assert with_rule.loc[0, "price_used_eur"] == pytest.approx(5.71 * 200, abs=0.01) and use[0]      # Europa: 200 EUR/LDM x LDM po przeliczeniu
+    plain, _, _ = _analyze(row, cargo=None)
+    assert plain.loc[0, "price_used_eur"] == 600.0 and "heavy" not in plain.columns                  # bez reguł ładunku tabela jest taka jak dawniej
+
+
+# ------------------------------------------------------------------ limity zestawu
+def test_set_limits_follow_the_settings_and_correct_a_stale_status():
+    df = _frame([{"weight_t": 20.0, "ldm": 14.0, "status": "Za duże dla naczepy", "defaults_used": "LDM 14 > 13.6"},   # status z dawnego limitu 13,6
+                 {"weight_t": 27.0, "ldm": 8.0},
+                 {"weight_t": 10.0, "ldm": 16.0}])
+    out = apply_cargo_rules(df, CargoRules())                                                    # 15,6 LDM / 26 t
+    assert out["status"].tolist() == ["OK", "Za duże dla naczepy", "Za duże dla naczepy"]
+    assert out["defaults_used"][0] == "" and "waga 27 t > 26 t" in out["defaults_used"][1] and "LDM 16 > 15.6" in out["defaults_used"][2]
+    old = apply_cargo_rules(df, CargoRules(max_ldm=13.6, max_weight_t=24.0))
+    assert old["status"][0] == "Za duże dla naczepy" and "LDM 14 > 13.6" in old["defaults_used"][0]
+    assert clean_edited(df)["status"].tolist() == ["OK", "Za duże dla naczepy", "Za duże dla naczepy"]       # tabela po ręcznej edycji: te same limity
+    assert clean_edited(df, 13.6, 24.0)["status"][0] == "Za duże dla naczepy"
+
+
+def test_trailer_limit_is_enforced_in_every_point_of_the_route():
+    from ltl.optimizer import OptimizerParams, find_best_combinations
+    import sys
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
+    from test_ltl import _orders
+    rows = [("A", 52.5, 13.4, 48.9, 2.35, 7.0, 12.0, 1500), ("B", 52.52, 13.5, 48.8, 2.40, 7.0, 12.0, 1500)]     # dwa pakunki po 7 LDM
+    df = _orders(rows)
+    two, _ = find_best_combinations(df, CostParams(), OptimizerParams(max_detour_km=300))
+    assert two and {"A", "B"} <= set(two[0].order_ids) and two[0].peak_ldm == 14.0 and two[0].peak_weight_t == 24.0      # 14 LDM / 24 t mieści się w 15,6 / 26
+    one, _ = find_best_combinations(df, CostParams(), OptimizerParams(max_detour_km=300, max_ldm=13.6, max_weight_t=24.0))
+    assert all(len(v.order_ids) == 1 for v in one)                                               # dawny limit 13,6 LDM nie pozwalał na dwa
+    heavy = _orders([("C", 52.5, 13.4, 48.9, 2.35, 7.0, 13.5, 1500), ("D", 52.52, 13.5, 48.8, 2.40, 7.0, 13.5, 1500)])
+    three, _ = find_best_combinations(heavy, CostParams(), OptimizerParams(max_detour_km=300))
+    assert all(len(v.order_ids) == 1 for v in three)                                             # 27 t > 26 t: waga wyznacza limit
+
+
+# ------------------------------------------------------------------ oferta poniżej progu = cena szacunkowa
+def test_offer_below_the_threshold_is_priced_like_an_offer_without_price():
+    df = _frame([{"price_eur": 100.0, "ldm": 3.0}, {"price_eur": 249.99, "ldm": 3.0}, {"price_eur": 250.0, "ldm": 3.0}, {"price_eur": 400.0, "ldm": 3.0}])
+    out = apply_price_rules(df, DEFAULT_RULES, True, None, 250.0)
+    assert out["price_kind"].tolist() == ["szacunek", "szacunek", "oferta", "oferta"]
+    assert out["price_used_eur"].tolist() == [600.0, 600.0, 250.0, 400.0]                        # Europa: 3 LDM x 200 EUR; od progu cena z oferty zostaje
+    assert out["price_note"][0].startswith("Cena z oferty 100 EUR jest poniżej progu 250 EUR - użyto szacunku. Szacunek wg reguły „Europa”")
+    assert out["price_eur"].tolist() == [100.0, 249.99, 250.0, 400.0] and out["price_rule"].tolist() == ["Europa", "Europa", "", ""]
+    assert apply_price_rules(df, DEFAULT_RULES, True, None, 0.0)["price_kind"].eq("oferta").all()     # 0 = wyłączone
+    assert apply_price_rules(df, DEFAULT_RULES, False, None, 250.0)["price_kind"].eq("oferta").all()  # szacunki wyłączone: cena z oferty
+
+
+def test_low_offer_keeps_its_price_when_no_estimate_is_possible():
+    df = _frame([{"price_eur": 100.0, "start_country": "DE", "end_country": "DE", "ldm": 3.0},       # krajowa: żadna reguła nie pasuje
+                 {"price_eur": 100.0, "ldm": 13.0, "load_type": "FTL"},                              # FTL nie dostaje szacunku
+                 {"price_eur": 100.0, "ldm": 1.0}])                                                  # 1 LDM x 200 = 200 EUR < minimum reguły 500
+    out = apply_price_rules(df, DEFAULT_RULES, True, None, 250.0)
+    assert out["price_kind"].tolist() == ["oferta"] * 3 and out["price_used_eur"].tolist() == [100.0] * 3
+    assert out["price_rule"].tolist() == [""] * 3 and out["price_note"].tolist() == [""] * 3
+    # oferta bez ceny w tych samych przypadkach nadal jest „bez ceny” (dotychczasowe zachowanie)
+    none = apply_price_rules(df.assign(price_eur=None), DEFAULT_RULES, True, None, 250.0)
+    assert none["price_kind"].tolist() == ["brak"] * 3
+
+
+def test_an_estimate_never_lowers_the_price_of_a_real_offer():
+    """Szacunek zastępuje niską cenę z oferty tylko wtedy, gdy jest od niej wyższy (np. przy progu 400 EUR oferta 390 EUR nie spada do szacunku 300 EUR)."""
+    df = _frame([{"price_eur": 390.0, "ldm": 3.0, "distance_km": 200.0},                 # krótka trasa: 300 EUR < 390 EUR
+                 {"price_eur": 390.0, "ldm": 3.0, "distance_km": 1000.0},                # Europa: 600 EUR > 390 EUR
+                 {"price_eur": 100.0, "ldm": 3.0, "distance_km": 200.0}])                # krótka trasa: 300 EUR > 100 EUR
+    out = apply_price_rules(df, DEFAULT_RULES, True, ShortRule(), 400.0)
+    assert out["price_kind"].tolist() == ["oferta", "szacunek", "szacunek"] and out["price_used_eur"].tolist() == [390.0, 600.0, 300.0]
+    cheap = tuple(r.__class__(r.label, r.direction, r.country, 100.0, 0.0, r.enabled, r.exceptions) for r in DEFAULT_RULES)         # stawka 100 EUR/LDM: szacunek 300 EUR
+    low = apply_price_rules(_frame([{"price_eur": 390.0, "ldm": 3.0}]), cheap, True, None, 400.0)
+    assert low.loc[0, "price_kind"] == "oferta" and low.loc[0, "price_used_eur"] == 390.0
+    # drugi przebieg po odległości z położenia kodów działa tak samo
+    near = [{"price_eur": 390.0, "ldm": 3.0, "distance_km": None, "end_country": "PL", "end_postal": "66-400"}]
+    keep, _, _ = _analyze(near, min_offer=400.0, short=ShortRule())
+    assert keep.loc[0, "price_kind"] != "szacunek" or keep.loc[0, "price_used_eur"] > 390.0
+
+
+def test_short_route_rule_prices_a_low_offer_and_a_failed_estimate_returns_the_offer_price():
+    short = ShortRule()
+    df = _frame([{"price_eur": 100.0, "ldm": 3.0, "distance_km": 200.0}])
+    out = apply_price_rules(df, DEFAULT_RULES, True, short, 250.0)
+    assert out.loc[0, "price_used_eur"] == 300.0 and out.loc[0, "price_kind"] == "szacunek" and out.loc[0, "price_rule"].startswith("krótka trasa")
+    assert out.loc[0, "price_note"].startswith("Cena z oferty 100 EUR jest poniżej progu 250 EUR")
+    # szacunek odrzucony limitem kosztów (przychód > 2 x koszt zlecenia): zostaje cena z oferty, bez wykluczenia - oferta bez ceny wypadłaby
+    est = apply_price_rules(_frame([{"price_eur": 100.0, "ldm": 8.0}, {"price_eur": None, "ldm": 8.0, "start_postal": "20095"}]), DEFAULT_RULES, True, None, 250.0)
+    est["exclusion"] = ""
+    lim = limit_estimates_by_cost(est, pd.Series([100.0, 100.0]), CostParams(), 2.0)
+    assert lim.loc[0, "price_kind"] == "oferta" and lim.loc[0, "price_used_eur"] == 100.0 and lim.loc[0, "exclusion"] == "" and lim.loc[0, "price_rule"] == ""
+    assert lim.loc[1, "price_kind"] == "brak" and lim.loc[1, "exclusion"].startswith("bez ceny")
+
+
+def test_analysis_prices_low_offers_and_second_pass_uses_the_estimated_distance():
+    near = [{"price_eur": 100.0, "ldm": 3.0, "distance_km": None, "end_country": "PL", "end_postal": "66-400"}]      # DE 10115 -> PL 66-400: ok. 160 km z położenia kodów
+    out, use, _ = _analyze(near, min_offer=250.0, short=ShortRule())
+    assert out.loc[0, "price_kind"] == "szacunek" and out.loc[0, "price_used_eur"] == 300.0 and use[0]
+    assert out.loc[0, "price_note"].startswith("Cena z oferty 100 EUR jest poniżej progu 250 EUR - użyto szacunku.")
+    assert out.loc[0, "price_eur"] == 100.0                                                       # cena z oferty zostaje w kolumnie „Cena oferty”
+    plain, _, _ = _analyze(near, min_offer=0.0, short=ShortRule())
+    assert plain.loc[0, "price_kind"] == "oferta" and plain.loc[0, "price_used_eur"] == 100.0
+    # szacunek za drogi względem kosztu zlecenia: zostaje cena z oferty i oferta nie wypada z wyszukiwania
+    cheap, use2, _ = _analyze([{"price_eur": 100.0, "weight_t": 8.0, "ldm": 8.0, "distance_km": 50.0}], min_offer=250.0, est_ratio=2.0)
+    assert cheap.loc[0, "price_kind"] == "oferta" and cheap.loc[0, "price_used_eur"] == 100.0 and use2[0]

@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Download, RotateCcw, Search, Send, Trash2 } from "lucide-react";
 import { simApi } from "../api";
-import { fmtDec1, fmtInt, plural } from "../format";
+import { fmtDec1, fmtInt, heavyTitle, plural } from "../format";
 import { downloadCsv } from "./csv";
 import { PointsPanel } from "./PointsPanel";
 import type { AnalyzeResult, Origin, PointRow, Ranking, SearchResult, SimOrder, SimStop, SimVariant } from "./types";
@@ -43,7 +43,9 @@ function Detail({ v, aid, kind, orders, onBan, onSend, onTranseu }: {
         </div>
       </div>
       <div className="sim-cards sim-pad">
-        <div className="kpi accent"><span>Zysk</span><b className={v.profit > 0 ? "pos" : "neg"}>{eur(v.profit)}</b><em>{eur(v.profit_per_day)} / dzień</em></div>
+        <div className={`kpi profit ${v.profit < 0 ? "negative" : ""}`}><span>Zysk</span><b className={v.profit < 0 ? "neg" : ""}>{eur(v.profit)}</b>
+          <em><span className={v.profit_per_day < 0 ? "neg" : ""}>{eur(v.profit_per_day)} / dzień</span>
+            {v.profit_firm != null && <> · <span className={`kpi-sub ${v.profit_firm < 0 ? "neg" : ""}`} title="Zysk po odjęciu przychodu z cen szacunkowych: tylko ceny z ofert">bez cen szac. {eur(v.profit_firm)}</span></>}</em></div>
         <div className="kpi"><span>Przychód</span><b>{eur(v.revenue)}</b><em>{fmtDec1(v.eur_per_km)} EUR/km</em></div>
         <div className="kpi"><span>Koszty</span><b>{eur(v.cost)}</b>
           <em>{[v.fuel != null && `paliwo ${fmtInt(v.fuel)}`, v.tolls != null && `myto ${fmtInt(v.tolls)}`, v.labor != null && `praca ${fmtInt(v.labor)}`].filter(Boolean).join(" · ") || " "}</em></div>
@@ -71,10 +73,12 @@ function Detail({ v, aid, kind, orders, onBan, onSend, onTranseu }: {
         </div>
         <div className="table-scroll small-scroll">
           <table className="mini">
-            <thead><tr><th>Nr</th><th>Zleceniodawca</th><th>Skąd</th><th>Dokąd</th><th className="r">LDM</th><th className="r">Cena</th></tr></thead>
+            <thead><tr><th>Nr</th><th>Zleceniodawca</th><th>Skąd</th><th>Dokąd</th><th className="r">LDM</th><th className="r">Waga t</th><th className="r">Cena</th></tr></thead>
             <tbody>{rows.map((o) => (
               <tr key={o.id}><td className="strong">{o.id}</td><td>{o.client || "—"}</td><td>{o.start_country} {o.start_postal}</td><td>{o.end_country} {o.end_postal}</td>
-                <td className="r">{fmtDec1(o.ldm)}</td><td className={`r ${o.price_kind === "szacunek" ? "est-cell" : ""}`} title={o.price_kind === "szacunek" ? o.price_note : undefined}>
+                <td className={`r ${o.heavy ? "heavy-cell" : ""}`} title={o.heavy || o.ldm_orig != null ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : undefined}>{fmtDec1(o.ldm)}{o.ldm_orig != null && <div className="heavy-note">z oferty: {fmtDec1(o.ldm_orig)}</div>}</td>
+                <td className={`r ${o.heavy ? "heavy-cell" : ""}`} title={o.heavy ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : undefined}>{fmtDec1(o.weight_t)}</td>
+                <td className={`r ${o.price_kind === "szacunek" ? "est-cell" : ""}`} title={o.price_kind === "szacunek" ? o.price_note : undefined}>
                   {o.price_used_eur != null ? <>{o.price_kind === "szacunek" ? "~" : ""}{fmtInt(o.price_used_eur)}</> : "—"}{o.price_kind === "szacunek" && <span className="badge est">szac.</span>}
                   {o.price_kind === "szacunek" && o.price_rule && <div className="est-note">{o.price_rule}</div>}</td></tr>
             ))}</tbody>
@@ -128,14 +132,16 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
               <Download size={14} /> CSV</button></div>
           <div className="table-scroll">
             <table className="grid sim-grid ranking">
-              <thead><tr><th>#</th><th>Zlecenia</th><th>Zleceniodawcy</th><th className="r">Zysk</th><th className="r">Zysk/dzień</th><th className="r">Przychód</th><th className="r">Koszty</th>
+              <thead><tr><th>#</th><th>Zlecenia</th><th>Zleceniodawcy</th><th className="r profit-col">Zysk</th><th className="r">Zysk/dzień</th><th className="r">Przychód</th><th className="r">Koszty</th>
                 <th className="r">Km</th><th className="r">Puste</th><th className="r">Dni</th><th className="r">LDM</th><th>Harmonogram</th></tr></thead>
               <tbody>
                 {variants.map((v) => (
                   <tr key={v.key} className={v.key === sel?.key ? "sel" : ""} onClick={() => setSelKey(v.key)} tabIndex={0} aria-selected={v.key === sel?.key}
                       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelKey(v.key); } }}>
                     <td className="strong">{v.rank}</td><td className="strong">{v.order_ids.join(" + ")}</td><td>{v.clients.join(", ") || "—"}</td>
-                    <td className={`r strong ${v.profit > 0 ? "pos" : "neg"}`}>{fmtInt(v.profit)}</td><td className="r">{fmtInt(v.profit_per_day)}</td>
+                    <td className={`r profit-col ${v.profit < 0 ? "neg" : ""}`}>{fmtInt(v.profit)}
+                      {v.profit_firm != null && <span className={`profit-sub ${v.profit_firm < 0 ? "neg" : ""}`} title="Zysk po odjęciu przychodu z cen szacunkowych (tylko ceny z ofert)">bez szac. {fmtInt(v.profit_firm)}</span>}</td>
+                    <td className={`r ${v.profit_per_day < 0 ? "neg" : ""}`}>{fmtInt(v.profit_per_day)}</td>
                     <td className={`r ${v.estimated_ids.length ? "est-cell" : ""}`}
                         title={v.estimated?.length ? `Ceny szacunkowe w przychodzie: ${v.estimated.map((e) => `${e.id} ~${fmtInt(e.price)} € (${e.rule})`).join("; ")}` : undefined}>
                       {v.estimated_ids.length ? "~" : ""}{fmtInt(v.revenue)}{v.estimated_ids.length > 0 && <span className="badge est">szac. {v.estimated_ids.length}/{v.order_ids.length}</span>}</td>

@@ -17,8 +17,9 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from ltl import workspace as ws
 from ltl import archive as arch
+from ltl import cargo
+from ltl import workspace as ws
 from ltl.export import fleet_to_xlsx
 from ltl.accounts import COOKIE, SESSION_DAYS, Accounts, AuthError, owner_of
 from ltl.storage import InvalidName, Locked, NameExists, PlanConflict, StatusConflict, Store
@@ -395,8 +396,8 @@ class VehicleBody(BaseModel):
     name: str
     note: str = ""
     body: str = ""
-    max_ldm: float = 13.6
-    max_weight_t: float = 24.0
+    max_ldm: float = 15.6
+    max_weight_t: float = 26.0
     start_country: str = ""
     start_postal: str = ""
     start_city: str = ""
@@ -840,9 +841,27 @@ def copy_variant(variant_id: int, b: CopyBody, request: Request, scope: Scope = 
 @app.get("/api/pool", dependencies=[Depends(auth)])
 def pool(fmt: str | None = None):
     svc = service()
-    name = svc.ctx(fmt).fmt
+    ctx = svc.ctx(fmt)
+    name = ctx.fmt
     rows, saved_at = svc.store.get_pool(name)
-    return fast_json({"format": name, "saved_at": saved_at, "orders": rows})
+    for r in rows:                                    # ciężkie oferty (więcej ton na 1 LDM niż norma z ustawień) są tylko zaznaczone w tabeli - nie są wykluczane
+        r["heavy"] = cargo.is_heavy(r.get("weight_t"), r.get("ldm"), ctx.cargo.warn_t_per_ldm, r.get("load_type", ""))
+        r["t_per_ldm"] = cargo.t_per_ldm_of(r.get("weight_t"), r.get("ldm"))
+    return fast_json({"format": name, "saved_at": saved_at, "orders": rows,
+                      "cargo": {"warn": ctx.cargo.warn_t_per_ldm, "t_per_ldm": ctx.cargo.t_per_ldm}})
+
+
+class PoolEdit(BaseModel):
+    expect: dict                       # kraje i kody zlecenia sprzed zmiany (numery zleceń powtarzają się między wczytaniami ofert)
+    fields: dict
+    format: str | None = None
+
+
+@app.patch("/api/pool/orders/{order_id}", dependencies=[Depends(auth)])
+def edit_pool_order(order_id: str, b: PoolEdit):
+    """Edycja zlecenia bezpośrednio w tabeli „Zlecenia z wyszukiwania”: zapisuje się w puli i we wczytanych ofertach Symulatora."""
+    svc = service()
+    return jsonable(svc.edit_pool_order(svc.ctx(b.format), order_id, b.expect, b.fields))
 
 
 class AddOrders(BaseModel):
@@ -881,6 +900,10 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
                 n += 1
             m["id"] = (m.get("id") or f"M{n}").strip()
             taken.add(m["id"])
+            if ctx.cargo.t_per_ldm and m.get("weight_t"):                  # 1 LDM = 1,75 t: waga większa niż wynika z LDM podnosi LDM
+                fixed = cargo.effective_ldm(m.get("ldm"), m.get("weight_t"), ctx.cargo.t_per_ldm)
+                if fixed is not None:
+                    m["ldm"] = fixed
             for side in ("start", "end"):
                 if m.get(f"{side}_country") and m.get(f"{side}_postal") and m.get(f"{side}_lat") is None:
                     m[f"{side}_lat"], m[f"{side}_lon"] = ctx.geocode(m[f"{side}_country"].upper(), m[f"{side}_postal"])

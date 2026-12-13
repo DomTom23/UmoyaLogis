@@ -11,10 +11,9 @@ from typing import Callable, Iterable, Optional
 
 import pandas as pd
 
+from .cargo import CargoRules, effective_ldm
 from .geo import ROAD_FACTOR, haversine_km
 from .optimizer import Stop
-
-MAX_LDM, MAX_T = 13.6, 24.0
 
 
 def _f(x) -> Optional[float]:
@@ -43,10 +42,13 @@ def _s(x) -> str:
     return "" if x is None or (isinstance(x, float) and x != x) else str(x).strip()
 
 
-def build_extra_points(rows: Iterable[dict], geocode: Callable[[str, str], tuple]
+def build_extra_points(rows: Iterable[dict], geocode: Callable[[str, str], tuple], rules: CargoRules | None = None
                        ) -> tuple[list[Stop], pd.DataFrame, list[str]]:
     """rows: country, postal, desc, ldm, weight, price, date, drop_country, drop_postal, drop_desc.
-    geocode(country, postal) -> (lat, lon, źródło). Zwraca (przystanki bez ładunku, własne zlecenia, uwagi)."""
+    geocode(country, postal) -> (lat, lon, źródło). ``rules`` = reguły ładunku (przelicznik t/LDM i limity zestawu; domyślne z ``cargo``).
+    Zwraca (przystanki bez ładunku, własne zlecenia, uwagi)."""
+    rules = rules or CargoRules()
+    max_ldm, max_t, tpl = rules.max_ldm, rules.max_weight_t, rules.t_per_ldm or 0.0
     stops, own, notes, n = [], [], [], 0
     for r in rows:
         postal = _s(r.get("postal"))
@@ -71,11 +73,15 @@ def build_extra_points(rows: Iterable[dict], geocode: Callable[[str, str], tuple
                          "punkt zostaje zwykłym przystankiem.")
             has_cargo = False
         if has_cargo:
-            ldm = ldm if ldm is not None else min(MAX_LDM, wt / MAX_T * MAX_LDM)
-            wt = wt if wt is not None else ldm / MAX_LDM * MAX_T
-            if ldm > MAX_LDM + 1e-9 or wt > MAX_T + 1e-9:
+            if tpl > 0:                                       # 1 LDM = tpl t: brakującą wartość uzupełnia przelicznik, a waga większa niż wynika z LDM podnosi LDM
+                ldm = min(max_ldm, wt / tpl) if ldm is None else effective_ldm(ldm, wt, tpl)
+                wt = wt if wt is not None else ldm * tpl
+            else:
+                ldm = ldm if ldm is not None else min(max_ldm, wt / max_t * max_ldm)
+                wt = wt if wt is not None else ldm / max_ldm * max_t
+            if ldm > max_ldm + 1e-9 or wt > max_t + 1e-9:
                 notes.append(f"Punkt {tag}: ładunek ({ldm:g} LDM, {wt:g} t) nie mieści się na naczepie "
-                             f"({MAX_LDM:g} LDM / {MAX_T:g} t) - pominięto, punkt zostaje zwykłym przystankiem.")
+                             f"({max_ldm:g} LDM / {max_t:g} t) - pominięto, punkt zostaje zwykłym przystankiem.")
                 has_cargo = False
         if not has_cargo:
             stops.append(Stop(order_id=tag, kind="W", country=country, postal=postal, city=desc,

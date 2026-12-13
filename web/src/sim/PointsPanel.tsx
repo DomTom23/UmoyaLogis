@@ -41,7 +41,7 @@ export function PointsPanel({ origin, onOrigin, startManual, startAt, onStart, p
         {originNote && <div className="alert warn"><AlertTriangle size={14} /> {originNote}</div>}
 
         <h4 className="h4">Punkty dodatkowe (obowiązkowe)</h4>
-        <p className="small muted">Każdy trafia w najtańsze miejsce trasy: po starcie, przed ostatnim rozładunkiem. Z ładunkiem (LDM i/lub waga) i miejscem zrzutu jedzie w każdym wariancie (mieści się w limicie 13,6 LDM / 24 t); cena jest opcjonalna (puste = 0 EUR). Data odbioru ogranicza daty załadunku zleceń z giełdy.</p>
+        <p className="small muted">Każdy trafia w najtańsze miejsce trasy: po starcie, przed ostatnim rozładunkiem. Z ładunkiem (LDM i/lub waga) i miejscem zrzutu jedzie w każdym wariancie (mieści się w limicie zestawu z ustawień: domyślnie 15,6 LDM / 26 t); cena jest opcjonalna (puste = 0 EUR). Data odbioru ogranicza daty załadunku zleceń z giełdy.</p>
         {draft.length > 0 && (
           <div className="rules-scroll"><table className="mini points">
             <thead><tr><th>Kraj</th><th>Kod</th><th>Opis</th><th>LDM</th><th>Tony</th><th>Cena EUR</th><th>Data odbioru</th><th>Zrzut: kraj</th><th>Zrzut: kod</th><th>Zrzut: opis</th><th /></tr></thead>

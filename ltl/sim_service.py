@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 
 from . import runtime
+from .cargo import CargoRules
 from .costs import CostParams, profit
 from .duplicates import DupParams
 from .eligibility import ALL_BODIES, DEFAULT_BODIES, FleetProfile, is_ftl
@@ -66,6 +67,8 @@ class SimParams:
     rcfg: RouteConfig
     n_check: int
     top_n: int
+    cargo: CargoRules = CargoRules()          # przelicznik t/LDM, zaznaczanie ciężkich ofert i limity zestawu
+    min_offer_eur: float = 0.0                # oferty z ceną poniżej tej kwoty wycenia się szacunkiem (0 = wyłączone)
 
 
 def effective_var_radius(values: dict) -> float:
@@ -83,11 +86,13 @@ def build_params(values: dict, rules_records: list | None, valhalla_url: str | N
                     city_match=agg, date_windows=agg, chain=agg, var_radius_km=effective_var_radius(values))
     fleet = FleetProfile(semi_trailer_only=bool(values["s_semi"]), accepted_bodies=tuple(values["s_bodies"]), adr=bool(values["s_adr"]),
                          tail_lift=bool(values["s_lift"]), exclude_cabotage=bool(values["s_cab"]), allow_ftl=bool(values["s_ftl"]))
-    opt = OptimizerParams(max_detour_km=values["s_detour"], top_n=max(values["s_ncheck"], values["s_topn"]),
+    cargo = runtime.cargo_rules(values)
+    opt = OptimizerParams(max_detour_km=values["s_detour"], max_ldm=cargo.max_ldm, max_weight_t=cargo.max_weight_t,
+                          top_n=max(values["s_ncheck"], values["s_topn"]),
                           hard_cap_orders=values["s_maxord"], max_load_date_gap_days=int(values["s_gap"]) or None,
                           dup_radius_km=dup.var_radius_km if dup.enabled else 0.0)
     return SimParams(values, cost, fleet, dup, frame_to_rules(frame), runtime.short_rule(values), bool(values["s_est"]), float(values["s_estratio"]), opt,
-                     runtime.route_config(values, valhalla_url), int(values["s_ncheck"]), int(values["s_topn"]))
+                     runtime.route_config(values, valhalla_url), int(values["s_ncheck"]), int(values["s_topn"]), cargo, float(values["s_minprice"]))
 
 
 # ---------------------------------------------------------------- tabela <-> JSON
@@ -269,11 +274,12 @@ class SimService:
                     else "Z dodanych plików nie udało się odczytać żadnych danych."}
         v = p.values
         df, report = parse_sources_report(named, drop_without_price=drop_no_price, pln_per_eur=v["s_pln"],
-                                          gbp_eur=v["s_gbp"], chf_eur=v["s_chf"], keep_fx=True)
+                                          gbp_eur=v["s_gbp"], chf_eur=v["s_chf"], keep_fx=True, t_per_ldm=p.cargo.t_per_ldm or 1.75,
+                                          max_ldm=p.cargo.max_ldm, max_weight_t=p.cargo.max_weight_t)
         recorded = self.store.record_offers(df) if keep_history and not df.empty else None
         note = ""
         if current:                              # „Dopisz do wczytanych”: nowe oferty łączymy z bieżącą tabelą (razem z poprawkami)
-            base = clean_edited(rows_to_frame(current))
+            base = clean_edited(rows_to_frame(current), p.cargo.max_ldm, p.cargo.max_weight_t)
             df, stat = append_orders(base, df)
             note = (f"Dopisano {stat['added']} nowych zleceń do {len(base)} wcześniejszych"
                     + (f" (pominięto {stat['duplicates']} powtórzeń)" if stat["duplicates"] else "") + f". Razem {len(df)}.")
@@ -290,14 +296,15 @@ class SimService:
         # ceny w PLN/GBP/CHF zawsze po bieżących kursach (zmiana kursu przelicza oferty bez ponownego wczytania); poprawione ręcznie zostają
         v = p.values
         frame, repriced, fx_legacy = reprice_foreign(frame, v["s_pln"], v["s_gbp"], v["s_chf"])
-        df = sanitize_orders(clean_edited(frame)) if rows else frame
+        df = sanitize_orders(clean_edited(frame, p.cargo.max_ldm, p.cargo.max_weight_t)) if rows else frame
         if removed:
             df = df[~df["id"].isin(set(removed))].reset_index(drop=True)
         if df.empty:
             return {"analysis_id": None, "orders": [], "summary": {"total": 0, "used": 0, "excluded": 0, "reasons": [], "estimated": 0,
                                                                     "unlocated": []}}
         geocoder = Geocoder(online=online)
-        orders, use, geo_stats = analyze_orders(df, p.rules, p.use_est, p.fleet, p.dup, p.cost, p.est_ratio, geocoder, short=p.short)
+        orders, use, geo_stats = analyze_orders(df, p.rules, p.use_est, p.fleet, p.dup, p.cost, p.est_ratio, geocoder, short=p.short,
+                                                cargo=p.cargo, min_offer_eur=p.min_offer_eur)
         opt_orders = orders[use].assign(price_eur=orders.loc[use, "price_used_eur"])
         self.store.save_pool(name, opt_orders)                   # Kalkulator dodaje stąd zlecenia do tras; pula to zawsze ostatnia analiza (także pusta,
                                                                   # inaczej w Kalkulatorze zostawały zlecenia, które po zmianie ustawień już nie przechodzą)
@@ -365,7 +372,7 @@ class SimService:
             ({"country": r.get("country"), "postal": r.get("postal"), "desc": r.get("desc"), "ldm": r.get("ldm"), "weight": r.get("weight"),
               "price": r.get("price"), "date": r.get("date") or None, "drop_country": r.get("drop_country"),
               "drop_postal": r.get("drop_postal"), "drop_desc": r.get("drop_desc")} for r in (points or [])),
-            lambda c, pc: (geocoder.prefetch([(c, pc)]), geocoder.locate(c, pc))[1])
+            lambda c, pc: (geocoder.prefetch([(c, pc)]), geocoder.locate(c, pc))[1], p.cargo)
         geocoder.save()
         waypoints = tuple(waypoints)
         forced_ids = tuple(own_orders["id"]) if len(own_orders) else ()
@@ -428,9 +435,11 @@ class SimService:
         est_detail = [{"id": i, "price": by_id.at[i, "price_used_eur"], "rule": by_id.at[i, "price_rule"] if "price_rule" in by_id.columns else "",
                        "note": by_id.at[i, "price_note"]} for i in est]
         sch = ev.get("schedule")
+        est_revenue = sum(float(e["price"]) for e in est_detail)
         return jsonable({
             "rank": rank, "key": "+".join(sorted(v.order_ids)), "order_ids": ids, "clients": clients, "estimated_ids": est,
-            "estimated": est_detail, "estimated_revenue": sum(float(e["price"]) for e in est_detail),
+            "estimated": est_detail, "estimated_revenue": est_revenue,
+            "profit_firm": ev["profit"] - est_revenue if est_detail else None,          # zysk bez przychodu z cen szacunkowych (tylko gdy wariant ma szacunki)
             "profit": ev["profit"], "profit_per_day": ev["profit"] / max(ev["days"], 1), "revenue": ev["revenue"], "cost": ev["total"],
             "km": ev["total_km"], "empty_km": ev["empty_km"], "days": ev["days"], "ldm": v.peak_ldm, "weight_t": v.peak_weight_t,
             "eur_per_km": ev["revenue"] / ev["total_km"] if ev["total_km"] else 0.0,

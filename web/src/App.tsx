@@ -18,7 +18,7 @@ import { StatusDialog } from "./StatusDialog";
 import { VehiclesDialog } from "./VehiclesDialog";
 import { buildRows, type TRow } from "./rows";
 import { initials } from "./format";
-import type { PaidSection, RouteSheet, Scope, Suggestion } from "./types";
+import type { LdmRecalc, PaidSection, RouteSheet, Scope, Suggestion } from "./types";
 import { ArchiveTab } from "./ArchiveTab";
 
 // ciężkie widoki z mapą (Leaflet) i wykresami ładują się dopiero przy pierwszym użyciu - lista tras startuje szybciej
@@ -270,8 +270,17 @@ export default function App() {
       const r = row.route, oid = row.orderId!;
       const before = r.orders.find((x) => x.id === oid) ?? {};
       const prev = Object.fromEntries(Object.keys(fields).map((k) => [k, (before as Record<string, unknown>)[k] ?? null]));
-      return mutate(r, (v) => api.orderData(r.variant_id, oid, v, fields, effFmt, scope), `Zapisano zlecenie ${oid} - trasa przeliczona.`,
-        { label: `zmianę zlecenia ${oid}`, run: async () => { setVer(r.variant_id, (await api.orderData(r.variant_id, oid, verOf(r.variant_id), prev, effFmt, scope)).version); } });
+      let recalc: LdmRecalc | undefined;                 // waga większa niż wynika z LDM podnosi LDM (1 LDM = 1,75 t): informujemy i przy cofnięciu przywracamy dawny LDM
+      return mutate(r, async (v) => {
+        const res = await api.orderData(r.variant_id, oid, v, fields, effFmt, scope);
+        recalc = res.ldm_recalc;
+        if (recalc) toast("warn", `Zlecenie ${oid}: LDM przeliczone z wagi (${recalc.weight_t} t ÷ ${String(recalc.t_per_ldm).replace(".", ",")} t/LDM): ${recalc.from ?? "brak"} → ${recalc.to}.`);
+        return res;
+      }, `Zapisano zlecenie ${oid} - trasa przeliczona.`,
+        { label: `zmianę zlecenia ${oid}`, run: async () => {
+          const back = recalc && recalc.from != null ? { ...prev, ldm: recalc.from } : prev;
+          setVer(r.variant_id, (await api.orderData(r.variant_id, oid, verOf(r.variant_id), back, effFmt, scope)).version);
+        } });
     },
     onOpenRoute: (row: TRow) => { setDrawerRoute(row.route.route_id); setDrawerVariant(row.kind === "variant" ? row.variant!.id : null); },
     onSavePaid: (r: RouteSheet, sections: PaidSection[]) =>
@@ -279,7 +288,7 @@ export default function App() {
     dispatchers: [...new Set(routes.flatMap((r) => r.children.map((c) => String(c["Dyspozytor"] ?? ""))).concat(user.trim() ? [user.trim()] : []).filter(Boolean))],
     onRenameVariant: (variantId: number, label: string) => void run(() => api.renameVariant(variantId, label), "Zmieniono nazwę wariantu."),
     onChooseVariant: (routeId: number, variantId: number) => void run(() => api.activate(routeId, variantId), "Wybrano wariant trasy (⭐)."),
-  }), [config.data, run, mutate, scope, routes, user, effFmt]);
+  }), [config.data, run, mutate, scope, routes, user, effFmt, toast]);
 
   // Esc zamyka najwyższe okno: edytor trasy, porównanie, dodawanie, pojazdy, konta, hasło albo szufladę trasy
   useEffect(() => {
@@ -558,7 +567,7 @@ export default function App() {
                     }, "Pobrano plik Excel.")} />
                 </Ctx.Provider>
               )}
-              {tab === "zlecenia" && <OffersTab routes={routes} fmt={effFmt} busy={!vehicle} onAdd={addFromPool} />}
+              {tab === "zlecenia" && <OffersTab routes={routes} fmt={effFmt} busy={!vehicle} onAdd={addFromPool} notify={toast} />}
               {tab === "kalendarz" && <CalendarTab routes={[...routes, ...doneRoutes]} />}
               {tab === "mapa" && <Suspense fallback={<Loading />}><MapTab routes={routes} fmt={effFmt} onEdit={setEditRoute} /></Suspense>}
               {tab === "archiwum" && <ArchiveTab scope={scope} vehicles={vehicleList} vehicleId={vid} notify={toast} />}

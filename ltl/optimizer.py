@@ -27,6 +27,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from .cargo import MAX_LDM, MAX_T
 from .costs import CostParams, profit
 from .geo import ROAD_FACTOR, haversine_km, road_distance_matrix
 from .schedule import ScheduleParams, StopSpec, simulate
@@ -35,8 +36,8 @@ from .schedule import ScheduleParams, StopSpec, simulate
 @dataclass(frozen=True)
 class OptimizerParams:
     max_detour_km: float = 300.0
-    max_ldm: float = 13.6
-    max_weight_t: float = 24.0
+    max_ldm: float = MAX_LDM         # limity zestawu na naczepie w każdym punkcie trasy (z ustawień; domyślnie 15,6 LDM / 26 t)
+    max_weight_t: float = MAX_T
     top_n: int = 10
     beam_width: int = 12             # ile najlepszych częściowych wariantów rozwijać na każdym poziomie
     hard_cap_orders: int = 6         # maks. liczba zleceń w jednym wariancie

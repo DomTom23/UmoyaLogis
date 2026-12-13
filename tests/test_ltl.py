@@ -302,14 +302,15 @@ def test_partial_route_falls_back_per_leg():
 
 
 def test_no_order_limit_fills_trailer():
-    # 9 małych zleceń (2 LDM / 2 t) na tej samej trasie Berlin->Paryż: naczepa mieści 6 (12 LDM)
+    # 9 małych zleceń (2 LDM / 2 t) na tej samej trasie Berlin->Paryż; limity zestawu są ustawieniem
     rows = [(f"S{i}", 52.5 + i * 0.02, 13.4, 48.9 + i * 0.02, 2.35, 2.0, 2.0, 300) for i in range(9)]
-    v, st = find_best_combinations(_orders(rows), CostParams(), OptimizerParams(max_detour_km=300, hard_cap_orders=8))
-    assert v and len(v[0].order_ids) == 6
-    assert v[0].peak_ldm <= 13.6 and abs(v[0].peak_ldm - 12.0) < 1e-6
+    old, _ = find_best_combinations(_orders(rows), CostParams(), OptimizerParams(max_detour_km=300, hard_cap_orders=8, max_ldm=13.6, max_weight_t=24.0))
+    assert old and len(old[0].order_ids) == 6 and abs(old[0].peak_ldm - 12.0) < 1e-6                 # naczepa 13,6 LDM / 24 t: 6 zleceń (12 LDM)
+    v, st = find_best_combinations(_orders(rows), CostParams(), OptimizerParams(max_detour_km=300, hard_cap_orders=8, top_n=40))
+    assert max(len(x.order_ids) for x in v) == 7                                                      # domyślnie 15,6 LDM / 26 t: 7 x 2 LDM = 14 mieści się, 8 x 2 = 16 już nie
+    assert all(x.peak_ldm <= 15.6 + 1e-9 and x.peak_weight_t <= 26 + 1e-9 for x in v)
     v4, _ = find_best_combinations(_orders(rows), CostParams(), OptimizerParams(max_detour_km=300, hard_cap_orders=4))
     assert max(len(x.order_ids) for x in v4) == 4
-    assert all(x.peak_ldm <= 13.6 + 1e-9 and x.peak_weight_t <= 24 + 1e-9 for x in v)
 
 
 def test_weight_limit_binds_before_ldm():
@@ -674,7 +675,9 @@ def test_cards_alignment_dates_and_fields():
     assert df[df.start_postal == "67440"].start_city.iloc[0] == "Wielki Wschód"
     # żaden "zleceniodawca" z terminu płatności ani statusu ceny; kontakt e-mail daje domenę
     assert set(df.client) == {"", "tirolia.at"}
-    assert list(df[df.start_postal == "20122"].status) == ["Za duże dla naczepy"]       # 15,4 LDM
+    assert list(df[df.start_postal == "20122"].status) != ["Za duże dla naczepy"]       # 15,4 LDM mieści się w nowym limicie zestawu (15,6 LDM / 26 t)
+    small = parse_orders(CARDS, max_ldm=13.6, max_weight_t=24.0)                         # limit dawnej naczepy jest ustawieniem
+    assert list(small[small.start_postal == "20122"].status) == ["Za duże dla naczepy"]
 
 
 def test_foreign_prices_follow_exchange_rate_unless_edited_by_hand():
@@ -743,7 +746,9 @@ def test_fleet_eligibility_reasons():
     assert row("69500") == "pojazd bez naczepy, wymaga windy"                                   # bus / solo bez naczepy
     assert why[df[df.end_postal == "39190"].index[0]] == "" and "pojazd bez naczepy" in row("40121")
     assert "nadwozie: chłodnia" in row("06018") and row("07100") == "pojazd bez naczepy, ADR"
-    assert "ADR" in row("18024") and "za duże" in row("20122")
+    assert "ADR" in row("18024") and "za duże" not in row("20122")                                # 15,4 LDM mieści się w limicie 15,6 LDM
+    small = parse_sources([CARDS], max_ldm=13.6, max_weight_t=24.0)                              # przy dawnym limicie naczepy: za duże
+    assert "za duże" in check_eligibility(small, FleetProfile(exclude_cabotage=False))[small[small.start_postal == "20122"].index[0]]
     open_fleet = check_eligibility(df, FleetProfile(exclude_cabotage=False, semi_trailer_only=False, accepted_bodies=("firanka", "standard", "mega", "chłodnia", "jumbo"),
                                                     adr=True, tail_lift=True))
     assert (open_fleet == "").sum() > (why == "").sum()
@@ -1044,7 +1049,7 @@ def test_waypoint_with_own_cargo_is_forced_into_every_variant():
     assert not stops and not notes and list(own["id"]) == ["P1"] and own.loc[0, "ldm"] == 3
     own = own.reindex(columns=df.columns.union(own.columns))
     full = pd.concat([df, own], ignore_index=True)
-    v, _ = find_best_combinations(full, CostParams(), OptimizerParams(max_detour_km=800), None, (), ("P1",))
+    v, _ = find_best_combinations(full, CostParams(), OptimizerParams(max_detour_km=800, max_ldm=13.6, max_weight_t=24.0), None, (), ("P1",))
     assert v and all("P1" in x.order_ids for x in v)                       # własny ładunek jest w każdym wariancie
     assert all(x.peak_ldm <= 13.6 + 1e-9 for x in v)
     assert not any({"D", "P1"} <= set(x.order_ids) and x.peak_ldm > 13.6 for x in v)   # D (11 LDM) + 3 LDM mieści się tylko po rozładunku
