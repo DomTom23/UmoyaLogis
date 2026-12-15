@@ -114,8 +114,8 @@ def _export_frame(rows: list) -> pd.DataFrame | None:
     for c in ("load_date", "unload_date"):
         d = pd.to_datetime(out[c], errors="coerce").dt.date
         out[c] = d.where(d.notna(), None)
-    for c in WINDOW_COLUMNS:
-        out[c] = pd.to_datetime(out[c], errors="coerce")
+    for c in WINDOW_COLUMNS:                           # ISO8601: godziny bez sekund i z sekundami w jednej kolumnie (bez tego część okien znikałaby po cichu)
+        out[c] = pd.to_datetime(out[c], errors="coerce", format="ISO8601")
     return clean_edited(out)
 
 

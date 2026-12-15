@@ -25,6 +25,8 @@ export interface SimOrder {
   distance_est_km?: number | null; profit_single_eur?: number | null; geo_precise?: boolean;
   // ciężka oferta (więcej ton na 1 LDM niż norma z ustawień) jest tylko zaznaczana; LDM przeliczone z wagi ma w ``ldm_orig`` wartość z oferty
   heavy?: boolean; t_per_ldm?: number | null; ldm_orig?: number | null;
+  // kontrola jakości danych: waga i LDM zamienione miejscami (poprawione) oraz rozładunek przed załadunkiem (data pomijana w oknach) - oferta zostaje, tylko zaznaczona
+  swapped?: boolean; date_issue?: boolean; quality_note?: string;
   // kwota i waluta z oferty (PLN/GBP/CHF) oraz cena EUR z chwili wczytania: po nich serwer przelicza ceny po zmianie kursu
   price_orig?: number | null; price_cur?: string | null; price_auto?: number | null;
 }
@@ -53,7 +55,7 @@ export interface SimVariant {
   estimated?: { id: string; price: number; rule: string; note: string }[]; estimated_revenue?: number;      // ceny szacunkowe wliczone w przychód wariantu
   profit_firm?: number | null;                                                                              // zysk bez przychodu z cen szacunkowych (null: wariant nie ma szacunków)
 }
-export interface Ranking { variants: SimVariant[]; estimated: boolean; truncated: boolean; all_loss: boolean }
+export interface Ranking { variants: SimVariant[]; more?: SimVariant[]; estimated: boolean; truncated: boolean; all_loss: boolean }       // more: reszta sprawdzonych na drogach (tylko do podglądu „bez szacunków”)
 export interface SearchResult {
   ltl: Ranking; ftl: Ranking; origin_note: string; windows: boolean; n_ftl: number; ftl_allowed: boolean; point_notes: string[]; own_orders: SimOrder[]; forced: string[];
 }

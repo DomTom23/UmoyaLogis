@@ -275,7 +275,7 @@ class Store:
             # migracja baz utworzonych we wcześniejszych wersjach (nowe kolumny dopisujemy na końcu)
             for table, new_cols in (("saved_orders", ("client", "load_type", "vehicles", "body", "extras", "description",
                                        *WINDOW_COLUMNS)),
-                                    ("offer_history", ("load_type", "vehicles", "body", "extras", "description"))):
+                                    ("offer_history", ("load_type", "vehicles", "body", "extras", "description", *WINDOW_COLUMNS))):
                 have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
                 for col in new_cols:
                     if col not in have:
@@ -473,8 +473,10 @@ class Store:
         with self._conn() as c:
             for _, r in df.iterrows():
                 fp = self._fingerprint(r)
-                if c.execute("UPDATE offer_history SET last_seen_at=?, seen_count=seen_count+1 "
-                             "WHERE fingerprint=?", (now, fp)).rowcount:
+                win = {col: (None if col not in r.index or pd.isna(r[col]) else pd.Timestamp(r[col]).isoformat(timespec="seconds")) for col in WINDOW_COLUMNS}
+                if c.execute("UPDATE offer_history SET last_seen_at=?, seen_count=seen_count+1, "          # okna załadunku/rozładunku uzupełniamy w starszych wpisach (bez okien)
+                             + ", ".join(f"{col}=COALESCE({col}, ?)" for col in WINDOW_COLUMNS) + " WHERE fingerprint=?",
+                             (now, *win.values(), fp)).rowcount:
                     repeated += 1
                     continue
                 vals = {}
@@ -485,6 +487,7 @@ class Store:
                     vals[col] = None if pd.isna(r[col]) else pd.Timestamp(r[col]).date().isoformat()
                 for col in NUM_COLS:
                     vals[col] = None if pd.isna(r[col]) else float(r[col])
+                vals.update(win)
                 keys = list(vals)
                 c.execute(f"INSERT INTO offer_history (fingerprint, first_seen_at, last_seen_at, {', '.join(keys)}) "
                           f"VALUES (?, ?, ?, {', '.join('?' * len(keys))})", (fp, now, now, *vals.values()))
@@ -532,7 +535,8 @@ class Store:
             where.append("outcome = ?")
             args.append(outcome)
         sql = "SELECT id, first_seen_at, last_seen_at, seen_count, source, client, start_country, start_postal, " \
-              "start_city, end_country, end_postal, end_city, load_date, unload_date, weight_t, ldm, distance_km, " \
+              "start_city, end_country, end_postal, end_city, load_date, unload_date, load_from, load_to, unload_from, unload_to, " \
+              "weight_t, ldm, distance_km, " \
               "price_eur, load_type, vehicles, body, extras, description, realized_price_eur, outcome, note " \
               "FROM offer_history"
         if where:
@@ -544,6 +548,8 @@ class Store:
         for col in DATE_COLS:
             df[col] = pd.to_datetime(df[col], errors="coerce").dt.date
             df[col] = df[col].where(df[col].notna(), None)
+        for col in WINDOW_COLUMNS:                       # okna załadunku i rozładunku z oferty (trafiają też do eksportu CSV i wracają przy ponownym wczytaniu pliku)
+            df[col] = pd.to_datetime(df[col], errors="coerce")
         return df
 
     def update_history(self, changes: pd.DataFrame) -> int:
@@ -1118,7 +1124,7 @@ class Store:
                    "start_lat", "start_lon", "end_lat", "end_lon", "load_date", "unload_date", "load_from", "load_to",
                    "unload_from", "unload_to", "weight_t", "ldm", "price_eur", "price_used_eur", "distance_km", "distance_est_km",
                    "profit_single_eur", "price_kind", "price_note", "price_rule",
-                   "load_type", "description", "note")
+                   "load_type", "description", "note", "swapped")
 
     def save_pool(self, owner: str, orders: pd.DataFrame) -> int:
         """Zapamiętuje zlecenia z ostatniego wyszukiwania danego użytkownika (formatu) - Kalkulator dodaje z nich zlecenia do tras.

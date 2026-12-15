@@ -42,7 +42,7 @@ class OptimizerParams:
     beam_width: int = 12             # ile najlepszych częściowych wariantów rozwijać na każdym poziomie
     hard_cap_orders: int = 6         # maks. liczba zleceń w jednym wariancie
     max_load_date_gap_days: Optional[int] = 3
-    candidate_limit: int = 300
+    candidate_limit: int = 1000      # tyle ofert (o najwyższej cenie za km) bierze udział w wyszukiwaniu; mniejszy limit pomijał dobre doładunki o niskiej cenie za km (np. mały ładunek po drodze)
     max_evaluations: int = 300_000   # bezpiecznik czasu obliczeń (dzielony sprawiedliwie między zlecenia główne)
     compat_limit: int = 40           # ile najlepszych zgodnych zleceń rozważać przy jednym zleceniu głównym
     allow_single: bool = False       # także warianty z jednym zleceniem (ranking FTL: cały pojazd jedzie z jednym zleceniem)
@@ -345,14 +345,22 @@ def find_best_combinations(
         date_ord = False
 
     # zapora przed duplikatami, które przeszły przez filtr ofert: dwa zlecenia o obu końcach w promieniu ``dup_radius_km`` i zgodnych
-    # datach (okna załadunku zachodzą na siebie albo brak daty) to praktycznie ten sam ładunek - w jednym wariancie podwajałyby przychód
+    # datach (okna załadunku zachodzą na siebie albo brak daty) to praktycznie ten sam ładunek - w jednym wariancie podwajałyby przychód.
+    # „Bliźniaki” (ta sama trasa w tym promieniu i identyczna waga, LDM i cena) nie jadą razem niezależnie od dat: to zwykle jedna oferta wystawiona na kilka dni
     dup_near = None
+    twin = None                                    # „bliźniaki”: ta sama trasa, waga, LDM i cena - niezależnie od dat (np. ta sama oferta wystawiona na dwa dni)
     if opt.dup_radius_km > 0 and n > 1:
         from .duplicates import date_range
         near = (haversine_km(lats[0::2][:, None], lons[0::2][:, None], lats[0::2][None, :], lons[0::2][None, :]) <= opt.dup_radius_km) & \
                (haversine_km(lats[1::2][:, None], lons[1::2][:, None], lats[1::2][None, :], lons[1::2][None, :]) <= opt.dup_radius_km)
         np.fill_diagonal(near, False)
         if near.any():
+            same = (np.abs(ldm[:, None] - ldm[None, :]) < 0.05) & (np.abs(wt[:, None] - wt[None, :]) < 0.05) & (np.abs(price[:, None] - price[None, :]) < 1.0)
+            tw = near & same
+            if tw.any():
+                twin = [[False] * n for _ in range(n)]
+                for a, b in np.argwhere(tw).tolist():
+                    twin[a][b] = True
             ranges = [date_range(r) for r in df.to_dict("records")]
             dup_near = [[False] * n for _ in range(n)]
             for a, b in np.argwhere(near).tolist():
@@ -362,6 +370,8 @@ def find_best_combinations(
 
     def pair_ok(a, b):
         if cargo[a] == cargo[b]:
+            return False
+        if twin is not None and twin[a][b]:
             return False
         if dup_near is not None and dup_near[a][b]:
             return False

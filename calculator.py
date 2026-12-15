@@ -123,12 +123,15 @@ def _profit_styles(df: pd.DataFrame) -> pd.DataFrame:
     return css
 
 
-def _heavy_styles(df: pd.DataFrame, heavy_ids: set) -> pd.DataFrame:
-    """Tabela zleceń wariantu: waga, LDM i t/LDM ciężkich ofert (więcej ton na 1 LDM niż norma z ustawień) na jasnoczerwonym tle; oferta nie jest wykluczana."""
+def _heavy_styles(df: pd.DataFrame, heavy_ids: set, swapped_ids: frozenset = frozenset(), date_ids: frozenset = frozenset()) -> pd.DataFrame:
+    """Tabela zleceń wariantu na jasnoczerwonym tle (oferta nie jest wykluczana): waga, LDM i t/LDM ciężkich ofert (więcej ton na 1 LDM niż norma z ustawień)
+    albo ofert z zamienioną wagą i LDM (``swapped_ids``) oraz numer zlecenia z datą rozładunku przed załadunkiem (``date_ids``)."""
     css = pd.DataFrame("", index=df.index, columns=df.columns)
     for col in ("LDM", "Waga (t)", "t/LDM"):
         if col in df.columns:
-            css[col] = ["background-color: #fdecec;" if z in heavy_ids else "" for z in df["Zlecenie"]]
+            css[col] = ["background-color: #fdecec;" if z in heavy_ids or z in swapped_ids else "" for z in df["Zlecenie"]]
+    if "Zlecenie" in df.columns:
+        css["Zlecenie"] = ["background-color: #fdecec;" if z in date_ids else "" for z in df["Zlecenie"]]
     return css
 
 
@@ -355,7 +358,11 @@ with st.sidebar:
                                        "Pojedyncza oferta większa niż limit ma status „Za duże dla naczepy”.")
         cap_t = st.number_input("Limit zestawu: waga (t)", 1.0, 60.0, step=0.5, key="s_maxt",
                                 help="Tyle ton może być na naczepie w każdym punkcie trasy (domyślnie 26).")
-        cargo = CargoRules(t_per_ldm=t_per_ldm if t_per_ldm >= MIN_T_PER_LDM else 0.0, warn_t_per_ldm=heavy_warn, max_ldm=cap_ldm, max_weight_t=cap_t)
+        fix_swap = st.checkbox("Popraw zamienioną wagę i LDM", key="s_swapfix",
+                               help="Gdy LDM z oferty przekracza limit zestawu, a waga mieści się w limicie LDM (typowo Timocom: „24 LDM / 13,6 t” zamiast „13,6 LDM / 24 t”), "
+                                    "obie wartości są zamieniane miejscami, a oferta oznaczona na czerwono z ostrzeżeniem. Wyłączone = taka oferta zostaje „Za duża dla naczepy”.")
+        cargo = CargoRules(t_per_ldm=t_per_ldm if t_per_ldm >= MIN_T_PER_LDM else 0.0, warn_t_per_ldm=heavy_warn, max_ldm=cap_ldm, max_weight_t=cap_t,
+                           fix_swapped=fix_swap)
 
     # 2. zestaw i oferty (co z giełdy w ogóle bierzemy)
     with st.expander("🚚 Zestaw i oferty"):
@@ -1076,6 +1083,17 @@ with tab_orders:
                 + ". Takie oferty **nie są wykluczane**, tylko oznaczone (jasna czerwień przy wadze i LDM w tabeli zleceń wariantu)."
                 + (f" W {n_recalc} z nich waga nie zgadzała się z LDM, więc LDM przeliczono (1 LDM = {_num_pl(cargo.t_per_ldm)} t: LDM = tony ÷ {_num_pl(cargo.t_per_ldm)}); "
                    "wartość z oferty jest w tabeli „Szczegóły” (kolumna „LDM z oferty”)." if n_recalc else ""))
+    _bad_dates = orders[orders["date_issue"]] if "date_issue" in orders.columns else orders.iloc[0:0]
+    if len(_bad_dates):
+        st.warning(f"📅 **{len(_bad_dates)} ofert ma datę rozładunku przed datą załadunku** (najpewniej błąd danych z giełdy): "
+                   + ", ".join(_bad_dates["id"].astype(str).head(15)) + ("…" if len(_bad_dates) > 15 else "")
+                   + ". Oferty **nie są wykluczane** - wchodzą do wyszukiwania (numer zlecenia na jasnoczerwonym tle w tabeli zleceń wariantu), a data rozładunku jest pomijana "
+                   "przy sprawdzaniu okien czasowych. Sprawdź daty w ofercie.")
+    _swapped = orders[orders["swapped"]] if "swapped" in orders.columns else orders.iloc[0:0]
+    if len(_swapped):
+        st.warning(f"🔁 **{len(_swapped)} ofert miało zamienioną wagę i LDM** (LDM ponad limit zestawu, a waga mieści się w limicie LDM, np. „24 LDM / 13,6 t”): "
+                   + ", ".join(_swapped["id"].astype(str).head(15)) + ("…" if len(_swapped) > 15 else "")
+                   + ". Wartości zamieniono miejscami i zaznaczono na jasnoczerwono (waga i LDM w tabeli zleceń wariantu). Wyłączysz to w panelu bocznym („Ładunek i limity naczepy”).")
     if n_use and not orders.loc[use, "geo_precise"].all():
         _unlocated_codes(orders[use & ~orders["geo_precise"]], geocoder)
     with st.expander("Szczegóły: kwalifikacja ofert, ceny szacunkowe, dystans i zysk pojedynczych zleceń"):
@@ -1263,21 +1281,21 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
         if not cache or cache["sig"] != sig:
             bar = st.progress(0.0, text="Wyznaczanie tras po drogach dla najlepszych wariantów…")
             ranked = rank_by_real_routes(
-                candidates, cost, lambda x: get_route(x, []), top_n, workers=4,
+                candidates, cost, lambda x: get_route(x, []), len(candidates), workers=4,            # wszystkie sprawdzone na drogach (do tabeli idzie pierwsze top_n, reszta tylko do podglądu „bez szacunków”)
                 progress=lambda done, total: bar.progress(done / total, text=f"Trasy po drogach: {done}/{total}"),
                 sched=time_ctx)
             bar.empty()
             estimated = ranked is None
             if estimated:  # routing niedostępny: ranking szacunkowy (linie proste)
                 ranked = [Ranked(x, (r := route_for_variant(x, [], truck, "none", "", valhalla_url, speed, route_opts)),
-                                 evaluate_route(x, r, cost, time_ctx)) for x in candidates[:top_n]]
+                                 evaluate_route(x, r, cost, time_ctx)) for x in candidates]
             cache = st.session_state[ranked_key] = {"sig": sig, "ranked": ranked, "estimated": estimated}
-        ranked, estimated = cache["ranked"], cache["estimated"]
-        profitable = [r for r in ranked if r.ev["profit"] > 0]
-        n_hidden = len(ranked) - len(profitable)
-        if profitable:
-            ranked = profitable                  # stratnych wariantów nie pokazujemy
-        else:
+        ranked_all, estimated = cache["ranked"], cache["estimated"]
+        profitable = [r for r in ranked_all if r.ev["profit"] > 0]
+        n_hidden = len(ranked_all[:top_n]) - sum(r.ev["profit"] > 0 for r in ranked_all[:top_n])
+        pool = profitable or ranked_all          # stratnych wariantów nie pokazujemy (chyba że innych nie ma); pool = wszystkie sprawdzone na drogach
+        ranked = pool[:top_n]
+        if not profitable:
             st.warning("Wszystkie znalezione warianty są stratne (zysk ≤ 0) - pokazuję je, ale warto zmienić "
                        "limity wyszukiwania albo uzupełnić ceny.")
         if estimated:
@@ -1297,6 +1315,24 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                     "Kliknij wiersz w tabeli, aby wybrać inny wariant.</div></div>",
                     unsafe_allow_html=True)
 
+        # podgląd rankingu (tylko widok - nie zmienia obliczeń): ranking jest liczony z cenami szacunkowymi, więc warianty na samych cenach z ofert
+        # potrafią być niżej; tu można je zobaczyć spośród wszystkich sprawdzonych na drogach
+        _price = dict(zip(orders_opt["id"], orders_opt["price_eur"]))
+        _firm = lambda r: r.ev["profit"] - sum(float(_price.get(i) or 0.0) for i in r.variant.order_ids if i in est_ids)
+        _views = ["Zysk z szacunkami", "Zysk bez szacunków", "Tylko ceny z ofert"]
+        pview = st.radio("Podgląd rankingu", _views, horizontal=True, key=f"vt_view_{kind}",
+                         help="Tylko widok tabeli - ranking i obliczenia się nie zmieniają. „Zysk bez szacunków” układa wszystkie sprawdzone na drogach warianty wg zysku po "
+                              "odjęciu przychodu z cen szacunkowych; „Tylko ceny z ofert” pokazuje warianty bez żadnej ceny szacunkowej. Liczbę sprawdzonych wariantów "
+                              "zmienia „Dokładność” w ustawieniach.")
+        if pview == _views[1]:
+            ranked = sorted(pool, key=lambda r: -_firm(r))
+        elif pview == _views[2]:
+            ranked = [r for r in pool if r.ev["profit"] > 0 and not any(i in est_ids for i in r.variant.order_ids)]
+            if not ranked:
+                st.info("Wśród sprawdzonych wariantów nie ma takiego, który ma przychód wyłącznie z cen z ofert - pokazuję zwykły ranking.")
+                ranked = pool[:top_n]
+        if pview != _views[0]:
+            st.caption(f"Podgląd: {len(ranked)} z {len(pool)} wariantów sprawdzonych na drogach. Ranking i obliczenia się nie zmieniają.")
         vclients = sorted({c for r in ranked for i in r.variant.order_ids if (c := client_map.get(i))})
         vf1, vf2, vf3 = st.columns([2, 2, 2])
         sel_vc = vf1.multiselect("Filtr: zleceniodawca w wariancie", vclients, key=f"vf_clients_{kind}", placeholder="Wszyscy",
@@ -1324,15 +1360,17 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
             st.caption(f"Widok: {len(shown)} z {len(ranked)} wariantów.")
 
         frame = ranked_to_frame(shown, client_map, est_ids)
+        if pview != _views[0]:                   # w podglądzie widać też zysk po odjęciu cen szacunkowych
+            frame.insert(frame.columns.get_loc("Zysk (EUR)") + 1, "Zysk bez szac. (EUR)", [round(_firm(r)) for r in shown])
         # krótsze nagłówki (jednostka w znaku): 13 kolumn musi się zmieścić bez ucinania w zwykłym oknie przeglądarki
-        short = {"Zysk (EUR)": "Zysk €", "Zysk/dzień (EUR)": "Zysk/dzień €", "Przychód (EUR)": "Przychód €", "Koszty (EUR)": "Koszty €",
+        short = {"Zysk (EUR)": "Zysk €", "Zysk bez szac. (EUR)": "Bez szac. €", "Zysk/dzień (EUR)": "Zysk/dzień €", "Przychód (EUR)": "Przychód €", "Koszty (EUR)": "Koszty €",
                  "Dystans (km)": "Dystans km", "Cena/km (EUR)": "€/km", "Czas (dni)": "Dni"}
         money = {c: st.column_config.NumberColumn(short.get(c, c), format="%d") for c in frame.columns if "EUR" in c or "km" in c.lower()}
         # kolumny bez informacji (np. Trans.eu nie podaje zleceniodawcy) nie zajmują miejsca w tabeli
         blank = [c for c in ("Zleceniodawcy", "Ceny szac.") if (frame[c] == "—").all()]
         all_cols = st.toggle("Pokaż wszystkie kolumny tabeli", key=f"vt_all_{kind}",
                              help="Domyślnie tabela pokazuje najważniejsze kolumny: zlecenia, zysk, koszty, dystans, cena/km, czas i trasę.")
-        core = ["#", "Zlecenia", "Zysk (EUR)", "Zysk/dzień (EUR)", "Przychód (EUR)", "Koszty (EUR)", "Dystans (km)",
+        core = ["#", "Zlecenia", "Zysk (EUR)", "Zysk bez szac. (EUR)", "Zysk/dzień (EUR)", "Przychód (EUR)", "Koszty (EUR)", "Dystans (km)",
                 "Cena/km (EUR)", "Czas (dni)", "Harmonogram", "Zakończenie", "Zapełnienie (LDM)", "Trasa"]
         if (frame["Przeprawy i tunele"] != "—").any():
             core.append("Przeprawy i tunele")
@@ -1544,7 +1582,9 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
             if (ord_df["Zleceniodawca"] == "—").all():
                 ord_df = ord_df.drop(columns="Zleceniodawca")
             _heavy_ids = set(orders.loc[orders["heavy"], "id"]) if "heavy" in orders.columns else set()
-            st.dataframe(_styled(ord_df, _heavy_styles, heavy_ids=_heavy_ids), width="stretch", hide_index=True, column_config={
+            _swap_ids = frozenset(orders.loc[orders["swapped"], "id"]) if "swapped" in orders.columns else frozenset()
+            _date_ids = frozenset(orders.loc[orders["date_issue"], "id"]) if "date_issue" in orders.columns else frozenset()
+            st.dataframe(_styled(ord_df, _heavy_styles, heavy_ids=_heavy_ids, swapped_ids=_swap_ids, date_ids=_date_ids), width="stretch", hide_index=True, column_config={
                 "Zlecenie": st.column_config.TextColumn("Zlecenie", width=70),
                 "Zleceniodawca": st.column_config.TextColumn("Zleceniodawca", width=120),
                 "Kody do wyszukania": st.column_config.TextColumn("Kody do wyszukania", width=150),

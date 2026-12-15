@@ -119,6 +119,8 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, tpl, o
   const s = result?.summary;
   const nHeavy = useMemo(() => orders.filter((o) => o.heavy).length, [orders]);
   const nRecalc = useMemo(() => orders.filter((o) => o.ldm_orig != null).length, [orders]);
+  const nSwap = useMemo(() => orders.filter((o) => o.swapped).length, [orders]);
+  const nDate = useMemo(() => orders.filter((o) => o.date_issue).length, [orders]);
   const head = (key: SortKey, label: string, cls = "") => (
     <th className={`sortable ${cls}`} onClick={() => setSort((p) => ({ key, desc: p.key === key ? !p.desc : false }))}
         aria-sort={sort.key === key ? (sort.desc ? "descending" : "ascending") : "none"}>
@@ -157,6 +159,14 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, tpl, o
           <b>{nHeavy} {plural(nHeavy, "oferta ma", "oferty mają", "ofert ma")} dużo ton na 1 LDM</b> (więcej niż norma z ustawień „Ładunek i limity naczepy”) - waga i LDM są zaznaczone jasną czerwienią,
           najedź na komórkę po opis. <b>Takie oferty nie są wykluczane</b>, tylko oznaczone.
           {nRecalc > 0 && <> W {nRecalc} {plural(nRecalc, "ofercie", "ofertach", "ofertach")} waga nie zgadzała się z LDM, więc LDM przeliczono (1 LDM = 1,75 t: LDM = tony ÷ 1,75); wartość z oferty widać pod liczbą.</>}
+        </div>
+      )}
+      {(nSwap > 0 || nDate > 0) && (
+        <div className="alert heavy" role="note">
+          {nDate > 0 && <div><b>{nDate} {plural(nDate, "oferta ma", "oferty mają", "ofert ma")} datę rozładunku przed datą załadunku</b> - to najpewniej błąd danych z giełdy (data jest zaznaczona jasną czerwienią). 
+            Oferta <b>wchodzi do zleceń</b>, a jej data rozładunku jest pomijana przy sprawdzaniu okien czasowych; sprawdź daty w ofercie.</div>}
+          {nSwap > 0 && <div><b>{nSwap} {plural(nSwap, "oferta miała", "oferty miały", "ofert miało")} zamienioną wagę i LDM</b> (LDM ponad limit zestawu, a waga mieści się w limicie LDM - np. „24 LDM / 13,6 t”). 
+            Wartości zamieniono miejscami i zaznaczono jasną czerwienią; najedź na komórkę po opis. Wyłączysz to w ustawieniach „Ładunek i limity naczepy”.</div>}
         </div>
       )}
       {fxNotice && (
@@ -215,13 +225,14 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, tpl, o
                                    onSave={(p) => onEditMany(o.id, { start_country: p.country, start_postal: p.postal, start_city: p.city })}>{place(o.start_country, o.start_postal, o.start_city)}</PlaceEditor></td>
                   <td><PlaceEditor label={`Rozładunek ${o.id}`} value={{ country: o.end_country, postal: o.end_postal, city: o.end_city ?? "" }}
                                    onSave={(p) => onEditMany(o.id, { end_country: p.country, end_postal: p.postal, end_city: p.city })}>{place(o.end_country, o.end_postal, o.end_city)}</PlaceEditor></td>
-                  <td className="nowrap dates">
+                  <td className={`nowrap dates ${o.date_issue ? "warn-cell" : ""}`} title={o.date_issue ? o.quality_note : undefined}>
                     <input type="date" value={o.load_date ?? ""} aria-label={`Data załadunku ${o.id}`} onChange={(e) => onEdit(o.id, "load_date", e.target.value || null)} />
                     <input type="date" value={o.unload_date ?? ""} aria-label={`Data rozładunku ${o.id}`} onChange={(e) => onEdit(o.id, "unload_date", e.target.value || null)} /></td>
-                  <td className={`r ${o.heavy ? "heavy-cell" : ""}`} title={o.heavy ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : o.ldm_orig != null ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : undefined}>
+                  <td className={`r ${o.heavy || o.swapped ? "heavy-cell" : ""}`} title={o.swapped ? o.quality_note : o.heavy ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : o.ldm_orig != null ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : undefined}>
                     <NumCell value={o.ldm} label={`LDM ${o.id}`} onCommit={(v) => onEdit(o.id, "ldm", v)} />
+                    {o.swapped && <div className="heavy-note">zamienione z wagą</div>}
                     {o.ldm_orig != null && <div className="heavy-note">z oferty: {fmtDec1(o.ldm_orig)}</div>}</td>
-                  <td className={`r ${o.heavy ? "heavy-cell" : ""}`} title={o.heavy ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : undefined}>
+                  <td className={`r ${o.heavy || o.swapped ? "heavy-cell" : ""}`} title={o.swapped ? o.quality_note : o.heavy ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : undefined}>
                     <NumCell value={o.weight_t} label={`Waga ${o.id}`} onCommit={(v) => onEdit(o.id, "weight_t", v)} />
                     {o.heavy && o.t_per_ldm != null && <div className="heavy-note">{String(o.t_per_ldm.toFixed(2)).replace(".", ",")} t/LDM</div>}</td>
                   <td className="r"><NumCell value={o.distance_km ?? null} label={`Dystans ${o.id}`} onCommit={(v) => onEdit(o.id, "distance_km", v)} />

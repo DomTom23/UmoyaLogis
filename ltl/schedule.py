@@ -114,12 +114,13 @@ def order_windows(df: pd.DataFrame, p: ScheduleParams) -> dict:
     out = {}
     cols = df.columns
     for r in df.to_dict("records"):
-        out[r["id"]] = {
-            "L": resolve_window(r.get("load_from") if "load_from" in cols else None,
-                                r.get("load_to") if "load_to" in cols else None, r.get("load_date"), p),
-            "U": resolve_window(r.get("unload_from") if "unload_from" in cols else None,
-                                r.get("unload_to") if "unload_to" in cols else None, r.get("unload_date"), p),
-        }
+        lw = resolve_window(r.get("load_from") if "load_from" in cols else None,
+                            r.get("load_to") if "load_to" in cols else None, r.get("load_date"), p)
+        uw = resolve_window(r.get("unload_from") if "unload_from" in cols else None,
+                            r.get("unload_to") if "unload_to" in cols else None, r.get("unload_date"), p)
+        if lw is not None and uw is not None and uw[1] < lw[0]:
+            uw = None            # rozładunek kończy się przed początkiem załadunku: błąd danych (np. data z Timocom) - taka data nie może blokować zlecenia
+        out[r["id"]] = {"L": lw, "U": uw}
     return out
 
 

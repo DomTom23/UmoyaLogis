@@ -399,9 +399,12 @@ class SimService:
         out = {}
         for kind, cands, st in (("ltl", ltl_c, stats), ("ftl", ftl_c, ftl_stats)):
             ranked, estimated, all_loss = self._rank(cands, p, time_ctx, get_route, progress)
-            out[kind] = {"variants": [self._variant_row(i, r, opt_orders) for i, r in enumerate(ranked, start=1)], "estimated": estimated,
-                         "truncated": bool(st.get("truncated")), "all_loss": all_loss}
+            main = ranked[:p.top_n]
+            out[kind] = {"variants": [self._variant_row(i, r, opt_orders) for i, r in enumerate(main, start=1)], "estimated": estimated,
+                         "truncated": bool(st.get("truncated")), "all_loss": all_loss,
+                         "more": [self._variant_row(i, r, opt_orders) for i, r in enumerate(ranked[p.top_n:], start=len(main) + 1)]}      # podgląd „bez szacunków”
             a["searches"][kind] = ranked
+            a.setdefault("n_main", {})[kind] = len(main)
         a["search_params"] = (p, time_ctx)
         out["origin_note"] = origin_note
         out["point_notes"] = list(point_notes)
@@ -414,14 +417,15 @@ class SimService:
 
     @staticmethod
     def _rank(cands: list, p: SimParams, time_ctx, get_route, progress) -> tuple[list[Ranked], bool, bool]:
-        """(ranking, czy szacunkowy, czy wszystkie warianty są stratne). Stratnych wariantów nie pokazujemy, chyba że innych nie ma."""
+        """(wszystkie sprawdzone warianty od najlepszego, czy szacunkowy, czy wszystkie są stratne). Stratnych nie pokazujemy, chyba że innych nie ma.
+        Do tabeli idzie pierwsze ``top_n`` (domyślny ranking), reszta sprawdzonych służy tylko do podglądu „bez szacunków”."""
         if not cands:
             return [], False, False
-        ranked = rank_by_real_routes(cands, p.cost, lambda v: get_route(v, []), p.top_n, workers=4, progress=progress, sched=time_ctx)
+        ranked = rank_by_real_routes(cands, p.cost, lambda v: get_route(v, []), len(cands), workers=4, progress=progress, sched=time_ctx)    # wszystkie sprawdzone na drogach
         estimated = ranked is None
         if estimated:                          # silnik tras niedostępny: ranking szacunkowy (linie proste)
             ranked = [Ranked(v, (r := route_for_variant(v, [], p.rcfg.truck, "none", "", p.rcfg.valhalla_url, p.rcfg.speed_kmh,
-                                                        p.rcfg.opts)), evaluate_route(v, r, p.cost, time_ctx)) for v in cands[:p.top_n]]
+                                                        p.rcfg.opts)), evaluate_route(v, r, p.cost, time_ctx)) for v in cands]
         profitable = [r for r in ranked if r.ev["profit"] > 0]
         return (profitable or ranked), estimated, not profitable
 
@@ -473,7 +477,8 @@ class SimService:
             raise AnalysisGone(f"{kind}:{key}")
         base = np.array([pt for leg in sel.route.legs for pt in leg.shape] or [(s.lat, s.lon) for s in sel.variant.stops], dtype=float)
         out = []
-        for rank, r in enumerate(ranked, start=1):
+        n_main = a.get("n_main", {}).get(kind, len(ranked))               # szare linie tylko dla wariantów z głównej tabeli (nie dla dodatkowych z podglądu)
+        for rank, r in enumerate(ranked[:n_main], start=1):
             if r is sel or len(out) >= limit:
                 continue
             shape = getattr(r.route, "_ghost_shape", None)

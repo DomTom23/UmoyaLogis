@@ -15,6 +15,7 @@ from typing import Callable
 import pandas as pd
 
 from . import cargo
+from . import quality
 from . import route_sheet as rsh
 from . import runtime
 from . import workspace as ws
@@ -627,6 +628,8 @@ class WorkspaceService:
             patch = common(row)
             if "price_eur" in changed:                              # cena wpisana w trasie to już cena „z oferty”, a nie szacunek
                 patch.update(price_used_eur=after["price_eur"], price_kind="oferta", price_note="", price_rule="")
+            if "weight_t" in changed or "ldm" in changed:           # waga i LDM poprawione ręcznie: ostrzeżenie o zamianie z analizy przestaje być aktualne
+                patch["swapped"] = False
             for side in ("start", "end"):
                 if f"{side}_country" in changed or f"{side}_postal" in changed:
                     patch[f"{side}_lat"], patch[f"{side}_lon"] = after.get(f"{side}_lat"), after.get(f"{side}_lon")
@@ -691,6 +694,7 @@ class WorkspaceService:
             raise ValueError("Nie udało się zapisać zmiany - lista zleceń zmieniła się w międzyczasie. Odśwież listę.")
         fresh["heavy"] = cargo.is_heavy(fresh.get("weight_t"), fresh.get("ldm"), ctx.cargo.warn_t_per_ldm, fresh.get("load_type", ""))
         fresh["t_per_ldm"] = cargo.t_per_ldm_of(fresh.get("weight_t"), fresh.get("ldm"))
+        quality.annotate_row(fresh)
         return {"order": fresh, "lists": lists, **result}
 
     def set_paid_sections(self, variant_id: int, version: int, sections: list[dict], user: str) -> int:

@@ -1595,6 +1595,40 @@ def test_history_export_csv_roundtrip(tmp_path):
     assert isinstance(read_source("o.csv", "Załadunek;Rozładunek;Data;Waga;LDM;Cena\nDE 20095;PL 00-001;2026-12-01;5;4;900\n".encode()), str)
 
 
+def test_history_keeps_load_windows_in_export_and_fills_old_entries(tmp_path):
+    """Historia zapisuje okna załadunku i rozładunku z oferty: są w eksporcie CSV i wracają po ponownym wczytaniu pliku (okna wchodzą w reguły duplikatów)."""
+    from ltl.ingest import parse_sources_report, read_source
+    from ltl.sample import SAMPLE_TEXT
+    from ltl.storage import Store
+    orders, _ = parse_sources_report([("p", SAMPLE_TEXT)])
+    orders = orders.iloc[:3].copy()
+    orders["load_date"] = [pd.Timestamp("2026-12-16").date()] * 2 + [pd.Timestamp("2026-12-17").date()]                  # okno musi pasować do daty (inaczej sync_windows je czyści)
+    orders["unload_date"] = [pd.Timestamp("2026-12-17").date(), pd.Timestamp("2026-12-19").date(), pd.Timestamp("2026-12-18").date()]
+    orders["load_from"] = pd.to_datetime(["2026-12-16 06:00:00", "2026-12-16 00:00:00", None])
+    orders["load_to"] = pd.to_datetime(["2026-12-16 14:00:00", "2026-12-18 23:59:59", None])
+    orders["unload_from"] = pd.to_datetime([None, "2026-12-19 08:00:00", None])
+    orders["unload_to"] = pd.to_datetime([None, "2026-12-19 12:00:00", None])
+    st_ = Store(tmp_path / "w.db")
+    st_.record_offers(orders.assign(load_from=pd.NaT, load_to=pd.NaT, unload_from=pd.NaT, unload_to=pd.NaT))           # stary wpis: bez okien
+    first = st_.query_history(limit=100)
+    assert first[["load_from", "load_to", "unload_from", "unload_to"]].isna().all().all()
+    res = st_.record_offers(orders)                                                                                # ta sama oferta widziana ponownie z oknami
+    assert res == {"new": 0, "repeated": 3}
+    h = st_.query_history(limit=100).sort_values("id").reset_index(drop=True)
+    assert h.loc[0, "load_from"] == pd.Timestamp("2026-12-16 06:00") and h.loc[1, "load_to"] == pd.Timestamp("2026-12-18 23:59:59") and pd.isna(h.loc[2, "load_from"])
+    assert h.loc[1, "unload_from"] == pd.Timestamp("2026-12-19 08:00")
+    st_.record_offers(orders.assign(load_to=pd.Timestamp("2027-01-01")))                                           # kolejne widzenie nie nadpisuje zapisanych okien, tylko uzupełnia brakujące
+    again = st_.query_history(limit=100).sort_values("id").reset_index(drop=True)
+    assert again.loc[0, "load_to"] == pd.Timestamp("2026-12-16 14:00") and again.loc[2, "load_to"] == pd.Timestamp("2027-01-01")
+    exported = st_.query_history(limit=100).to_csv(index=False, sep=";").encode("utf-8-sig")                       # „Pobierz CSV”
+    assert b"load_from" in exported.split(b"\n")[0]
+    back = read_source("historia_ofert.csv", exported)
+    assert not isinstance(back, str) and len(back) == 3
+    by_start = back.sort_values("id").reset_index(drop=True)
+    assert sorted(back["load_from"].dropna()) == [pd.Timestamp("2026-12-16 00:00"), pd.Timestamp("2026-12-16 06:00")]
+    assert sorted(back["load_to"].dropna())[:2] == [pd.Timestamp("2026-12-16 14:00"), pd.Timestamp("2026-12-18 23:59:59")] and len(by_start) == 3
+
+
 def test_append_orders_keeps_edits_dedupes_and_numbers():
     from ltl.ingest import append_orders, parse_sources_report
     from ltl.sample import SAMPLE_TEXT
@@ -2290,6 +2324,31 @@ def test_calculator_removing_variants_and_orders_recomputes_ranking(tmp_path, mo
     assert sets() == start
 
 
+def test_streamlit_ranking_preview_without_estimates_is_a_view_only(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    at.run()
+    at.checkbox(key="opt_online").uncheck()
+    next(b for b in at.button if "przykład" in (b.label or "")).click()
+    at.run()
+    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    checked = [r.variant.order_ids for r in at.session_state["ranked"]["ranked"]]                   # wszystkie sprawdzone na drogach (tabela pokazuje pierwsze s_topn)
+    assert len(checked) >= 3
+    radio = at.radio(key="vt_view_ltl")
+    assert radio.value == "Zysk z szacunkami" and radio.options == ["Zysk z szacunkami", "Zysk bez szacunków", "Tylko ceny z ofert"]
+    for view in ("Zysk bez szacunków", "Tylko ceny z ofert", "Zysk z szacunkami"):
+        at.radio(key="vt_view_ltl").set_value(view)
+        at.run()
+        assert not at.exception, (view, [e.value for e in at.exception])
+        assert [r.variant.order_ids for r in at.session_state["ranked"]["ranked"]] == checked      # podgląd niczego nie przelicza
+        assert any("Podgląd:" in (c.value or "") for c in at.caption) == (view != "Zysk z szacunkami")
+
+
 def test_in_switzerland_bbox_prefilter_gives_same_result_as_full_ray_casting():
     import numpy as np
     from ltl import regions as R
@@ -2448,6 +2507,39 @@ def test_geo_chain_is_capped_and_variant_guard_blocks_near_identical_orders():
     assert not together(orders("2026-12-01", 20), guard)               # 20 km < 35 km, ta sama data: to samo zlecenie
     assert together(orders("2026-12-01", 60), guard)                   # 60 km > 35 km: osobne ładunki
     assert together(orders("2026-12-09", 20), guard)                   # rozłączne daty: osobne ładunki
+
+
+def test_twin_offers_never_share_a_variant_whatever_their_dates():
+    """Ta sama trasa (końce w promieniu zapory), identyczna waga, LDM i cena = bliźniaki (jedna oferta wystawiona na dwa dni): nie jadą razem, nawet gdy daty są rozłączne."""
+    base = dict(start_country="FR", end_country="GB", start_postal="1", end_postal="2", weight_t=3.0, price_eur=900.0, ldm=3.0,
+                unload_date=None, client="", load_from=None, load_to=None, start_city="", end_city="")
+
+    def pair(day_b, price_b=900.0, ldm_b=3.0, off_km=10):
+        a = dict(base, id="A", start_lat=48.0, start_lon=2.0, end_lat=52.0, end_lon=-1.0, load_date=pd.Timestamp("2026-12-15").date())
+        b = dict(base, id="B", start_lat=48.0 + off_km / 111.2, start_lon=2.0, end_lat=52.0 + off_km / 111.2, end_lon=-1.0, price_eur=price_b, ldm=ldm_b,
+                 load_date=pd.Timestamp(day_b).date())
+        return pd.DataFrame([a, b])
+    together = lambda df, prm: any(set(v.order_ids) == {"A", "B"} for v in find_best_combinations(df, CostParams(), prm)[0])
+    free = OptimizerParams(max_detour_km=500, max_load_date_gap_days=None)
+    guard = OptimizerParams(max_detour_km=500, max_load_date_gap_days=None, dup_radius_km=50.0)
+    assert together(pair("2026-12-16"), free)                              # bez zapory (0 km = wyłączona) mogłyby jechać razem
+    assert not together(pair("2026-12-16"), guard)                         # dwa kolejne dni, ten sam ładunek: bliźniaki
+    assert not together(pair("2026-12-30"), guard)                         # także przy rozłącznych datach
+    assert together(pair("2026-12-16", price_b=1100.0), guard)             # inna cena: osobny ładunek
+    assert together(pair("2026-12-16", ldm_b=4.0), guard)                  # inny LDM: osobny ładunek
+    assert together(pair("2026-12-16", off_km=80), guard)                  # trasa dalej niż promień zapory: osobny ładunek
+
+
+def test_candidate_limit_is_large_enough_to_keep_a_cheap_companion_order():
+    """Domyślny limit kandydatów (1000) nie odrzuca zlecenia o niskiej cenie za km, które jest świetnym dodatkiem do drogiej trasy."""
+    assert OptimizerParams().candidate_limit == 1000
+    rows = [("MAIN", 52.5, 13.4, 48.9, 2.35, 6.0, 12, 2000)]
+    rows += [(f"X{i}", 40.0, -3.0, 38.0, -9.0, 6.0, 12, 5000) for i in range(400)]                     # 400 identycznych ofert o wyższej cenie za km, daleko od trasy (nie łączą się ze sobą)
+    rows += [("TINY", 52.52, 13.5, 48.8, 2.40, 0.5, 0.5, 60)]                                         # mały ładunek tuż obok trasy głównej: niska cena za km
+    v, st = find_best_combinations(_orders(rows), CostParams(), OptimizerParams(max_detour_km=100, top_n=5000))
+    assert st["candidates"] == len(rows) and any({"MAIN", "TINY"} <= set(x.order_ids) for x in v)
+    old, _ = find_best_combinations(_orders(rows), CostParams(), OptimizerParams(max_detour_km=100, top_n=5000, candidate_limit=300))
+    assert not any("TINY" in x.order_ids for x in old)                     # dawny limit 300 pomijał takie zlecenie
 
 
 def test_dup_report_script_runs_on_history_export(tmp_path, capsys):

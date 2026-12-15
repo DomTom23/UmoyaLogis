@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from ltl import archive as arch
 from ltl import cargo
+from ltl import quality
 from ltl import workspace as ws
 from ltl.export import fleet_to_xlsx
 from ltl.accounts import COOKIE, SESSION_DAYS, Accounts, AuthError, owner_of
@@ -847,6 +848,7 @@ def pool(fmt: str | None = None):
     for r in rows:                                    # ciężkie oferty (więcej ton na 1 LDM niż norma z ustawień) są tylko zaznaczone w tabeli - nie są wykluczane
         r["heavy"] = cargo.is_heavy(r.get("weight_t"), r.get("ldm"), ctx.cargo.warn_t_per_ldm, r.get("load_type", ""))
         r["t_per_ldm"] = cargo.t_per_ldm_of(r.get("weight_t"), r.get("ldm"))
+        quality.annotate_row(r)                       # rozładunek przed załadunkiem / zamieniona waga i LDM: zlecenie zostaje, tylko zaznaczone
     return fast_json({"format": name, "saved_at": saved_at, "orders": rows,
                       "cargo": {"warn": ctx.cargo.warn_t_per_ldm, "t_per_ldm": ctx.cargo.t_per_ldm}})
 

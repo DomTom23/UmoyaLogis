@@ -13,6 +13,7 @@ from .eligibility import FleetProfile, check_eligibility, is_ftl
 from .costs import profit
 from .geo import ROAD_FACTOR, add_coordinates, haversine_km
 from .pricing import ShortRule, apply_price_rules, apply_short_rule_by_distance, limit_estimates_by_cost, short_rule_candidates
+from .quality import flag_date_issues
 
 
 def mark_duplicates(orders: pd.DataFrame, dup_of: dict) -> pd.DataFrame:
@@ -72,12 +73,13 @@ def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet
     ``short`` (``pricing.ShortRule``): osobne szacowanie cen ładunków LTL na trasach do ``max_km`` km. Dla ofert bez dystansu odległość
     ustala się dopiero z położenia kodów, więc ich kody trafiają do ustalania położenia mimo braku ceny (drugi przebieg po odległości).
     ``cargo`` (``cargo.CargoRules``): reguły ładunku stosowane **przed** wyceną - LDM = max(LDM, tony / 1,75), zaznaczenie ciężkich ofert (kolumny
-    ``heavy``, ``t_per_ldm``, ``ldm_orig``; niczego nie wyklucza) i limity zestawu (status „Za duże dla naczepy”); bez niego tabela zostaje taka,
+    ``heavy``, ``t_per_ldm``, ``ldm_orig``, ``swapped`` = waga i LDM zamienione miejscami, ``quality_note``; niczego nie wyklucza) i limity zestawu (status „Za duże dla naczepy”); bez niego tabela zostaje taka,
     jaka jest. ``min_offer_eur`` > 0: oferty z ceną poniżej tej kwoty wyceniamy szacunkiem (przy włączonych szacunkach).
     Zwraca ``(tabela, maska zleceń wchodzących do wyszukiwania, statystyki położenia)``."""
     classify = classify or classify_orders
     if cargo is not None:
         orders = apply_cargo_rules(orders, cargo)
+        orders = flag_date_issues(orders)                   # rozładunek przed załadunkiem: oferta zostaje, tylko zaznaczona (data pomijana w oknach czasowych)
     extra = (short, min_offer_eur) if min_offer_eur else ((short,) if short is not None else ())
     orders = classify(orders, price_rules, use_estimates, fleet, dup_params, *extra)
     cand = short_rule_candidates(orders, use_estimates, short, min_offer_eur)          # oferty, którym krótka trasa może dać cenę po ustaleniu odległości

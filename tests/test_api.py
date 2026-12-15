@@ -1246,7 +1246,7 @@ def test_cargo_and_price_threshold_settings_are_shared_and_in_the_panel(sim_clie
     c = sim_client[0]
     s = c.get("/api/sim/settings").json()
     groups = {g["id"]: g for g in s["groups"]}
-    assert groups["cargo"]["shared"] is True and [f["key"] for f in groups["cargo"]["fields"]] == ["s_tpl", "s_tplwarn", "s_maxldm", "s_maxt"]
+    assert groups["cargo"]["shared"] is True and [f["key"] for f in groups["cargo"]["fields"]] == ["s_tpl", "s_tplwarn", "s_maxldm", "s_maxt", "s_swapfix"]
     assert "s_minprice" in [f["key"] for f in groups["costs"]["fields"]] and [g["id"] for g in s["groups"]][:2] == ["costs", "cargo"]
     v = s["values"]
     assert (v["s_tpl"], v["s_tplwarn"], v["s_maxldm"], v["s_maxt"], v["s_minprice"]) == (1.75, 1.5, 15.6, 26.0, 250.0)
@@ -1292,6 +1292,58 @@ def test_heavy_offers_are_marked_and_weight_converts_to_ldm_in_simulator_and_cal
     c.put("/api/sim/settings", json={"values": {"s_tpl": 0}})
     off = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
     assert next(o for o in off["orders"] if o["id"] == "A1")["ldm"] == 3.0
+
+
+def test_data_quality_flags_reach_simulator_and_calculator_and_orders_stay_in_the_search(sim_client):
+    c, store, vid = sim_client
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)"}})                    # okna czasowe zostają włączone (domyślnie)
+    rows = _sim_rows()
+    rows[0] = {**rows[0], "weight_t": 13.6, "ldm": 24.0, "load_date": "2026-12-16", "unload_date": "2026-12-14"}      # Timocom: zamienione kolumny i rozładunek przed załadunkiem
+    an = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    a1, b2 = (next(o for o in an["orders"] if o["id"] == i) for i in ("A1", "B2"))
+    assert a1["swapped"] is True and (a1["weight_t"], a1["ldm"]) == (24.0, 13.6) and a1["date_issue"] is True and a1["exclusion"] == ""
+    assert "zamienione miejscami" in a1["quality_note"] and "przed datą załadunku" in a1["quality_note"]
+    assert b2["swapped"] is False and b2["date_issue"] is False and b2["quality_note"] == ""
+    pool = c.get("/api/pool").json()["orders"]                                                              # Kalkulator: te same znaczniki w „Zleceniach z wyszukiwania”
+    pa = next(o for o in pool if o["id"] == "A1")
+    assert pa["swapped"] is True and pa["date_issue"] is True and "zamienione" in pa["quality_note"].lower() and next(o for o in pool if o["id"] == "B2")["quality_note"] == ""
+    # ręczna poprawka daty i wagi w tabeli puli zdejmuje ostrzeżenia
+    r = c.patch("/api/pool/orders/A1", json={"expect": {"start_country": "DE", "start_postal": "10115", "end_country": "FR", "end_postal": "75001"},
+                                              "fields": {"unload_date": "2026-12-18", "weight_t": 20.0}}).json()
+    assert r["order"]["date_issue"] is False and r["order"]["swapped"] is False and r["order"]["quality_note"] == ""
+    # wyłączone w ustawieniach: oferta zostaje „za duża dla naczepy”
+    c.put("/api/sim/settings", json={"values": {"s_swapfix": False}})
+    off = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    o1 = next(o for o in off["orders"] if o["id"] == "A1")
+    assert o1["swapped"] is False and "za duże dla naczepy" in o1["exclusion"]
+    c.put("/api/sim/settings", json={"values": {"s_swapfix": True}})
+    # wyszukiwanie z oknami czasowymi: zlecenie z rozładunkiem przed załadunkiem może wejść do wariantu
+    an = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    res = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"]}).json()
+    assert res["windows"] is True and any("A1" in v["order_ids"] for v in res["ltl"]["variants"] + res["ftl"]["variants"])
+
+
+def test_search_returns_all_checked_variants_for_the_firm_price_preview(sim_client):
+    """Tabela rankingu zostaje przy ``s_topn`` wariantach; reszta sprawdzonych na drogach idzie w ``more`` (tylko do podglądu „bez szacunków”)."""
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False, "s_topn": 3, "s_ncheck": 20, "s_maxord": 2}})
+    base = {"source": "Timocom", "weight_t": 2.0, "load_date": "2026-12-10", "unload_date": "2026-12-12", "status": "OK", "ldm": 3.0, "distance_km": 1000,
+            "start_country": "DE", "start_postal": "10115", "end_country": "FR", "end_postal": "75001"}
+    rows = [{**base, "id": f"K{i}", "client": f"Klient{i}", "price_eur": 1000 + 100 * i, "start_postal": "10115" if i % 2 else "04109",
+             "end_postal": "75001" if i % 3 else "77140", "weight_t": 2.0 + i / 10} for i in range(8)]
+    rows += [{**base, "id": "NOPRICE", "client": "Szac", "price_eur": None, "ldm": 4.0}]                      # oferta bez ceny: dostaje szacunek
+    an = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    res = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"]}).json()
+    ltl = res["ltl"]
+    assert len(ltl["variants"]) <= 3 and [v["rank"] for v in ltl["variants"]] == list(range(1, len(ltl["variants"]) + 1))
+    assert len(ltl["more"]) > 0 and ltl["more"][0]["rank"] == len(ltl["variants"]) + 1                       # numeracja ciągła
+    profits = [v["profit"] for v in ltl["variants"] + ltl["more"]]
+    assert profits == sorted(profits, reverse=True)                                                          # główna tabela to początek tej samej listy
+    key = ltl["more"][0]["key"]
+    assert c.get(f"/api/sim/analysis/{an['analysis_id']}/map", params={"kind": "ltl", "key": key}).status_code == 200   # wariant z podglądu ma trasę na mapie
+    ghosts = c.get(f"/api/sim/analysis/{an['analysis_id']}/ghosts", params={"kind": "ltl", "key": ltl["variants"][0]["key"]}).json()
+    assert {g["rank"] for g in ghosts["ghosts"]} <= set(range(1, len(ltl["variants"]) + 1))                  # szare linie tylko dla wariantów z głównej tabeli
+    assert all("profit_firm" in v and "estimated_ids" in v for v in ltl["variants"] + ltl["more"])
 
 
 def test_new_vehicle_limits_and_one_time_migration_of_the_old_defaults(tmp_path):

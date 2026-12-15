@@ -8,6 +8,9 @@
 * **Ciężka oferta** (więcej niż ``warn_t_per_ldm`` = 1,5 t na 1 LDM) **nie jest wykluczana** - jest tylko zaznaczana (kolumny
   ``heavy`` i ``t_per_ldm``; w tabelach jasna czerwień), żeby było widać, że waga jest duża jak na tyle metrów. Zaznaczane są tylko oferty
   częściowe (LTL): pełna naczepa (typ FTL albo więcej niż 11,9 LDM) ma z natury ok. 1,76 t na LDM, więc zaznaczanie jej nic by nie mówiło.
+* **Zamieniona waga i LDM** (``fix_swapped``): gdy LDM z oferty przekracza limit zestawu, a waga mieści się w limicie LDM (typowo Timocom: „24 LDM /
+  13,6 t” zamiast „13,6 LDM / 24 t” - kolejność kolumn rozpoznawana po pozycji), obie wartości zamieniamy miejscami i oznaczamy ofertę (kolumna ``swapped``,
+  ostrzeżenie w ``quality_note``). Dotyczy tylko oferty, w której nowy LDM i nowa waga mieszczą się w limitach zestawu.
 * **Limity zestawu** (``max_ldm`` = 15,6 LDM, ``max_weight_t`` = 26 t): tyle może być na naczepie w każdym punkcie trasy; pojedyncza
   oferta ponad limit ma status „Za duże dla naczepy”. Limity sprawdzamy na bieżąco (z ustawień), więc zmiana ustawienia działa
   od razu także na już wczytane oferty.
@@ -33,6 +36,7 @@ MAX_SANE_LDM = 100.0              # tabela zleceń nie przyjmuje większych LDM 
 
 _NOTE_WEIGHT = re.compile(r"^waga [0-9.]+ t > [0-9.]+ t$")      # notatki o przekroczeniu limitu zapisane przy wczytaniu (z dawnych limitów)
 _NOTE_LDM = re.compile(r"^LDM [0-9.]+ > [0-9.]+$")
+_NOTE_SWAP = re.compile(r"^waga i LDM zamienione")
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,7 @@ class CargoRules:
     warn_t_per_ldm: float = HEAVY_T_PER_LDM
     max_ldm: float = MAX_LDM
     max_weight_t: float = MAX_T
+    fix_swapped: bool = True          # zamieniaj miejscami wagę i LDM, gdy LDM jest ponad limit, a waga mieści się w limicie LDM
 
 
 def _g(x: float) -> str:
@@ -98,6 +103,26 @@ def heavy_text(weight_t: float | None, ldm: float | None, warn: float = HEAVY_T_
     return txt
 
 
+def looks_swapped(weight_t, ldm, rules: CargoRules) -> bool:
+    """Czy waga i LDM wyglądają na zamienione miejscami: LDM ponad limit zestawu, a waga w limicie LDM (np. LDM 24 / waga 13,6), przy czym po zamianie
+    obie wartości mieszczą się w limitach (nowa waga = stary LDM <= limit wagi)."""
+    if not rules.fix_swapped:
+        return False
+    try:
+        w, l = float(weight_t), float(ldm)
+    except (TypeError, ValueError):
+        return False
+    if w != w or l != l or w <= 0 or l <= 0:
+        return False
+    return l > rules.max_ldm + EPS and w <= rules.max_ldm + EPS and l <= rules.max_weight_t + EPS
+
+
+def swap_text(weight_t, ldm, rules: CargoRules) -> str:
+    """Ostrzeżenie o zamienionej wadze i LDM (w ``weight_t`` i ``ldm`` są już wartości po zamianie)."""
+    return (f"Waga i LDM zamienione miejscami: w ofercie LDM {_g(float(weight_t))} ponad limit {_g(rules.max_ldm)} przy wadze {_g(float(ldm))} t - "
+            f"przyjęto LDM {_g(float(ldm))} i wagę {_g(float(weight_t))} t. Sprawdź w ofercie.")
+
+
 def too_big(weight_t, ldm, rules: CargoRules) -> bool:
     """Czy pojedyncza oferta przekracza limity zestawu (waga albo LDM)."""
     return bool((weight_t is not None and weight_t == weight_t and weight_t > rules.max_weight_t + EPS)
@@ -113,11 +138,16 @@ def apply_cargo_rules(orders: pd.DataFrame, rules: CargoRules) -> pd.DataFrame:
     Ceny, FTL i szacunki liczone dalej widzą już przeliczone LDM."""
     df = orders.copy()
     if df.empty:
-        for c, v in (("t_per_ldm", float("nan")), ("heavy", False), ("ldm_orig", float("nan"))):
+        for c, v in (("t_per_ldm", float("nan")), ("heavy", False), ("ldm_orig", float("nan")), ("swapped", False), ("quality_note", "")):
             df[c] = v
         return df
     ldm = pd.to_numeric(df["ldm"], errors="coerce")
     wt = pd.to_numeric(df["weight_t"], errors="coerce")
+    swapped = pd.Series([looks_swapped(w, l, rules) for w, l in zip(wt, ldm)], index=df.index, dtype=bool)
+    if swapped.any():                                   # waga i LDM zamienione miejscami (przed wszystkimi regułami, żeby dalej liczyć już na poprawnych wartościach)
+        ldm, wt = ldm.where(~swapped, wt), wt.where(~swapped, ldm)
+        df["weight_t"], df["ldm"] = wt, ldm
+    df["swapped"] = swapped
     tpl = float(rules.t_per_ldm or 0.0)
     if tpl > 0:
         by_weight = (wt / tpl).round(2)
@@ -139,8 +169,13 @@ def apply_cargo_rules(orders: pd.DataFrame, rules: CargoRules) -> pd.DataFrame:
     status = df["status"].tolist() if "status" in df.columns else [""] * len(df)
     notes = df["defaults_used"].fillna("").astype(str).tolist() if "defaults_used" in df.columns else [""] * len(df)
     price =pd.to_numeric(df["price_eur"], errors="coerce") if "price_eur" in df.columns else pd.Series(float("nan"), index=df.index)
+    quality = df["quality_note"].fillna("").astype(str).tolist() if "quality_note" in df.columns else [""] * len(df)
     for i, idx in enumerate(df.index):
-        tokens = [t for t in notes[i].split(", ") if t and not _NOTE_WEIGHT.match(t) and not _NOTE_LDM.match(t)]
+        tokens = [t for t in notes[i].split(", ") if t and not _NOTE_WEIGHT.match(t) and not _NOTE_LDM.match(t) and not _NOTE_SWAP.match(t)]
+        if bool(swapped.at[idx]):
+            msg = swap_text(wt.at[idx], ldm.at[idx], rules)
+            tokens.append(f"waga i LDM zamienione (z oferty: LDM {_g(float(wt.at[idx]))}, waga {_g(float(ldm.at[idx]))} t)")
+            quality[i] = " ".join(x for x in (quality[i], msg) if x)
         if bool(changed.at[idx]):
             o = ldm.at[idx]
             tokens.append((f"LDM {_g(float(o))} → {_g(float(eff.at[idx]))}" if pd.notna(o) and o > 0 else f"LDM z wagi: {_g(float(eff.at[idx]))}")
@@ -158,4 +193,5 @@ def apply_cargo_rules(orders: pd.DataFrame, rules: CargoRules) -> pd.DataFrame:
         df["status"] = status
     if "defaults_used" in df.columns:
         df["defaults_used"] = notes
+    df["quality_note"] = quality
     return df

@@ -153,6 +153,13 @@ export function OffersTab({ routes, fmt, busy, onAdd, notify }: {
         <div className="alert heavy" role="note"><b>{orders.filter((o) => o.heavy).length} {plural(orders.filter((o) => o.heavy).length, "zlecenie ma", "zlecenia mają", "zleceń ma")} dużo ton na 1 LDM</b> (więcej niż norma z ustawień) -
           waga i LDM są zaznaczone jasną czerwienią. Takie zlecenia nie są wykluczane, tylko oznaczone.</div>
       )}
+      {orders.some((o) => o.date_issue || o.swapped) && (
+        <div className="alert heavy" role="note">
+          {orders.some((o) => o.date_issue) && <div><b>{orders.filter((o) => o.date_issue).length} {plural(orders.filter((o) => o.date_issue).length, "zlecenie ma", "zlecenia mają", "zleceń ma")} rozładunek przed załadunkiem</b> (daty zaznaczone jasną czerwienią) -
+            najpewniej błąd danych z giełdy. Zlecenia nie są wykluczane, a data rozładunku jest pomijana przy sprawdzaniu okien czasowych.</div>}
+          {orders.some((o) => o.swapped) && <div><b>{orders.filter((o) => o.swapped).length} {plural(orders.filter((o) => o.swapped).length, "zlecenie miało", "zlecenia miały", "zleceń miało")} zamienioną wagę i LDM</b> (wartości zamieniono miejscami; zaznaczone jasną czerwienią).</div>}
+        </div>
+      )}
       {orders.some((o) => o.price_kind === "szacunek") && (
         <div className="alert est" role="note"><b>{orders.filter((o) => o.price_kind === "szacunek").length} zleceń ma cenę szacunkową</b> (<span className="badge est">szac.</span>, „~”, żółte tło) - to nie ceny z ofert, tylko wyliczenia
           wg reguł z Symulatora; najedź na cenę, aby zobaczyć opis. Po dodaniu do trasy zlecenie zachowuje oznaczenie, dopóki nie wpiszesz ceny ręcznie.</div>
@@ -209,13 +216,13 @@ export function OffersTab({ routes, fmt, busy, onAdd, notify }: {
                       return used ? chip : <PlaceEditor label={`Miejsce rozładunku, zlecenie ${o.id}`} value={{ country: o.end_country, postal: o.end_postal, city: o.end_city ?? "" }}
                                                        onSave={(p) => void edit(o, { end_country: p.country, end_postal: p.postal, end_city: p.city })}>{chip}</PlaceEditor>;
                     })()}</td>
-                    <td className="nowrap">{used ? <>{plDate(o.load_date)}{o.unload_date ? ` → ${plDate(o.unload_date)}` : ""}</> : <>
+                    <td className={`nowrap ${o.date_issue ? "warn-cell" : ""}`} title={o.date_issue ? o.quality_note : undefined}>{used ? <>{plDate(o.load_date)}{o.unload_date ? ` → ${plDate(o.unload_date)}` : ""}</> : <>
                       <Editable label={`Data załadunku, zlecenie ${o.id}`} display={plDate(o.load_date)} raw={day(o.load_date)} type="date" onCommit={(v) => void edit(o, { load_date: v || null })} />
                       {" → "}<Editable label={`Data rozładunku, zlecenie ${o.id}`} display={o.unload_date ? plDate(o.unload_date) : "—"} raw={day(o.unload_date)} type="date" onCommit={(v) => void edit(o, { unload_date: v || null })} /></>}</td>
-                    <td className={`num ${o.heavy ? "heavy-cell" : ""}`} title={o.heavy ? heavyTitle(o.weight_t, o.ldm) : undefined}>
+                    <td className={`num ${o.heavy || o.swapped ? "heavy-cell" : ""}`} title={o.swapped ? o.quality_note : o.heavy ? heavyTitle(o.weight_t, o.ldm) : undefined}>
                       {used ? fmtDec1(o.ldm) : <Editable label={`LDM, zlecenie ${o.id}`} display={fmtDec1(o.ldm)} raw={String(o.ldm)} type="money" title={o.heavy ? `${heavyTitle(o.weight_t, o.ldm)} Kliknij, aby edytować.` : undefined}
                                                          onCommit={(v) => void edit(o, { ldm: v === "" ? null : Number(v) })} />}</td>
-                    <td className={`num ${o.heavy ? "heavy-cell" : ""}`} title={o.heavy ? heavyTitle(o.weight_t, o.ldm) : undefined}>
+                    <td className={`num ${o.heavy || o.swapped ? "heavy-cell" : ""}`} title={o.swapped ? o.quality_note : o.heavy ? heavyTitle(o.weight_t, o.ldm) : undefined}>
                       {used ? fmtDec1(o.weight_t) : <Editable label={`Waga, zlecenie ${o.id}`} display={fmtDec1(o.weight_t)} raw={String(o.weight_t)} type="money" title={o.heavy ? `${heavyTitle(o.weight_t, o.ldm)} Kliknij, aby edytować.` : undefined}
                                                               onCommit={(v) => void edit(o, { weight_t: v === "" ? null : Number(v) })} />}</td>
                     <td className={`num ${o.price_kind === "szacunek" ? "est-cell" : ""}`} title={o.price_kind === "szacunek" ? o.price_note : undefined}>

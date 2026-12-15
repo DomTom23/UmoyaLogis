@@ -66,6 +66,7 @@ export interface PoolOrder {
   price_eur: number; price_used_eur?: number; distance_km?: number | null; distance_est_km?: number | null; profit_single_eur?: number | null;
   price_kind?: "oferta" | "szacunek" | "brak"; price_note?: string; price_rule?: string;     // szacunek: opis wyliczenia i reguła
   heavy?: boolean; t_per_ldm?: number | null;                                                  // ciężka oferta (więcej ton na 1 LDM niż norma): tylko zaznaczona
+  swapped?: boolean; date_issue?: boolean; quality_note?: string;                              // zamieniona waga i LDM (poprawione) / rozładunek przed załadunkiem: tylko zaznaczone
 }
 export interface MapData {
   stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];

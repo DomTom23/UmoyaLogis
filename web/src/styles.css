@@ -483,7 +483,8 @@ table.archive-grid { border-collapse: separate; border-spacing: 0; min-width: 10
 .status-pill.st-active { background: #d4eddc; color: #166534; } .status-pill.st-done { background: #b9dcc5; color: #14532d; }
 
 /* ciężkie oferty (więcej ton na 1 LDM niż norma z ustawień): jasna czerwień przy wadze i LDM; oferta NIE jest wykluczana */
-.heavy-cell, table td.heavy-cell, .grid tr td.heavy-cell, .mini tr td.heavy-cell { background: #fdecec; box-shadow: inset 3px 0 0 #f1a3a3; }
+.heavy-cell, table td.heavy-cell, .grid tr td.heavy-cell, .mini tr td.heavy-cell,
+.warn-cell, table td.warn-cell, .grid tr td.warn-cell, .mini tr td.warn-cell { background: #fdecec; box-shadow: inset 3px 0 0 #f1a3a3; }
 .heavy-note { font-size: 11px; color: #9f1d1d; line-height: 1.25; margin-top: 2px; }
 .alert.heavy { background: #fdf2f2; border-color: #f1c0c0; color: #7f1d1d; }
 .badge.heavy-b { background: #fde2e2; color: #991b1b; margin-left: 5px; border: 1px solid #f1a3a3; }
@@ -498,3 +499,5 @@ table.archive-grid { border-collapse: separate; border-spacing: 0; min-width: 10
 .offers-hint { padding: 0 14px 8px; }
 .kpi em span { display: inline; text-transform: none; letter-spacing: normal; font-size: inherit; color: inherit; } .kpi em .neg, .kpi .kpi-sub.neg { color: var(--bad); }
 .offers-grid .editable { border-bottom-color: #c9d3e6; }          /* w liście zleceń z wyszukiwania wartości do poprawienia klikiem są od razu widoczne */
+.rank-view-note { padding: 0 14px 8px; }
+.sim-toolbar .seg { margin-left: auto; }

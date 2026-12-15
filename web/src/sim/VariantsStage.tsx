@@ -75,9 +75,9 @@ function Detail({ v, aid, kind, orders, onBan, onSend, onTranseu }: {
           <table className="mini">
             <thead><tr><th>Nr</th><th>Zleceniodawca</th><th>Skąd</th><th>Dokąd</th><th className="r">LDM</th><th className="r">Waga t</th><th className="r">Cena</th></tr></thead>
             <tbody>{rows.map((o) => (
-              <tr key={o.id}><td className="strong">{o.id}</td><td>{o.client || "—"}</td><td>{o.start_country} {o.start_postal}</td><td>{o.end_country} {o.end_postal}</td>
-                <td className={`r ${o.heavy ? "heavy-cell" : ""}`} title={o.heavy || o.ldm_orig != null ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : undefined}>{fmtDec1(o.ldm)}{o.ldm_orig != null && <div className="heavy-note">z oferty: {fmtDec1(o.ldm_orig)}</div>}</td>
-                <td className={`r ${o.heavy ? "heavy-cell" : ""}`} title={o.heavy ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : undefined}>{fmtDec1(o.weight_t)}</td>
+              <tr key={o.id}><td className={`strong ${o.date_issue ? "warn-cell" : ""}`} title={o.date_issue ? o.quality_note : undefined}>{o.id}</td><td>{o.client || "—"}</td><td>{o.start_country} {o.start_postal}</td><td>{o.end_country} {o.end_postal}</td>
+                <td className={`r ${o.heavy || o.swapped ? "heavy-cell" : ""}`} title={o.swapped ? o.quality_note : o.heavy || o.ldm_orig != null ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : undefined}>{fmtDec1(o.ldm)}{o.swapped && <div className="heavy-note">zamienione z wagą</div>}{o.ldm_orig != null && <div className="heavy-note">z oferty: {fmtDec1(o.ldm_orig)}</div>}</td>
+                <td className={`r ${o.heavy || o.swapped ? "heavy-cell" : ""}`} title={o.swapped ? o.quality_note : o.heavy ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : undefined}>{fmtDec1(o.weight_t)}</td>
                 <td className={`r ${o.price_kind === "szacunek" ? "est-cell" : ""}`} title={o.price_kind === "szacunek" ? o.price_note : undefined}>
                   {o.price_used_eur != null ? <>{o.price_kind === "szacunek" ? "~" : ""}{fmtInt(o.price_used_eur)}</> : "—"}{o.price_kind === "szacunek" && <span className="badge est">szac.</span>}
                   {o.price_kind === "szacunek" && o.price_rule && <div className="est-note">{o.price_rule}</div>}</td></tr>
@@ -89,6 +89,17 @@ function Detail({ v, aid, kind, orders, onBan, onSend, onTranseu }: {
   );
 }
 
+type RankView = "all" | "firm" | "only";
+const RANK_VIEWS: [RankView, string][] = [["all", "Zysk z szacunkami"], ["firm", "Zysk bez szacunków"], ["only", "Tylko ceny z ofert"]];
+
+/** Podgląd rankingu (tylko widok): „all” = domyślna tabela, „firm” = wszystkie sprawdzone warianty wg zysku po odjęciu cen szacunkowych,
+ *  „only” = tylko warianty bez żadnej ceny szacunkowej i z dodatnim zyskiem. */
+export function rankView(main: SimVariant[], pool: SimVariant[], view: RankView): SimVariant[] {
+  if (view === "firm") return [...pool].sort((a, b) => (b.profit_firm ?? b.profit) - (a.profit_firm ?? a.profit));
+  if (view === "only") return pool.filter((v) => !v.estimated_ids.length && v.profit > 0);
+  return main;
+}
+
 export function VariantsStage({ kind, ranking, meta, loading, error, analysis, aid, banned, origin, onOrigin, startManual, startAt, onStart, points, onPoints, onBan, onRestore, onSend, onTranseu }: {
   kind: "ltl" | "ftl"; ranking: Ranking | undefined; meta: SearchResult | undefined; loading: boolean; error: string;
   analysis: AnalyzeResult | undefined; aid: string | null; banned: string[]; origin: Origin; onOrigin: (o: Origin) => void;
@@ -96,9 +107,12 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
   onBan: (key: string) => void; onRestore: () => void; onSend: (v: SimVariant) => void; onTranseu: (orders: SimOrder[]) => void;
 }) {
   const [selKey, setSelKey] = useState<string | null>(null);
+  const [view, setView] = useState<RankView>("all");                      // podgląd tabeli: nie zmienia rankingu ani obliczeń
   const variants = useMemo(() => ranking?.variants ?? [], [ranking]);
-  const sel = variants.find((v) => v.key === selKey) ?? variants[0];
-  useEffect(() => { if (selKey && !variants.some((v) => v.key === selKey)) setSelKey(null); }, [variants, selKey]);
+  const pool = useMemo(() => [...variants, ...(ranking?.more ?? [])], [variants, ranking]);              // wszystkie sprawdzone na drogach
+  const shown = useMemo(() => rankView(variants, pool, view), [variants, pool, view]);
+  const sel = shown.find((v) => v.key === selKey) ?? shown[0];
+  useEffect(() => { if (selKey && !pool.some((v) => v.key === selKey)) setSelKey(null); }, [pool, selKey]);
   const orders = useMemo(() => [...(analysis?.orders ?? []), ...(meta?.own_orders ?? [])], [analysis, meta]);
   const originBar = kind === "ltl" && (
     <PointsPanel origin={origin} onOrigin={onOrigin} startManual={startManual} startAt={startAt} onStart={onStart} points={points} onPoints={onPoints}
@@ -126,16 +140,28 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
         {ranking?.estimated && <div className="alert warn">Silnik tras jest niedostępny - ranking jest szacunkowy (linia prosta × 1,3). Sprawdź ustawienia silnika tras.</div>}
         {ranking?.truncated && <div className="alert info">Przy tylu ofertach sprawdzono najlepsze kombinacje, a nie wszystkie możliwe (limit czasu obliczeń). Zawęź dane albo zwiększ „Maks. odchylenie”.</div>}
         <div className="card">
-          <div className="sim-toolbar"><span className="small muted">{variants.length} {plural(variants.length, "wariant", "warianty", "wariantów")}, od najbardziej zyskownego ({ranking?.estimated ? "szacunek: linie proste" : "po rzeczywistych trasach"}). Kliknij wiersz, aby zobaczyć trasę na mapie.</span>
-            <button className="btn-sm" onClick={() => downloadCsv(`warianty_${kind}.csv`, ["#", "Zlecenia", "Zleceniodawcy", "Zysk", "Zysk/dzień", "Przychód", "Koszty", "Km", "Km puste", "Dni", "LDM", "Waga t", "Harmonogram", "Przeprawy"],
-              variants.map((v) => [v.rank, v.order_ids.join(" + "), v.clients.join(", "), Math.round(v.profit), Math.round(v.profit_per_day), Math.round(v.revenue), Math.round(v.cost), Math.round(v.km), Math.round(v.empty_km), v.days, v.ldm, v.weight_t, v.schedule, v.crossings]))}>
+          <div className="sim-toolbar"><span className="small muted">{shown.length} {plural(shown.length, "wariant", "warianty", "wariantów")}, {view === "firm" ? "od największego zysku bez szacunków" : "od najbardziej zyskownego"} ({ranking?.estimated ? "szacunek: linie proste" : "po rzeczywistych trasach"}). Kliknij wiersz, aby zobaczyć trasę na mapie.</span>
+            {pool.length > 0 && (
+              <div className="seg" role="radiogroup" aria-label="Podgląd rankingu" title="Tylko podgląd: nie zmienia rankingu ani obliczeń. Pokazuje te same warianty sprawdzone na drogach w innej kolejności albo tylko te na cenach z ofert.">
+                {RANK_VIEWS.map(([k, label]) => <button key={k} role="radio" aria-checked={view === k} className={view === k ? "on" : ""} onClick={() => setView(k)}>{label}</button>)}
+              </div>
+            )}
+            <button className="btn-sm" onClick={() => downloadCsv(`warianty_${kind}.csv`, ["#", "Zlecenia", "Zleceniodawcy", "Zysk", "Zysk bez szacunków", "Zysk/dzień", "Przychód", "Koszty", "Km", "Km puste", "Dni", "LDM", "Waga t", "Harmonogram", "Przeprawy"],
+              shown.map((v) => [v.rank, v.order_ids.join(" + "), v.clients.join(", "), Math.round(v.profit), Math.round(v.profit_firm ?? v.profit), Math.round(v.profit_per_day), Math.round(v.revenue), Math.round(v.cost), Math.round(v.km), Math.round(v.empty_km), v.days, v.ldm, v.weight_t, v.schedule, v.crossings]))}>
               <Download size={14} /> CSV</button></div>
+          {view !== "all" && (
+            <div className="small muted rank-view-note" role="note">
+              Podgląd: {view === "firm" ? "kolejność wg zysku po odjęciu przychodu z cen szacunkowych" : "tylko warianty bez cen szacunkowych (przychód wyłącznie z ofert)"}
+              {" "}- spośród {pool.length} {plural(pool.length, "wariantu", "wariantów", "wariantów")} sprawdzonych na drogach (liczbę zmienia ustawienie „Dokładność”). Ranking i obliczenia się nie zmieniają.
+            </div>
+          )}
           <div className="table-scroll">
             <table className="grid sim-grid ranking">
               <thead><tr><th>#</th><th>Zlecenia</th><th>Zleceniodawcy</th><th className="r profit-col">Zysk</th><th className="r">Zysk/dzień</th><th className="r">Przychód</th><th className="r">Koszty</th>
                 <th className="r">Km</th><th className="r">Puste</th><th className="r">Dni</th><th className="r">LDM</th><th>Harmonogram</th></tr></thead>
               <tbody>
-                {variants.map((v) => (
+                {shown.length === 0 && <tr><td colSpan={12} className="empty">Brak wariantów w tym podglądzie - wszystkie sprawdzone warianty mają ceny szacunkowe albo są stratne.</td></tr>}
+                {shown.map((v) => (
                   <tr key={v.key} className={v.key === sel?.key ? "sel" : ""} onClick={() => setSelKey(v.key)} tabIndex={0} aria-selected={v.key === sel?.key}
                       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelKey(v.key); } }}>
                     <td className="strong">{v.rank}</td><td className="strong">{v.order_ids.join(" + ")}</td><td>{v.clients.join(", ") || "—"}</td>

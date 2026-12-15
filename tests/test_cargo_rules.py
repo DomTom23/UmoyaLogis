@@ -120,7 +120,7 @@ def test_recalculated_ldm_feeds_the_price_estimate():
 def test_set_limits_follow_the_settings_and_correct_a_stale_status():
     df = _frame([{"weight_t": 20.0, "ldm": 14.0, "status": "Za duże dla naczepy", "defaults_used": "LDM 14 > 13.6"},   # status z dawnego limitu 13,6
                  {"weight_t": 27.0, "ldm": 8.0},
-                 {"weight_t": 10.0, "ldm": 16.0}])
+                 {"weight_t": 20.0, "ldm": 16.0}])
     out = apply_cargo_rules(df, CargoRules())                                                    # 15,6 LDM / 26 t
     assert out["status"].tolist() == ["OK", "Za duże dla naczepy", "Za duże dla naczepy"]
     assert out["defaults_used"][0] == "" and "waga 27 t > 26 t" in out["defaults_used"][1] and "LDM 16 > 15.6" in out["defaults_used"][2]
@@ -211,3 +211,61 @@ def test_analysis_prices_low_offers_and_second_pass_uses_the_estimated_distance(
     # szacunek za drogi względem kosztu zlecenia: zostaje cena z oferty i oferta nie wypada z wyszukiwania
     cheap, use2, _ = _analyze([{"price_eur": 100.0, "weight_t": 8.0, "ldm": 8.0, "distance_km": 50.0}], min_offer=250.0, est_ratio=2.0)
     assert cheap.loc[0, "price_kind"] == "oferta" and cheap.loc[0, "price_used_eur"] == 100.0 and use2[0]
+
+
+# ------------------------------------------------------------------ zamieniona waga i LDM (Timocom: „24 LDM / 13,6 t”) oraz rozładunek przed załadunkiem
+def test_swapped_weight_and_ldm_are_corrected_flagged_and_stay_in_the_search():
+    rows = [{"weight_t": 13.6, "ldm": 24.0, "load_type": "", "price_eur": 800.0},               # Timocom: LDM 24 > 15,6, a „waga” 13,6 -> zamiana: 24 t / 13,6 LDM
+            {"weight_t": 24.0, "ldm": 13.6, "start_postal": "20095", "end_postal": "69001"},    # poprawna pełna naczepa: bez zmian
+            {"weight_t": 20.0, "ldm": 16.0, "start_postal": "80331", "end_postal": "13001"},    # waga ponad limit LDM: nie zamieniamy, oferta „za duża”
+            {"weight_t": 13.6, "ldm": 28.0, "start_postal": "50667", "end_postal": "33000"}]    # LDM 28 > limit wagi 26: po zamianie nadal za duże, więc bez zamiany
+    out, use, _ = _analyze(rows)
+    assert out["swapped"].tolist() == [True, False, False, False]
+    assert (out.loc[0, "weight_t"], out.loc[0, "ldm"]) == (24.0, 13.6) and (out.loc[1, "weight_t"], out.loc[1, "ldm"]) == (24.0, 13.6)
+    assert "zamienione miejscami" in out.loc[0, "quality_note"] and "LDM 24" in out.loc[0, "quality_note"] and out.loc[1, "quality_note"] == ""
+    assert "waga i LDM zamienione" in out.loc[0, "defaults_used"]
+    assert out.loc[0, "status"] != "Za duże dla naczepy" and "za duże" not in out.loc[0, "exclusion"]
+    assert use.tolist() == [True, True, False, False] and "za duże dla naczepy" in out.loc[2, "exclusion"]
+    again, _, _ = _analyze(out.assign(swapped=False)[COLUMNS + [c for c in WINDOW_COLUMNS if c not in COLUMNS]].to_dict("records"))
+    assert not again["swapped"].any() and (again.loc[0, "weight_t"], again.loc[0, "ldm"]) == (24.0, 13.6)         # po poprawce nie zamienia drugi raz
+    off, off_use, _ = _analyze(rows, cargo=CargoRules(fix_swapped=False))                           # wyłączone w ustawieniach: stare zachowanie
+    assert not off["swapped"].any() and not off_use[0] and "za duże dla naczepy" in off.loc[0, "exclusion"]
+
+
+def test_swap_setting_is_shared_and_reaches_the_cargo_rules():
+    from ltl import runtime, settings
+    assert "s_swapfix" in settings.GLOBAL_KEYS and settings.defaults()["s_swapfix"] is True
+    assert runtime.cargo_rules(settings.defaults()).fix_swapped is True
+    assert runtime.cargo_rules({**settings.defaults(), "s_swapfix": False}).fix_swapped is False
+
+
+def test_unload_before_load_is_flagged_not_excluded_and_does_not_block_the_windows():
+    from ltl.quality import date_issue, date_issue_text, flag_date_issues
+    from ltl.schedule import ScheduleParams, order_windows
+    rows = [{"load_date": date(2026, 12, 16), "unload_date": date(2026, 12, 14)},               # rozładunek 2 dni przed załadunkiem (Timocom)
+            {"load_date": date(2026, 12, 16), "unload_date": date(2026, 12, 17), "start_postal": "20095", "end_postal": "69001"},
+            {"load_date": date(2026, 12, 16), "unload_date": date(2026, 12, 16), "start_postal": "80331", "end_postal": "13001"},     # ten sam dzień: poprawne
+            {"load_date": None, "unload_date": date(2026, 12, 14), "start_postal": "50667", "end_postal": "33000"}]                      # brak daty załadunku: bez ostrzeżenia
+    out, use, _ = _analyze(rows)
+    assert out["date_issue"].tolist() == [True, False, False, False] and use.tolist() == [True] * 4          # oferta wchodzi do zleceń
+    assert "przed datą załadunku" in out.loc[0, "quality_note"] and out.loc[1, "quality_note"] == ""
+    assert date_issue(date(2026, 12, 16), date(2026, 12, 14)) and not date_issue(None, date(2026, 12, 14)) and date_issue_text(date(2026, 12, 16), date(2026, 12, 17)) == ""
+    assert flag_date_issues(out.iloc[0:0])["date_issue"].tolist() == []
+    p = ScheduleParams()
+    w = order_windows(out, p)
+    assert w["T0"]["L"] is not None and w["T0"]["U"] is None                                       # data rozładunku pominięta w oknach czasowych
+    assert w["T1"]["U"] is not None and w["T2"]["U"] is not None                                   # poprawne daty zachowują okno rozładunku
+
+
+def test_order_with_unload_before_load_can_join_a_variant_with_time_windows_on():
+    import sys
+    from ltl.optimizer import OptimizerParams, TimeCtx, find_best_combinations
+    from ltl.schedule import ScheduleParams, order_windows
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
+    from test_ltl import _orders
+    df = _orders([("A", 52.5, 13.4, 48.9, 2.35, 6.0, 10, 1500), ("B", 52.52, 13.5, 48.8, 2.40, 6.0, 10, 1500)])
+    df["load_date"] = date(2026, 12, 16)
+    df["unload_date"] = [date(2026, 12, 19), date(2026, 12, 14)]                                    # B: rozładunek przed załadunkiem
+    p = ScheduleParams()
+    v, _ = find_best_combinations(df, CostParams(), OptimizerParams(max_detour_km=300), time_ctx=TimeCtx(p, order_windows(df, p)))
+    assert v and any("B" in x.order_ids for x in v) and any({"A", "B"} <= set(x.order_ids) for x in v)
