@@ -93,7 +93,7 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
     { id: "#", head: "#", cell: (v) => v.rank, cls: () => "strong" },
     { id: "zlecenia", head: "Zlecenia", cell: (v) => <>{v.manual ? <span title="Wariant zmieniony ręcznie: zostaje w rankingu (także poza pierwszymi pozycjami i gdy jest stratny).">✏️ </span> : null}{v.order_ids.join(" + ")}</>, cls: () => "strong" },
     { id: "liczba", head: "Liczba", title: "Ile zleceń jedzie na naczepie.", all: true, r: true, cell: (v) => v.order_ids.length },
-    { id: "klienci", head: "Zleceniodawcy", cell: (v) => v.clients.join(", ") || "—", skip: (vs) => vs.every((v) => !v.clients.length) },
+    { id: "klienci", head: "Zleceniodawcy", cls: () => "clients-col", tip: (v) => v.clients.join(", "), cell: (v) => v.clients.join(", ") || "—", skip: (vs) => vs.every((v) => !v.clients.length) },
     { id: "szac", head: "Ceny szac.", title: "Zlecenia, których cena jest szacunkowa (oferta bez ceny).", all: true, cell: (v) => v.estimated_ids.join(", ") || "—", skip: (vs) => vs.every((v) => !v.estimated_ids.length) },
     { id: "zysk", head: "Zysk", r: true, cls: (v) => `profit-col ${v.profit < 0 ? "neg" : v.profit > 0 ? "pos" : ""}`,
       cell: (v) => <>{fmtInt(v.profit)}{v.profit_firm != null && <span className={`profit-sub ${v.profit_firm < 0 ? "neg" : ""}`} title="Zysk po odjęciu przychodu z cen szacunkowych (tylko ceny z ofert)">bez szac. {fmtInt(v.profit_firm)}</span>}</> },

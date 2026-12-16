@@ -9,7 +9,7 @@ import { ArrowDownUp, CheckCircle2, ChevronDown, ChevronRight, Columns3, Downloa
 import { api } from "./api";
 import { type DragPayload, dragHandle, getDrag, setDrag, useDrag } from "./dnd";
 import { STATUS_NAMES, type RouteStatus, type TableView } from "./types";
-import { COLS, displayText } from "./columns";
+import { ACTIONS_W, COLS, COL_BY_KEY, DCOLS, GROUPS, type Col, type DCol, displayText } from "./columns";
 import { CellView, heavyHint } from "./Cells";
 import { PopMenu } from "./PopMenu";
 import { parsePlDate, plural } from "./format";
@@ -50,9 +50,10 @@ const sortValue = (row: TRow, key: string, kind: string) => {
 };
 
 /** Gotowe widoki: układ domyślny ma 27 kolumn, więc marża i koszty są za prawą krawędzią - te widoki pokazują tylko to, co dla danego zadania potrzebne. */
-const PRESETS: Record<string, { label: string; show: string[] }> = {      // suma szerokości kolumn musi mieścić się na ekranie ok. 1300 px (test_usability.py)
-  "__preset:marza": { label: "Marża i koszty", show: ["Nr trasy/zlecenia", "Skąd", "Dokąd", "Dni trasy", "Start/Załadunek", "Frachty (€)", "Km", "Marża €/km", "Marża łącznie (€)", "Koszt razem (€)"] },
-  "__preset:platnosci": { label: "Płatności", show: ["Nr trasy/zlecenia", "Zleceniodawca", "Frachty (€)", "Łącznie (€)", "Dyspozytor", "Płatność status", "Termin płatności", "Płatność do"] },
+const PRESETS: Record<string, { label: string; show: string[] }> = {      // identyfikatory = kolumny wyświetlane (DCOLS)
+  "__preset:kompakt": { label: "Kompaktowy (bez płatności i kosztów szczegółowych)", show: DCOLS.filter((d) => !d.detail).map((d) => d.id) },
+  "__preset:marza": { label: "Marża i koszty", show: ["Nr trasy/zlecenia", "Skąd", "Start/Załadunek", "Frachty (€)", "Km", "Marża łącznie (€)", "Koszt razem (€)", "Paliwo (€)", "Prom/tunel (€)"] },
+  "__preset:platnosci": { label: "Płatności", show: ["Nr trasy/zlecenia", "Zleceniodawca", "Dyspozytor", "Frachty (€)", "Łącznie (€)", "Płatność status"] },
 };
 const isPreset = (name: string) => name in PRESETS;
 
@@ -86,6 +87,37 @@ interface SectionProps extends Pick<Props, "onOpen" | "rowMenu" | "rowAction" | 
   status: RouteStatus; rows: TRow[]; shared: Shared; open: boolean; onToggleOpen: () => void; colCount: number;
   menu: { id: string; el: HTMLElement } | null; setMenu: (m: { id: string; el: HTMLElement } | null) => void; closeMenu: () => void;
   register: (status: RouteStatus, table: Table<TRow>) => void;
+}
+
+/** Czy wartość ma być pokazana w komórce wielowierszowej danego wiersza (puste i nieedytowalne wartości nie zajmują miejsca). */
+function partShown(col: Col, t: TRow, primary: boolean): boolean {
+  if (t.kind === "variant" && !t.variant?.loaded) return primary;                       // arkusz wariantu jeszcze się liczy: jedno „…”
+  if (col.kind === "check" || col.key === "Dyspozytor" || col.kind === "pay" || col.kind === "term") return t.kind === "order";
+  if (col.kind === "driver") return t.kind === "route";
+  const v = t.cells[col.key];
+  const editable = t.kind === "order" && !!(col.edit || col.data);
+  return editable || primary || (v !== null && v !== undefined && v !== "");
+}
+
+/** Komórka tabeli: jedna lub kilka powiązanych wartości jedna pod drugą (np. fracht / dodatkowe / anulowanie); każda zachowuje własną edycję w komórce. */
+function StackCell({ dcol, row }: { dcol: DCol; row: TRow }) {
+  if (dcol.parts.length === 1) return <CellView col={COL_BY_KEY[dcol.parts[0]!]!} row={row} />;
+  const lines = dcol.parts.map((key, i) => ({ col: COL_BY_KEY[key]!, primary: i === 0 })).filter(({ col, primary }) => partShown(col, row, primary));
+  if (!lines.length) return <span className="muted">—</span>;
+  return (
+    <div className={`stack ${dcol.align === "right" ? "r" : ""}`}>
+      {lines.map(({ col, primary }) => {
+        const heavy = heavyHint(row, col);                                              // ciężka oferta: jasna czerwień przy LDM i wadze (nie jest wykluczana)
+        return (
+          <div key={col.key} className={`line k-${col.kind} ${primary ? "main" : "second"} ${heavy ? "heavy-cell" : ""}`}>
+            {col.pfx && <span className={`pfx ${col.pfx === "▲" ? "pfx-l" : col.pfx === "▼" ? "pfx-u" : ""}`}>{col.pfx}</span>}
+            <CellView col={col} row={row} />
+            {col.sub && <span className="sfx">{col.sub}</span>}
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 /** Jedna grupa tras (robocze / w trakcie / zakończone): własna tabela react-table na wspólnych kolumnach i filtrach, własne stronicowanie i rozwinięcia. */
@@ -170,26 +202,29 @@ function Section(p: SectionProps) {
                     onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOverRow((o) => (o === row.id ? null : o)); }}
                     onDrop={(e) => { if (accepts(t)) { e.preventDefault(); dropOn(t); } }}>
                   {row.getVisibleCells().map((cell) => {
-                    const col = cell.column.columnDef.meta as typeof COLS[number];
-                    const first = cell.column.id === COLS[0].key;
-                    const heavy = heavyHint(t, col);                                       // ciężka oferta: jasna czerwień przy LDM i wadze (nie jest wykluczana)
+                    const dcol = cell.column.columnDef.meta as DCol;
+                    const first = cell.column.id === DCOLS[0].id;
                     return (
-                      <td key={cell.id} className={`${first ? "sticky-l" : ""} ${col.align === "right" ? "r" : ""} ${heavy ? "heavy-cell" : ""}`}>
-                        {first && row.depth > 0 && <span className="indent" style={{ width: row.depth * 14 }} />}
-                        {first && p.dnd && (gripOrder || (t.kind === "route" && canReorder)) && (
-                          <span className="grip" {...dragHandle(isOrder ? { t: "order", routeId: t.route.route_id, variantId: t.route.variant_id, orderId: t.orderId! } : { t: "route", routeId: t.route.route_id },
-                                                                isOrder ? `Zlecenie ${t.orderId}` : `Trasa ${t.route.code}`)}
-                                title={isOrder ? "Przeciągnij na inną trasę, aby przenieść zlecenie" : "Przeciągnij na inną trasę, aby zmienić kolejność tras"}
-                                aria-label={isOrder ? `Przeciągnij zlecenie ${t.orderId}` : `Przeciągnij trasę ${t.route.code}`}><GripVertical size={14} /></span>
-                        )}
-                        {first && !isOrder && (
-                          <button className="chev" onClick={() => toggleRow(t.id, isOpen)} disabled={!row.getCanExpand()}
-                                  aria-label={`${isOpen ? "Zwiń" : "Rozwiń"} ${isVariant ? `zlecenia wariantu ${t.variant!.label}` : status === "draft" ? `warianty trasy ${t.route.code}` : `zlecenia trasy ${t.route.code}`}`} aria-expanded={isOpen}>
-                            {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                          </button>
-                        )}
-                        {first && isOrder && <span className="tree-line" />}
-                        <span className={first ? "first-cell" : ""}><CellView col={col} row={t} /></span>
+                      <td key={cell.id} className={`${first ? "sticky-l" : ""} ${dcol.align === "right" ? "r" : ""} g-${dcol.group}`}>
+                        {first ? (
+                          <div className="first-wrap">
+                            {first && row.depth > 0 && <span className="indent" style={{ width: row.depth * 12 }} />}
+                            {first && p.dnd && (gripOrder || (t.kind === "route" && canReorder)) && (
+                              <span className="grip" {...dragHandle(isOrder ? { t: "order", routeId: t.route.route_id, variantId: t.route.variant_id, orderId: t.orderId! } : { t: "route", routeId: t.route.route_id },
+                                                                    isOrder ? `Zlecenie ${t.orderId}` : `Trasa ${t.route.code}`)}
+                                    title={isOrder ? "Przeciągnij na inną trasę, aby przenieść zlecenie" : "Przeciągnij na inną trasę, aby zmienić kolejność tras"}
+                                    aria-label={isOrder ? `Przeciągnij zlecenie ${t.orderId}` : `Przeciągnij trasę ${t.route.code}`}><GripVertical size={14} /></span>
+                            )}
+                            {first && !isOrder && (
+                              <button className="chev" onClick={() => toggleRow(t.id, isOpen)} disabled={!row.getCanExpand()}
+                                      aria-label={`${isOpen ? "Zwiń" : "Rozwiń"} ${isVariant ? `zlecenia wariantu ${t.variant!.label}` : status === "draft" ? `warianty trasy ${t.route.code}` : `zlecenia trasy ${t.route.code}`}`} aria-expanded={isOpen}>
+                                {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                              </button>
+                            )}
+                            {first && isOrder && <span className="tree-line" />}
+                            <span className="first-cell"><StackCell dcol={dcol} row={t} /></span>
+                          </div>
+                        ) : <span className="stack-cell"><StackCell dcol={dcol} row={t} /></span>}
                       </td>
                     );
                   })}
@@ -246,13 +281,13 @@ export function RoutesTable({ sections, onOpen, rowMenu, rowAction, variants, on
   const [filters, setFilters] = useState<ColumnFiltersState>([]);
   const [toggled, setToggled] = useState<Record<string, boolean>>({});          // ręczne rozwinięcia i zwinięcia wierszy (reszta wg ``defaultExpanded``)
   const [pageSize, setPageSize] = useState(25);
-  const [visibility, setVisibility] = useState<VisibilityState>({});        // domyślnie wszystkie kolumny arkusza
+  const [visibility, setVisibility] = useState<VisibilityState>(() => (window.innerWidth < 1500 ? Object.fromEntries(DCOLS.filter((d) => d.detail).map((d) => [d.id, false])) : {}));        // wąskie okno: bez szczegółów kosztów (cała tabela mieści się bez przewijania)
   const [collapsed, toggleSection] = useCollapsed();
   const [colAnchor, setColAnchor] = useState<HTMLElement | null>(null);       // menu „Kolumny” i „Eksport” (kotwica = przycisk)
   const [expAnchor, setExpAnchor] = useState<HTMLElement | null>(null);
   const closeCol = useCallback(() => setColAnchor(null), []);
   const closeExp = useCallback(() => setExpAnchor(null), []);
-  const [viewName, setViewName] = useState("");
+  const [viewName, setViewName] = useState(() => (window.innerWidth < 1500 ? "__preset:kompakt" : ""));
   const qc = useQueryClient();
   const views = useQuery({ queryKey: ["views"], queryFn: api.views });
   const [defaultApplied, setDefaultApplied] = useState(false);
@@ -280,13 +315,13 @@ export function RoutesTable({ sections, onOpen, rowMenu, rowAction, variants, on
   const [overNew, setOverNew] = useState(false);
   const drag = useDrag();
 
-  const columns = useMemo<ColumnDef<TRow>[]>(() => COLS.map((c) => ({
-    id: c.key,
-    header: c.label,
-    accessorFn: (r) => sortValue(r, c.key, c.kind),
-    filterFn: (r, _id, value: string) => displayText(r.original.cells[c.key]).toLowerCase().includes(String(value).toLowerCase()),
-    size: c.width,
-    meta: c,
+  const columns = useMemo<ColumnDef<TRow>[]>(() => DCOLS.map((d) => ({
+    id: d.id,
+    header: d.label,
+    accessorFn: (r) => sortValue(r, d.id, COL_BY_KEY[d.id]!.kind),
+    filterFn: (r, _id, value: string) => d.parts.map((k) => displayText(r.original.cells[k])).join(" ").toLowerCase().includes(String(value).toLowerCase()),
+    size: d.width,
+    meta: d,
   })), []);
 
   // nagłówek wspólny dla wszystkich sekcji: tabela bez wierszy, ale z tym samym stanem kolumn, sortowania i filtrów
@@ -299,12 +334,12 @@ export function RoutesTable({ sections, onOpen, rowMenu, rowAction, variants, on
   const register = useCallback((s: RouteStatus, t: Table<TRow>) => { tables.current[s] = t; }, []);
 
   const exportCsv = () => {
-    const cols = head.getVisibleLeafColumns();
+    const cols = head.getVisibleLeafColumns().flatMap((c) => (c.columnDef.meta as DCol).parts.map((k) => ({ id: k, label: COL_BY_KEY[k]!.label })));
     const esc = (v: unknown) => {
       const t = typeof v === "number" ? String(v).replace(".", ",") : v === null || v === undefined ? "" : typeof v === "boolean" ? (v ? "TAK" : "") : String(v);
       return /[;"\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
     };
-    const lines = [([...cols.map((c) => (c.columnDef.meta as typeof COLS[number]).label), "Status"]).map(esc).join(";")];       // status trasy na końcu: pierwsze kolumny jak dotąd
+    const lines = [([...cols.map((c) => c.label), "Status"]).map(esc).join(";")];       // status trasy na końcu: pierwsze kolumny jak dotąd
     for (const s of sections) {
       const tb = tables.current[s.status];
       if (!tb) continue;
@@ -326,7 +361,7 @@ export function RoutesTable({ sections, onOpen, rowMenu, rowAction, variants, on
   const all = useMemo(() => sections.flatMap((s) => expandable(s.rows)), [sections]);
   const allExpanded = all.length > 0 && all.every((t) => toggled[t.id] ?? defaultExpanded(t));
   const visibleCols = head.getVisibleLeafColumns();
-  const totalWidth = visibleCols.reduce((s, c) => s + c.getSize(), 0) + 132;
+  const totalWidth = visibleCols.reduce((s, c) => s + c.getSize(), 0) + ACTIONS_W;
   const colCount = visibleCols.length + 1;
   const counts = Object.fromEntries(sections.map((s) => [s.status, s.rows.length])) as Record<RouteStatus, number>;
   const shared: Shared = { columns, sorting, filters, visibility, globalFilter, pageSize, toggled, setToggled };
@@ -347,10 +382,10 @@ export function RoutesTable({ sections, onOpen, rowMenu, rowAction, variants, on
                   onChange={(e) => {
                     const name = e.target.value, v = views.data?.find((x) => x.name === name);
                     setViewName(name);
-                    if (isPreset(name)) { setVisibility(Object.fromEntries(COLS.filter((c) => !PRESETS[name]!.show.includes(c.key)).map((c) => [c.key, false]))); setFilters([]); setSorting([]); }
+                    if (isPreset(name)) { setVisibility(Object.fromEntries(DCOLS.filter((d) => !PRESETS[name]!.show.includes(d.id)).map((d) => [d.id, false]))); setFilters([]); setSorting([]); }
                     else if (v) applyView(v.data); else { setVisibility({}); setFilters([]); setSorting([]); }
                   }}>
-            <option value="">— domyślny układ (wszystkie kolumny) —</option>
+            <option value="">— pełny układ (wszystkie kolumny) —</option>
             <optgroup label="Gotowe widoki">{Object.entries(PRESETS).map(([k, pr]) => <option key={k} value={k}>{pr.label}</option>)}</optgroup>
             {!!views.data?.length && <optgroup label="Moje widoki">{views.data.map((v) => <option key={v.name} value={v.name}>{v.is_default ? "★ " : ""}{v.name}</option>)}</optgroup>}
           </select>
@@ -387,7 +422,7 @@ export function RoutesTable({ sections, onOpen, rowMenu, rowAction, variants, on
             <PopMenu anchor={colAnchor} onClose={closeCol} label="Kolumny tabeli">
               {head.getAllLeafColumns().map((c) => (
                 <label key={c.id} className="pop-item">
-                  <input type="checkbox" checked={c.getIsVisible()} disabled={c.id === COLS[0].key} onChange={c.getToggleVisibilityHandler()} /> {(c.columnDef.meta as typeof COLS[number]).label}
+                  <input type="checkbox" checked={c.getIsVisible()} disabled={c.id === COLS[0].key} onChange={c.getToggleVisibilityHandler()} /> {(c.columnDef.meta as DCol).label}
                 </label>
               ))}
             </PopMenu>
@@ -401,20 +436,35 @@ export function RoutesTable({ sections, onOpen, rowMenu, rowAction, variants, on
           <Plus size={15} /> Upuść tutaj, aby utworzyć nową trasę
         </div>
       )}
+      <div className="legend-rows small" aria-label="Poziomy tabeli">
+        <span><i className="lv lv-route" /> trasa</span><span><i className="lv lv-variant" /> wariant trasy</span><span><i className="lv lv-order" /> zlecenie</span>
+        <span className="muted">Wartości powiązane (np. fracht, dodatkowe, anulowanie) są w jednej komórce jedna pod drugą.</span>
+      </div>
       <div className="table-scroll">
-        <table className="grid" style={{ width: totalWidth }}>
+        <table className="grid" style={{ width: "100%", minWidth: totalWidth }}>
+          <colgroup>
+            {visibleCols.map((c) => <col key={c.id} style={{ width: c.getSize() }} />)}
+            <col style={{ width: ACTIONS_W }} />
+          </colgroup>
           <thead>
+            <tr className="h-groups" aria-hidden="true">
+              {(() => {
+                const bands: { g: DCol["group"]; n: number }[] = [];
+                for (const c of visibleCols) { const g = (c.columnDef.meta as DCol).group; if (bands.length && bands[bands.length - 1]!.g === g) bands[bands.length - 1]!.n += 1; else bands.push({ g, n: 1 }); }
+                return bands.map((x, i) => <th key={i} colSpan={x.n} className={`grp g-${x.g}`}>{GROUPS[x.g]}</th>);
+              })()}
+              <th className="grp sticky-r" />
+            </tr>
             <tr className="h-labels">
               {head.getHeaderGroups()[0].headers.map((h) => {
-                const col = h.column.columnDef.meta as typeof COLS[number];
+                const col = h.column.columnDef.meta as DCol;
                 const sorted = h.column.getIsSorted();
-                // <wbr> po „/" pozwala zawinąć długie nagłówki (START/ZAŁADUNEK) zamiast je uciąć; klik w nagłówek = sortowanie
-                return <th key={h.id} style={{ width: h.getSize() }} onClick={h.column.getToggleSortingHandler()} title={col.hint ? `${col.hint}\n\nKliknij, aby sortować` : "Kliknij, aby sortować"}
-                           className={`${h.id === COLS[0].key ? "sticky-l" : ""} ${col.align === "right" ? "r" : ""} sortable`}>
-                  {col.label.split("/").map((part, i, a) => <Fragment key={i}>{part}{i < a.length - 1 && <>/<wbr /></>}</Fragment>)}
+                return <th key={h.id} onClick={h.column.getToggleSortingHandler()} title={col.hint ? `${col.hint}\n\nKliknij, aby sortować` : "Kliknij, aby sortować"}
+                           className={`${h.id === COLS[0].key ? "sticky-l" : ""} ${col.align === "right" ? "r" : ""} g-${col.group} sortable`}>
+                  {col.label}
                   {sorted && <span className="sort-ind">{sorted === "asc" ? " ▲" : " ▼"}</span>}</th>;
               })}
-              <th className="sticky-r actions-h" style={{ width: 132 }} />
+              <th className="sticky-r actions-h" />
             </tr>
             <tr className="h-filters">
               {head.getHeaderGroups()[0].headers.map((h) => (

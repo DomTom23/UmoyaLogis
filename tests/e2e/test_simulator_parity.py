@@ -53,10 +53,10 @@ def test_ranking_filters_columns_steps_and_detail_messages(make_stack, page):
     page.get_by_label("Zdejmij filtr Kaspeda sp. z o.o.").click()
     assert rows.count() == n_all
     # kolumny: domyślnie najważniejsze, po przełączeniu wszystkie
-    heads = lambda: [h.inner_text().strip() for h in page.locator(".ranking thead th").all()]
-    assert "Trasa" in heads() and "Zakończenie" in heads() and "Liczba" not in heads()
+    heads = lambda: [h.inner_text().strip().casefold() for h in page.locator(".ranking thead th").all()]      # nagłówki są wyświetlane wielkimi literami (CSS)
+    assert "trasa" in heads() and "zakończenie" in heads() and "liczba" not in heads()
     page.get_by_label("Pokaż wszystkie kolumny tabeli").check()
-    assert "Liczba" in heads() and "Ładunek (t)" in heads()
+    assert "liczba" in heads() and "ładunek (t)" in heads()
     # szczegóły: koszty, harmonogram, trasa po drogach i tabela „krok po kroku”
     rows.first.click()
     page.wait_for_selector(".sim-detail .leaflet-container")

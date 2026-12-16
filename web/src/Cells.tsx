@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Star } from "lucide-react";
 import { PaidEditor } from "./PaidEditor";
@@ -61,13 +61,13 @@ function CheckCell({ value, onChange }: { value: boolean; onChange: (b: boolean)
 }
 
 /** Lista rozwijana widoczna w komórce (status płatności, termin płatności) - zmiana zapisuje się od razu. */
-function SelectCell({ value, options, className, onChange }: {
-  value: string; options: { value: string; label: string }[]; className?: string; onChange: (v: string) => void;
+function SelectCell({ value, options, className, onChange, title }: {
+  value: string; options: { value: string; label: string }[]; className?: string; onChange: (v: string) => void; title?: string;
 }) {
   const [v, setV] = useState(value);
   useEffect(() => { setV(value); }, [value]);
   return (
-    <select className={`cell-select ${className ?? ""}`} value={v} onChange={(e) => { setV(e.target.value); onChange(e.target.value); }}>
+    <select className={`cell-select ${className ?? ""}`} value={v} title={title} onChange={(e) => { setV(e.target.value); onChange(e.target.value); }}>
       {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
     </select>
   );
@@ -87,7 +87,7 @@ function PaidCell({ row }: { row: TRow }) {
     <>
       <button ref={btn} className="paid-btn" onClick={() => setOpen(!open)} title="Płatne odcinki trasy: prom, pociąg, tunel, inne">
         <span>{typeof total === "number" ? fmtMoney(total) : "—"}</span>
-        <small>{n ? `${n} odc.` : "wybierz"}</small><ChevronDown size={14} />
+        {n > 0 && <small>{n} odc.</small>}<ChevronDown size={13} />
       </button>
       {open && rect && createPortal(
         <div className="paid-pop-shade" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
@@ -137,7 +137,8 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
   }
   if (isOrder && col.kind === "term") {
     const options = [{ value: "", label: "— wybierz —" }, ...ctx.config.pay_terms.map((d) => ({ value: String(d), label: `${d} dni` }))];
-    return <SelectCell value={v ? String(v).split(" ")[0] : ""} options={options}
+    const due = row.cells["Płatność do"];
+    return <SelectCell value={v ? String(v).split(" ")[0] : ""} options={options} title={due ? `Termin płatności - płatność do ${due}` : "Termin płatności"}
                        onChange={(x) => ctx.onEdit(row, "pay_term_days", x === "" ? null : Number(x))} />;
   }
   if (isOrder && col.field === "dispatcher") {
@@ -177,7 +178,10 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
     node = typeof v === "number"
       ? <span className={v >= 0 ? "pos" : "neg"}>{fmtMoney(v)}</span> : <span className="muted">—</span>;
   } else if (col.kind === "term") node = v ? displayText(v) : <span className="muted">—</span>;
-  else node = displayText(v) || <span className="muted">—</span>;
+  else if (col.kind !== "money" && col.kind !== "pay" && col.kind !== "person") {      // kwoty zostają sformatowane (fmtMoney)
+    const txt = displayText(v);
+    node = !txt ? <span className="muted">—</span> : col.key === "Zleceniodawca" ? <span className="clamp2" title={txt}>{txt}</span> : txt;     // długa nazwa firmy: najwyżej 2 wiersze, całość w podpowiedzi
+  }
 
   if (isOrder && col.data && !readOnly) {                                          // liczba lub data zlecenia: edycja w komórce, zapis i przeliczenie trasy od razu
     const o = orderOf(row);
@@ -250,6 +254,9 @@ function VariantName({ variantId, label, editable, className }: { variantId: num
                 onKeyDown={(e) => { if (e.key === "Enter") done(true); if (e.key === "Escape") { e.stopPropagation(); done(false); } }} />;
 }
 
+/** Tekst, który w wąskiej kolumnie można złamać po „-” i „/” (numery tras i zleceń); w DOM zostaje bez zmian (<wbr>). */
+const Breakable = ({ text }: { text: string }) => <>{text.split(/(?<=[-/])/).map((p, i) => <Fragment key={i}>{i > 0 && <wbr />}{p}</Fragment>)}</>;
+
 const dateOnly = (iso: string | null | undefined) => (iso ? iso.slice(0, 10).split("-").reverse().join(".") : "");
 
 /** Pierwsza kolumna: trasa (numer, wariant i status), wariant trasy roboczej (gwiazdka = wybrany, nazwa do edycji) albo zlecenie ("z oferty …"). */
@@ -261,7 +268,7 @@ function CodeCell({ row }: { row: TRow }) {
       <div className="code-child">
         <span className="dot" style={{ background: DOTS[(row.index ?? 0) % DOTS.length] }} />
         <div>
-          <a className="link" onClick={() => ctx.onOpenRoute(row)}>{code}</a>
+          <a className="link" onClick={() => ctx.onOpenRoute(row)}><Breakable text={code} /></a>
           <div className="small muted">z oferty {row.orderId}</div>
         </div>
       </div>
@@ -285,7 +292,7 @@ function CodeCell({ row }: { row: TRow }) {
   const n = r.variants.length;
   return (
     <div>
-      <a className="link strong" onClick={() => ctx.onOpenRoute(row)}>{code}</a>
+      <a className="link strong" onClick={() => ctx.onOpenRoute(row)}><Breakable text={code} /></a>
       <div className="route-sub">
         {row.status === "draft"
           ? <span className="small muted" title="Warianty rozwiniesz strzałką - tam zmienisz nazwy i porównasz warianty">{n} {plural(n, "wariant", "warianty", "wariantów")}</span>
