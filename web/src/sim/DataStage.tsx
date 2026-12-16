@@ -62,13 +62,26 @@ export function DataStage({ settings, busy, hasData, report, onChangeImport, onS
         <button className="btn" disabled={busy} onClick={async () => setText(await onExample())}><ClipboardPaste size={16} /> Wczytaj przykład</button>
         <button className="btn" disabled={busy || (!hasData && nothing)} onClick={() => { onClear(); setText(""); setFiles([]); }}><Trash2 size={16} /> Wyczyść</button>
       </div>
+      {!hasData && !report && (
+        <details className="card sim-fold how-it-works" open>
+          <summary>Jak to działa</summary>
+          <div className="sim-fold-body"><ol className="small">
+            <li><b>Wklej oferty</b> z giełdy (lub kliknij „Wczytaj przykład”) i naciśnij <b>Szukaj doładunków</b>.</li>
+            <li><b>Sprawdź zlecenia</b> - popraw błędy, uzupełnij brakujące ceny. Poprawki zapisują się w bazie zleceń.</li>
+            <li><b>Podaj start pojazdu</b> (kod pocztowy) i ewentualne <b>punkty dodatkowe</b> - lub pomiń (na górze zakładki „Warianty”).</li>
+            <li><b>Wybierz wariant</b> z listy najlepszych doładunków: jego trasa jest na mapie niebieska, pozostałe szare. Dopracuj ją, przeciągając fragment linii - koszty przeliczą się same.</li>
+          </ol></div>
+        </details>
+      )}
       {report && (
         <div className="sim-report">
           {report.errors.map((e, i) => <div key={i} className="alert warn">{e}</div>)}
           {report.empty && <div className="alert warn">{report.empty}</div>}
           {report.report.map((r, i) => (
             <div key={i} className={`alert ${r.found ? "ok" : "warn"}`}>
-              <b>{r.name}</b>: {r.empty ? "pusty" : `rozpoznano ${r.found} ofert`}{r.found && r.kept < r.found ? `, po usunięciu powtórzeń ${r.kept}` : ""}.
+              <b>{r.name}</b>: {r.empty ? "pusty" : `rozpoznano ${r.found} ofert`}{r.found && r.kept < r.found ? ` (w tym ${r.found - r.kept} powtórzeń z innych źródeł pominięto, zostało ${r.kept})` : ""}.
+              {!r.empty && r.found === 0 && <> Potrzebne są kraj i kod pocztowy załadunku oraz rozładunku każdej oferty (np. „DE 20095 Hamburg”); w arkuszu pomagają nagłówki kolumn
+                (Kraj zał., Kod zał., Kraj rozł., Kod rozł., Data, Waga, LDM, Cena).</>}
             </div>
           ))}
           {report.note && <div className="alert info">{report.note}</div>}

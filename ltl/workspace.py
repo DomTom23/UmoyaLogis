@@ -18,7 +18,7 @@ from .geo import ROAD_FACTOR, haversine_km
 from .optimizer import Stop, Variant
 
 ORDER_FIELDS = (
-    "id", "client", "source", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city",
+    "id", "uid", "client", "source", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city",
     "start_lat", "start_lon", "end_lat", "end_lon", "load_date", "unload_date",
     "load_from", "load_to", "unload_from", "unload_to", "weight_t", "ldm", "price_eur", "distance_km",
     "load_type", "description", "note", "dispatcher", "pay_status", "pay_term_days", "extra_pay_eur", "cancelled",
@@ -26,7 +26,7 @@ ORDER_FIELDS = (
     "pool_fmt")                                                # format ustawień, z którego listy zleceń (pula Symulatora) pochodzi zlecenie; puste = wpisane ręcznie
 PAY_STATUSES = ("nieopłacone", "opłacone", "przeterminowane")
 PAY_TERMS = (7, 15, 21, 30, 40, 45, 60)
-TEXT_FIELDS = ("dispatcher", "pay_status", "id", "client", "source", "start_country", "start_postal", "start_city", "end_country", "end_postal",
+TEXT_FIELDS = ("dispatcher", "pay_status", "id", "uid", "client", "source", "start_country", "start_postal", "start_city", "end_country", "end_postal",
                "end_city", "load_type", "description", "note", "price_note", "price_rule", "pool_fmt")
 BOOL_FIELDS = ("cancelled", "price_estimated")
 DATE_FIELDS = ("load_date", "unload_date")
@@ -219,7 +219,7 @@ def move_stop(plan: dict, index: int, delta: int) -> None:
 
 EDITABLE_ORDER_FIELDS = tuple(f for f in ORDER_FIELDS if f not in
                               ("start_lat", "start_lon", "end_lat", "end_lon", "load_from", "load_to", "unload_from",
-                               "unload_to", "source", "description", "load_type", "distance_km", "price_estimated", "price_note", "price_rule", "pool_fmt"))
+                               "unload_to", "source", "description", "load_type", "distance_km", "price_estimated", "price_note", "price_rule", "pool_fmt", "uid"))
 
 
 def orders_differ(plan: dict, rows: list[dict]) -> bool:

@@ -6,6 +6,7 @@ import { fmtDec1, fmtInt, heavyTitle, plural } from "../format";
 import { PlaceEditor } from "../PlaceEditor";
 import { AddOrderDialog } from "./AddOrderDialog";
 import { downloadCsv } from "./csv";
+import { NumCell, TextCell, WindowCell } from "./cells";
 import { codeMatch, parseCodes } from "./filters";
 import type { AnalyzeResult, SimOrder, Unlocated } from "./types";
 
@@ -24,29 +25,6 @@ const sortVal = (o: SimOrder, k: SortKey): string | number | null => {
   }
 };
 const place = (c: string, p: string, city: string) => <span className="chip-place"><b>{c}</b><span>{p}{city ? ` ${city}` : ""}</span></span>;
-const windowText = (a: unknown, b: unknown) => (a ? `${String(a).slice(8, 10)}.${String(a).slice(5, 7)} ${String(a).slice(11, 16)} – ${b ? `${String(b).slice(8, 10)}.${String(b).slice(5, 7)} ${String(b).slice(11, 16)}` : "…"}` : "—");
-
-/** Komórka liczbowa do poprawienia: zmiana zatwierdza się po wyjściu z pola i uruchamia nową kwalifikację. */
-function NumCell({ value, onCommit, label }: { value: number | null | undefined; onCommit: (v: number | null) => void; label: string }) {
-  const [text, setText] = useState<string | null>(null);
-  const shown = text ?? (value === null || value === undefined ? "" : String(value));
-  const commit = () => {
-    if (text === null) return;
-    const n = text.trim() === "" ? null : Number(text.replace(",", "."));
-    setText(null);
-    if (n === null || Number.isFinite(n)) { if (n !== (value ?? null)) onCommit(n); }
-  };
-  return <input className="cell-num" inputMode="decimal" value={shown} aria-label={label}
-                onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />;
-}
-
-/** Komórka tekstowa (zleceniodawca): zmiana zatwierdza się po wyjściu z pola. */
-function TextCell({ value, onCommit, label }: { value: string; onCommit: (v: string) => void; label: string }) {
-  const [text, setText] = useState<string | null>(null);
-  const commit = () => { if (text !== null && text !== value) onCommit(text.trim()); setText(null); };
-  return <input className="cell-text" value={text ?? value} aria-label={label} title={value || undefined} placeholder="—" onChange={(e) => setText(e.target.value)} onBlur={commit}
-                onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />;
-}
 
 /** Kody bez dokładnej lokalizacji: lista, ponowna próba i ręczne podanie współrzędnych (zapamiętywane na stałe). */
 function UnlocatedPanel({ codes, onRetry, onSaved, notify }: { codes: Unlocated[]; onRetry: () => void; onSaved: () => void; notify: Notify }) {
@@ -80,11 +58,11 @@ function UnlocatedPanel({ codes, onRetry, onSaved, notify }: { codes: Unlocated[
   );
 }
 
-export function OrdersStage({ result, loading, removed, source, fxNotice, tpl, onReparse, onEdit, onEditMany, onRemove, onRestore, onAdd, onSaveTable, onRetryGeo, onTranseu, notify }: {
+export function OrdersStage({ result, loading, removed, source, fxNotice, tpl, onReparse, onEdit, onEditMany, onRemove, onRestore, onAdd, onSaveTable, onRetryGeo, onTranseu, onNext, notify }: {
   result: AnalyzeResult | undefined; loading: boolean; removed: string[]; source: string; tpl?: number;
   fxNotice: string; onReparse: (() => void) | null;
   onEdit: (id: string, field: string, value: number | string | null) => void; onEditMany: (id: string, patch: Record<string, string | number | null>) => void; onRemove: (id: string) => void; onRestore: () => void;
-  onAdd: (o: Partial<SimOrder>) => void; onSaveTable: (name: string, overwrite: boolean) => Promise<void>; onRetryGeo: () => void; onTranseu: (orders: SimOrder[]) => void; notify: Notify;
+  onAdd: (o: Partial<SimOrder>) => void; onSaveTable: (name: string, overwrite: boolean) => Promise<void>; onRetryGeo: () => void; onTranseu: (orders: SimOrder[]) => void; onNext: () => void; notify: Notify;
 }) {
   const [q, setQ] = useState("");
   const [show, setShow] = useState<"all" | "used" | "excluded">("all");
@@ -211,16 +189,19 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, tpl, o
         <div className="table-scroll">
           <table className="grid sim-grid">
             <thead><tr>
-              {head("id", "Nr")}{head("client", "Zleceniodawca")}{head("from", "Załadunek")}{head("to", "Rozładunek")}{head("load_date", "Data")}
+              {head("id", "Nr")}<th title="Giełda, z której pochodzi oferta (Timocom, Trans.eu), albo „Ręcznie”.">Źródło</th><th title="FTL = cały pojazd, LTL = ładunek częściowy. Typ można zmienić - FTL trafia do osobnego rankingu.">Typ</th>{head("client", "Zleceniodawca")}{head("from", "Załadunek")}{head("to", "Rozładunek")}{head("load_date", "Data")}
               {head("ldm", "LDM", "r")}{head("weight_t", "Waga t", "r")}{head("dist", "Km", "r")}{head("price_eur", "Cena oferty", "r")}
               {head("used", "Cena użyta", "r")}{head("profit", "Zysk samodz.", "r")}<th>Status</th>
-              {details && <><th>Okno załadunku</th><th>Okno rozładunku</th><th>Pojazdy</th><th>Nadwozie</th><th>Dodatki</th><th>Opis oferty</th><th>Uwagi</th></>}<th />
+              {details && <><th>Okno załadunku (od – do)</th><th>Okno rozładunku (od – do)</th><th>Pojazdy</th><th>Nadwozie</th><th>Dodatki</th><th>Opis oferty</th><th>Uwagi</th></>}<th />
             </tr></thead>
             <tbody>
               {rows.slice(0, limit).map((o) => (
                 <tr key={o.id} className={o.exclusion ? "excluded" : ""}>
-                  <td className="strong">{o.id}{o.load_type === "FTL" && <span className="badge ftl">FTL</span>}
+                  <td className="strong">{o.id}
                     {o.dup_also && <div className="dup-also" title="Ta sama oferta jest też na drugiej giełdzie; wykluczono ją jako duplikat (powód widać w jej wierszu), żeby przychód nie liczył się dwa razy.">też: {o.dup_also}</div>}</td>
+                  <td className="small nowrap">{o.source || "—"}</td>
+                  <td><select className="cell-sel" value={o.load_type === "FTL" || o.load_type === "LTL" ? o.load_type : ""} aria-label={`Typ ${o.id}`} onChange={(e) => onEdit(o.id, "load_type", e.target.value)}>
+                    <option value="">—</option><option value="LTL">LTL</option><option value="FTL">FTL</option></select></td>
                   <td><TextCell value={o.client ?? ""} label={`Zleceniodawca ${o.id}`} onCommit={(v) => onEdit(o.id, "client", v)} /></td>
                   <td><PlaceEditor label={`Załadunek ${o.id}`} value={{ country: o.start_country, postal: o.start_postal, city: o.start_city ?? "" }}
                                    onSave={(p) => onEditMany(o.id, { start_country: p.country, start_postal: p.postal, start_city: p.city })}>{place(o.start_country, o.start_postal, o.start_city)}</PlaceEditor></td>
@@ -249,14 +230,18 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, tpl, o
                   <td className={`r ${o.profit_single_eur != null ? (o.profit_single_eur > 0 ? "pos" : "neg") : ""}`}>{o.profit_single_eur != null ? fmtInt(o.profit_single_eur) : "—"}</td>
                   <td className="small">{o.exclusion ? <span className="why" title={o.exclusion}>{o.exclusion}</span> : <span className="used-b">w wyszukiwaniu</span>}</td>
                   {details && <>
-                    <td className="small nowrap">{windowText(o.load_from, o.load_to)}</td><td className="small nowrap">{windowText(o.unload_from, o.unload_to)}</td>
-                    <td className="small">{String(o.vehicles ?? "") || "—"}</td><td className="small">{String(o.body ?? "") || "—"}</td><td className="small">{String(o.extras ?? "") || "—"}</td>
-                    <td className="small desc" title={String(o.description ?? "")}>{String(o.description ?? "") || "—"}</td><td className="small desc" title={o.defaults_used}>{o.defaults_used || "—"}</td></>}
+                    <td className="small nowrap"><WindowCell from={o.load_from} to={o.load_to} label={`Okno załadunku ${o.id}`} onCommit={(a, b) => onEditMany(o.id, { load_from: a, load_to: b })} /></td>
+                    <td className="small nowrap"><WindowCell from={o.unload_from} to={o.unload_to} label={`Okno rozładunku ${o.id}`} onCommit={(a, b) => onEditMany(o.id, { unload_from: a, unload_to: b })} /></td>
+                    <td className="small"><TextCell value={String(o.vehicles ?? "")} label={`Pojazdy ${o.id}`} onCommit={(v) => onEdit(o.id, "vehicles", v)} /></td>
+                    <td className="small"><TextCell value={String(o.body ?? "")} label={`Nadwozie ${o.id}`} onCommit={(v) => onEdit(o.id, "body", v)} /></td>
+                    <td className="small"><TextCell value={String(o.extras ?? "")} label={`Dodatki ${o.id}`} onCommit={(v) => onEdit(o.id, "extras", v)} /></td>
+                    <td className="small desc"><TextCell value={String(o.description ?? "")} label={`Opis oferty ${o.id}`} onCommit={(v) => onEdit(o.id, "description", v)} /></td>
+                    <td className="small desc" title={o.defaults_used}>{o.defaults_used || "—"}</td></>}
                   <td className="actions"><button className="icon-btn sm" title="Znajdź na Trans.eu: kryteria do skopiowania" aria-label={`Znajdź ${o.id} na Trans.eu`} onClick={() => onTranseu([o])}><Search size={14} /></button>
                     <button className="icon-btn sm" title="Usuń z wyszukiwania" aria-label={`Usuń ${o.id} z wyszukiwania`} onClick={() => onRemove(o.id)}><X size={14} /></button></td>
                 </tr>
               ))}
-              {!rows.length && <tr><td colSpan={details ? 20 : 13} className="empty">Brak zleceń spełniających filtr.</td></tr>}
+              {!rows.length && <tr><td colSpan={details ? 22 : 15} className="empty">Brak zleceń spełniających filtr.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -264,6 +249,8 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, tpl, o
           <div className="card-foot"><span className="small muted">Pokazano {limit} z {rows.length} zleceń (filtry i eksport CSV obejmują wszystkie).</span>
             <button className="btn-sm" onClick={() => setLimit((l) => l + PAGE)}>Pokaż więcej</button></div>
         )}
+        <div className="sim-actions next-step"><button className="btn primary" onClick={onNext}>Dalej: najlepsze warianty →</button>
+          <span className="small muted">Start pojazdu i punkty dodatkowe ustawisz na górze zakładki „Warianty” (krok jest opcjonalny).</span></div>
         <div className="sim-actions save-table">
           <label className="field grow-field">Nazwa tabeli (zapisuje tabelę z Twoimi poprawkami; wczytasz ją w zakładce „Dane”)
             <input value={tableName} onChange={(e) => setTableName(e.target.value)} placeholder="np. Tydzień 42 - Francja → UK" aria-label="Nazwa tabeli" /></label>

@@ -16,6 +16,7 @@ from typing import Callable
 import pandas as pd
 
 from . import cargo
+from . import order_db
 from . import quality
 from . import route_sheet as rsh
 from . import runtime
@@ -601,29 +602,35 @@ class WorkspaceService:
             after = {o["id"]: o for o in plan["orders"]}
             changes.extend((before[i], after[i]) for i in before if i in after)
         v = self.edit_variant(variant_id, version, mutate, user, payments_only=done)
-        return v, self._sync_changes(ctx, changes)
+        return v, self._sync_changes(ctx, changes, user, variant_id)
 
     # Pola zlecenia, które są też na liście zleceń (pula „Zlecenia z wyszukiwania” i wczytane oferty Symulatora): edycja ich w Kalkulatorze zapisuje się
     # na stałe także tam. Płatności, dyspozytor, dodatkowe wynagrodzenie, anulowanie i uwaga są tylko w Kalkulatorze.
     LIST_FIELDS = ("client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city",
                    "load_date", "unload_date", "ldm", "weight_t", "price_eur", "distance_km")
 
-    def _sync_changes(self, ctx: WsCtx | None, changes: list[tuple[dict, dict]]) -> dict:
+    def _sync_changes(self, ctx: WsCtx | None, changes: list[tuple[dict, dict]], by: str = "", variant_id: int | None = None) -> dict:
         out = {"pool": False, "workspace": False}
+        db = 0
         for before, after in changes:
-            got = self.sync_order_lists(ctx, before, after)
+            got = self.sync_order_lists(ctx, before, after, by=by, variant_id=variant_id)
             out = {k: out[k] or got.get(k, False) for k in out}
-        return out
+            db += got.get("db", 0)
+        return {**out, "db": db} if db else out                      # "db" = ile kopii zlecenia poprawiono w innych miejscach bazy (tylko gdy coś poprawiono)
 
-    def sync_order_lists(self, ctx: WsCtx | None, before: dict, after: dict, fmt: str | None = None) -> dict:
+    def sync_order_lists(self, ctx: WsCtx | None, before: dict, after: dict, fmt: str | None = None, by: str = "", variant_id: int | None = None) -> dict:
         """Przenosi zmiany wspólnych pól zlecenia (``LIST_FIELDS``) na listę zleceń, z której ono pochodzi: do puli i do stanu roboczego Symulatora.
         Lista = format ustawień zapisany w zleceniu (``pool_fmt``), a dla starszych zleceń bieżący format. Wiersz musi mieć ten sam numer i te same
         kody (sprzed zmiany) - numery zleceń powtarzają się między wczytaniami ofert, więc inne zlecenie o tym numerze zostaje nietknięte.
         Zwraca ``{"pool": bool, "workspace": bool}`` (co zaktualizowano)."""
         changed = [f for f in self.LIST_FIELDS if before.get(f) != after.get(f)]
         list_fmt = after.get("pool_fmt") or before.get("pool_fmt") or fmt or (ctx.fmt if ctx else "")
-        if not changed or not list_fmt:
+        if not changed:
             return {"pool": False, "workspace": False}
+        db = self._propagate_to_db(ctx, before, after, changed, list_fmt, by, variant_id)       # pozostałe kopie zlecenia (historia, tabele, plany, inne formaty)
+        extra = {"db": db} if db else {}
+        if not list_fmt:
+            return {"pool": False, "workspace": False, **extra}
 
         def common(row: dict) -> dict:
             patch = {f: after[f] for f in changed}
@@ -664,12 +671,37 @@ class WorkspaceService:
                 patch["profit_single_eur"] = round(profit(float(price), float(dist), 2, ctx.cost)["profit"], 0) if price and dist else None
             return patch
         return {"pool": self.store.patch_pool_order(list_fmt, after["id"], before, pool_patch),
-                "workspace": self.store.patch_sim_workspace_order(list_fmt, after["id"], before, ws_patch)}
+                "workspace": self.store.patch_sim_workspace_order(list_fmt, after["id"], before, ws_patch), **extra}
+
+    def _propagate_to_db(self, ctx: WsCtx | None, before: dict, after: dict, changed: list[str], list_fmt: str, by: str, variant_id: int | None) -> int:
+        """Jedna baza zleceń: poprawka z Kalkulatora trafia po ``uid`` także do historii ofert, zapisanych tabel, pul i stanów roboczych innych formatów oraz
+        do tego samego zlecenia w innych planach tras roboczych i w trakcie (``ltl.order_db``). Zlecenia bez ``uid`` (starsze, wpisane ręcznie) zostają
+        poprawiane tylko starym sposobem (numer + kody)."""
+        uid = after.get("uid") or before.get("uid")
+        if not uid:
+            return 0
+        coords = {side: (after.get(f"{side}_lat"), after.get(f"{side}_lon")) for side in ("start", "end")
+                  if f"{side}_country" in changed or f"{side}_postal" in changed}
+        res = order_db.propagate(self.store, uid, {f: after[f] for f in changed}, origin="calc", by=by, before=before, coords=coords,
+                                 t_per_ldm=ctx.cargo.t_per_ldm if ctx else None, skip_pool=list_fmt or None, skip_ws=list_fmt or None,
+                                 skip_variant=variant_id)
+        return sum(res.values())
+
+    def edit_order_db(self, ctx: WsCtx, uid: str, fields: dict, origin: str, by: str = "") -> dict:
+        """Jedna baza zleceń (``ltl.order_db``): poprawka zlecenia ``uid`` wchodzi do historii ofert, zapisanych tabel, pul, stanów roboczych i planów tras.
+        ``origin`` = ``sim`` (tabele Symulatora: ich własny stan roboczy i pula zmieniają się po stronie przeglądarki / analizy, więc je pomijamy) |
+        ``history`` (historia ofert: nic nie pomijamy). Zwraca liczby zmienionych kopii."""
+        if origin not in ("sim", "history", "calc"):
+            raise ValueError("Nieznane źródło poprawki.")
+        skip = ctx.fmt if origin == "sim" else None
+        res = order_db.propagate(self.store, uid, fields, origin=origin, by=by, geocode=ctx.geocode, t_per_ldm=ctx.cargo.t_per_ldm,
+                                 skip_pool=skip, skip_ws=skip)
+        return {"updated": res, "total": sum(res.values())}
 
     POOL_EDIT_FIELDS = ("client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city",
                         "load_date", "unload_date", "ldm", "weight_t", "price_eur", "distance_km")
 
-    def edit_pool_order(self, ctx: WsCtx, order_id: str, expect: dict, fields: dict) -> dict:
+    def edit_pool_order(self, ctx: WsCtx, order_id: str, expect: dict, fields: dict, by: str = "") -> dict:
         """Poprawia zlecenie bezpośrednio w tabeli „Zlecenia z wyszukiwania” (pula): zleceniodawca, miejsca, daty, LDM, waga, cena, dystans. Zmiana zapisuje się
         w puli i - tak jak edycja w trasie - na stałe we wczytanych ofertach Symulatora (``sync_order_lists``), więc przetrwa kolejne wyszukiwanie. ``expect`` = kraje
         i kody zlecenia sprzed zmiany (numery zleceń powtarzają się między wczytaniami ofert). Waga większa niż wynika z LDM podnosi LDM (1 LDM = 1,75 t) -
@@ -709,7 +741,7 @@ class WorkspaceService:
             if fixed is not None and abs(fixed - float(after["ldm"] or 0.0)) > 1e-9:
                 result["ldm_recalc"] = {"from": after["ldm"], "to": fixed, "weight_t": after["weight_t"], "t_per_ldm": ctx.cargo.t_per_ldm}
                 after["ldm"] = fixed
-        lists = self.sync_order_lists(ctx, before, after, ctx.fmt)
+        lists = self.sync_order_lists(ctx, before, after, ctx.fmt, by=by)
         fresh = next((r for r in self.store.get_pool(ctx.fmt)[0] if r.get("id") == order_id and Store._codes(r) == Store._codes(after)), None)
         if fresh is None:
             raise ValueError("Nie udało się zapisać zmiany - lista zleceń zmieniła się w międzyczasie. Odśwież listę.")
@@ -1074,7 +1106,7 @@ class WorkspaceService:
             if before is not None and after is not None:
                 changes.append((before, after))
         v = self.edit_variant(variant_id, version, mutate, user)
-        return {"version": v, **result, "lists": self._sync_changes(ctx, changes)}
+        return {"version": v, **result, "lists": self._sync_changes(ctx, changes, user, variant_id)}
 
     def parse_exchange_text(self, ctx: WsCtx, text: str) -> dict:
         """Oferty skopiowane z giełdy (Timocom: wiersze, Trans.eu: bloki i karty) -> pola zlecenia do formularza „Dodaj zlecenie” (bez zapisu).

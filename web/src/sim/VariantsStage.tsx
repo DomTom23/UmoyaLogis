@@ -47,7 +47,7 @@ type Col = { id: string; head: string; title?: string; all?: boolean; r?: boolea
 
 export function VariantsStage({ kind, ranking, meta, loading, error, analysis, aid, banned, removed, origin, onOrigin, returnTo, onReturn, startManual, startAt, onStart, points, onPoints, owned, onOwned,
                                 fixed, fixedApplied, hasManual, onFixed, onRecompute, vias, onVias, onBan, onBanWithOrders, onRemoveOrders, onRestore, onRestoreSome, onSend, onTranseu,
-                                onEdit, notify, tpl }: {
+                                onEdit, onEditOrder, notify, tpl }: {
   kind: "ltl" | "ftl"; ranking: Ranking | undefined; meta: SearchResult | undefined; loading: boolean; error: string;
   analysis: AnalyzeResult | undefined; aid: string | null; banned: string[]; removed: string[]; origin: Origin; onOrigin: (o: Origin) => void;
   returnTo: Origin | null; onReturn: (r: Origin | null) => void;
@@ -56,7 +56,7 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
   vias: Record<string, Via[]>; onVias: (key: string, v: Via[]) => void;
   onBan: (key: string) => void; onBanWithOrders: (key: string, ids: string[]) => void; onRemoveOrders: (ids: string[]) => void; onRestore: () => void;
   onRestoreSome: (orders: string[], variants: string[]) => void; onSend: (v: SimVariant) => void; onTranseu: (orders: SimOrder[]) => void;
-  onEdit: (kind: "ltl" | "ftl", key: string, ids: string[]) => Promise<{ error?: string; key?: string }>; notify: Notify; tpl: number;
+  onEdit: (kind: "ltl" | "ftl", key: string, ids: string[]) => Promise<{ error?: string; key?: string }>; onEditOrder: (id: string, field: string, value: number | string | null) => void; notify: Notify; tpl: number;
 }) {
   const [selKey, setSelKey] = useState<string | null>(null);
   const [view, setView] = useState<RankView>("all");                      // podgląd tabeli: nie zmienia rankingu ani obliczeń
@@ -124,8 +124,8 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
     body = (
       <div className="card"><div className="empty">
         {kind === "ftl" && !meta?.ftl_allowed ? "Wyszukiwanie FTL jest wyłączone w ustawieniach („Zestaw i oferty” → „Łącz też oferty FTL”)."
-          : kind === "ftl" && !meta?.n_ftl ? "Wśród ofert nie ma FTL (typ FTL albo więcej niż 11,9 LDM)."
-          : kind === "ftl" ? "Żaden wariant z FTL nie spełnia warunków. Ceny szacunkowe nie dotyczą FTL, więc oferty FTL bez ceny są pomijane. Sprawdź limit odchylenia i daty."
+          : kind === "ftl" && !(meta?.n_ftl_all ?? meta?.n_ftl) ? "Wśród ofert nie ma FTL (typ FTL albo więcej niż 11,9 LDM)."
+          : kind === "ftl" ? `Znaleziono ${meta?.n_ftl_all ?? meta?.n_ftl} ${plural(meta?.n_ftl_all ?? meta?.n_ftl ?? 0, "ofertę", "oferty", "ofert")} FTL, ale żaden wariant z FTL nie spełnia warunków.${meta?.n_ftl_noprice ? ` ${meta.n_ftl_noprice} z nich nie ma ceny - ceny szacunkowe nie dotyczą FTL, więc takie oferty są pomijane.` : ""} Sprawdź też limit odchylenia, daty załadunku i okna czasowe w ustawieniach.`
           : "Nie znaleziono doładunków spełniających warunki. Potrzeba co najmniej 2 ofert z ceną, a ich trasy muszą mieścić się w limicie odchylenia - spróbuj go zwiększyć w ustawieniach."
             + (meta?.windows ? " Okna czasowe są włączone: warianty muszą mieścić się w terminach z ofert, więc sprawdź datę wyjazdu (oferty z datami w przeszłości się nie zmieszczą), tolerancję spóźnienia albo wyłącz „Uwzględniaj okna czasowe ofert” w ustawieniach." : "")
             + (meta?.forced?.length ? " Masz własny ładunek albo zlecenie posiadane: jest w każdym wariancie, więc sprawdź jego datę odbioru (zlecenia z giełdy muszą mieć załadunek w limicie dni od niej), miejsce zrzutu i LDM." : "")
@@ -194,7 +194,7 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
         {sel && aid && analysis && (
           <VariantDetail v={sel} aid={aid} kind={kind} orders={orders} all={usable} mandatory={meta?.forced ?? []} fixed={fixed} fixedApplied={fixedApplied} onFixed={onFixed}
                          vias={vias[`${kind}:${sel.key}`] ?? []} onVias={(x) => onVias(`${kind}:${sel.key}`, x)} onBan={() => onBan(sel.key)} onBanWithOrders={(ids) => onBanWithOrders(sel.key, ids)}
-                         onRemoveOrders={onRemoveOrders} onSend={() => onSend(sel)} onTranseu={onTranseu} notify={notify} tpl={tpl}
+                         onRemoveOrders={onRemoveOrders} onSend={() => onSend(sel)} onTranseu={onTranseu} onEditOrder={onEditOrder} notify={notify} tpl={tpl}
                          onEdit={async (ids) => { const r = await onEdit(kind, sel.key, ids); if (r.error) return r.error; if (r.key) setSelKey(r.key); return ""; }} />
         )}
       </>

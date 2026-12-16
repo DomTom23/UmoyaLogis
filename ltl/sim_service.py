@@ -30,7 +30,7 @@ from .optimizer import OptimizerParams, Stop, TimeCtx, find_best_combinations
 from .ordertable import filter_orders
 from .ownpoints import build_extra_points, build_owned_orders
 from .pipeline import analyze_orders
-from .parsers import COLUMNS, FX_COLUMNS, reprice_foreign
+from .parsers import COLUMNS, FX_COLUMNS, UID_COLUMN, reprice_foreign
 from .pricing import DEFAULT_RULES, DIRECTION_LABELS, RULE_COLUMNS, ShortRule, frame_to_rules, rules_to_frame
 from .ranking import Ranked, crossing_text, rank_by_real_routes, ranked_to_frame, schedule_text
 from .route_edit import Via, apply_edit, evaluate_route, route_for_variant
@@ -100,7 +100,7 @@ def build_params(values: dict, rules_records: list | None, valhalla_url: str | N
 # ---------------------------------------------------------------- tabela <-> JSON
 def rows_to_frame(rows: list[dict]) -> pd.DataFrame:
     """Wiersze z JSON (daty jako teksty) -> tabela zleceń w układzie ``parsers.COLUMNS``."""
-    df = pd.DataFrame(rows).reindex(columns=COLUMNS + list(FX_COLUMNS))      # kwota i waluta z oferty (do przeliczania po zmianie kursu)
+    df = pd.DataFrame(rows).reindex(columns=COLUMNS + list(FX_COLUMNS) + [UID_COLUMN])      # kwota i waluta z oferty (do przeliczania po zmianie kursu) i stały identyfikator zlecenia
     for c in ("load_date", "unload_date"):
         df[c] = [None if pd.isna(x) else x.date() for x in pd.to_datetime(df[c], errors="coerce", format="ISO8601")]
     return df
@@ -121,6 +121,21 @@ def sanitize_orders(df: pd.DataFrame) -> pd.DataFrame:
     df["weight_t"] = df["weight_t"].clip(lower=0.0, upper=200.0)
     df.loc[(df["distance_km"] <= 0) | (df["distance_km"] > 30000), "distance_km"] = float("nan")
     df.loc[df["price_eur"] > 1e7, "price_eur"] = float("nan")
+    return df
+
+
+def assign_uids(df: pd.DataFrame) -> pd.DataFrame:
+    """Nadaje stały identyfikator (``uid``) zleceniom, które go jeszcze nie mają: odcisk ich wartości z chwili wczytania (ten sam co w historii ofert),
+    a przy ręcznie dodanych - losowy. Raz nadany nie zmienia się przy edycji wartości."""
+    import uuid
+    df = df.copy()
+    if UID_COLUMN not in df.columns:
+        df[UID_COLUMN] = None
+    df[UID_COLUMN] = df[UID_COLUMN].astype(object)                  # pusta kolumna z reindex jest liczbowa (NaN) - tekstów w niej nie da się zapisać
+    blank = df[UID_COLUMN].isna() | (df[UID_COLUMN].astype(str).str.strip() == "")
+    for i in df.index[blank]:
+        r = df.loc[i]
+        df.at[i, UID_COLUMN] = "m" + uuid.uuid4().hex[:15] if str(r.get("source", "")) == "Ręcznie" else Store.order_uid(r)
     return df
 
 
@@ -244,7 +259,7 @@ class SimService:
         flt = dict(clients=f.get("clients") or None, text=f.get("text") or "", from_countries=f.get("from_countries") or None,
                    to_countries=f.get("to_countries") or None, date_from=f.get("date_from") or None, date_to=f.get("date_to") or None,
                    outcome=f.get("outcome") or "")
-        h = filter_orders(self.store.query_history(limit=int(f.get("limit") or 3000), **flt), from_codes=f.get("from_codes") or "",
+        h = filter_orders(self.store.query_history(limit=int(f.get("limit") or 3000), with_uid=True, **flt), from_codes=f.get("from_codes") or "",
                           to_codes=f.get("to_codes") or "")
         priced = h[h.price_eur.notna()]
         per_ldm = (priced.price_eur / priced.ldm.where(priced.ldm > 0)).dropna()
@@ -273,6 +288,33 @@ class SimService:
                 errors.append(f"{c.get('country', '?')} {c.get('postal', '')}: {e}")
         return {"saved": saved, "errors": errors}
 
+    def apply_corrections(self, df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+        """Jedna baza zleceń: oferta, którą ktoś już poprawił (w historii jest ``edited_at``), wraca z poprawionymi wartościami zamiast surowych z giełdy.
+        Rozpoznajemy ją po ``uid`` = odcisk pierwotnej oferty. Zmiana daty unieważnia okno godzinowe z oferty."""
+        if df.empty or UID_COLUMN not in df.columns:
+            return df, 0
+        fixes = self.store.history_corrections(list(df[UID_COLUMN].astype(str)))
+        if not fixes:
+            return df, 0
+        df, n = df.copy(), 0
+        for i in df.index:
+            fix = fixes.get(str(df.at[i, UID_COLUMN]))
+            if not fix:
+                continue
+            for col, val in fix.items():
+                if col in ("load_date", "unload_date"):
+                    val = None if val is None else pd.Timestamp(val).date()
+                if col in ("weight_t", "ldm", "distance_km", "price_eur") and val is None:
+                    val = float("nan")
+                if col in ("load_date", "unload_date") and df.at[i, col] != val:
+                    for w in (("load_from", "load_to") if col == "load_date" else ("unload_from", "unload_to")):
+                        if w in df.columns:
+                            df.at[i, w] = pd.NaT
+                df.at[i, col] = val
+            df.at[i, "defaults_used"] = (str(df.at[i, "defaults_used"] or "") + "; " if df.at[i, "defaults_used"] else "") + "poprawione ręcznie w bazie zleceń"
+            n += 1
+        return df, n
+
     # ------------------------------------------------------------------ krok 1: dane
     def example(self) -> str:
         return SAMPLE_TEXT
@@ -297,7 +339,9 @@ class SimService:
         df, report = parse_sources_report(named, drop_without_price=drop_no_price, pln_per_eur=v["s_pln"],
                                           gbp_eur=v["s_gbp"], chf_eur=v["s_chf"], keep_fx=True, t_per_ldm=p.cargo.t_per_ldm or 1.75,
                                           max_ldm=p.cargo.max_ldm, max_weight_t=p.cargo.max_weight_t)
+        df = assign_uids(df) if not df.empty else df
         recorded = self.store.record_offers(df) if keep_history and not df.empty else None
+        df, n_corrected = self.apply_corrections(df)                       # ta sama oferta poprawiona wcześniej ręcznie wraca z poprawionymi wartościami
         note = ""
         if current:                              # „Dopisz do wczytanych”: nowe oferty łączymy z bieżącą tabelą (razem z poprawkami)
             base = clean_edited(rows_to_frame(current), p.cargo.max_ldm, p.cargo.max_weight_t)
@@ -305,6 +349,8 @@ class SimService:
             note = (f"Dopisano {stat['added']} nowych zleceń do {len(base)} wcześniejszych"
                     + (f" (pominięto {stat['duplicates']} powtórzeń)" if stat["duplicates"] else "") + f". Razem {len(df)}.")
         texts = [{"name": n, "text": t} for n, t in named if isinstance(t, str) and t.strip()]
+        if n_corrected:
+            note = (note + " " if note else "") + f"{n_corrected} {'oferta wróciła' if n_corrected == 1 else 'ofert wróciło'} z poprawionymi wcześniej wartościami (baza zleceń)."
         return {"orders": frame_to_rows(df), "report": report, "errors": errors, "recorded": recorded, "empty": "", "note": note,
                 "sources": texts, "reparsable": all(isinstance(t, str) for _, t in named), "fx": {"pln": v["s_pln"], "gbp": v["s_gbp"], "chf": v["s_chf"]}}
 
@@ -318,6 +364,9 @@ class SimService:
         v = p.values
         frame, repriced, fx_legacy = reprice_foreign(frame, v["s_pln"], v["s_gbp"], v["s_chf"])
         df = sanitize_orders(clean_edited(frame, p.cargo.max_ldm, p.cargo.max_weight_t)) if rows else frame
+        had_uid = set(df.loc[df[UID_COLUMN].notna() & (df[UID_COLUMN].astype(str) != ""), "id"]) if rows and UID_COLUMN in df.columns else set()
+        if rows and not df.empty:
+            df = assign_uids(df)
         if removed:
             df = df[~df["id"].isin(set(removed))].reset_index(drop=True)
         if df.empty:
@@ -357,7 +406,8 @@ class SimService:
                    "est_rules": [{"rule": r or "—", "count": int(n)} for r, n in orders.loc[orders["price_kind"] == "szacunek", "price_rule"].value_counts().items()],
                    "geo_missing": int(geo_stats.get("missing", 0)), "repriced": len(repriced), "fx_legacy": fx_legacy}
         return {"analysis_id": aid, "orders": frame_to_rows(orders.drop(columns=["start_geo", "end_geo"], errors="ignore")),
-                "summary": summary, "repriced": frame_to_rows(pd.DataFrame(repriced)) if repriced else []}
+                "summary": summary, "repriced": frame_to_rows(pd.DataFrame(repriced)) if repriced else [],
+                "new_uids": {str(i): u for i, u in zip(df["id"], df[UID_COLUMN]) if i not in had_uid}}      # uid nadane przy tej analizie (front zapisuje je w stanie roboczym)
 
     def _analysis(self, aid: str) -> dict:
         with self._lock:
@@ -477,6 +527,9 @@ class SimService:
         out["fixed_applied"] = list(fixed_applied)
         out["windows"] = bool(sched.enabled)
         out["n_ftl"] = int(len(ftl_ids))
+        lt = orders["load_type"] if "load_type" in orders.columns else pd.Series([""] * len(orders))
+        out["n_ftl_all"] = int((lt == "FTL").sum())                                              # oferty FTL w tabeli (także te, które nie weszły do wyszukiwania)
+        out["n_ftl_noprice"] = int(((lt == "FTL") & (orders["price_kind"] == "brak")).sum())      # FTL bez ceny: szacunki ich nie dotyczą, więc są pomijane
         out["ftl_allowed"] = bool(p.fleet.allow_ftl)
         out["max_orders"] = int(p.opt.hard_cap_orders)
         out["max_ldm"], out["max_t"] = float(p.cargo.max_ldm), float(p.cargo.max_weight_t)

@@ -184,6 +184,10 @@ export const simApi = {
   deleteTable: (name: string) => req<{ deleted: boolean; tables: SavedTable[] }>("DELETE", `/api/sim/tables/${encodeURIComponent(name)}`),
   historyCount: () => req<{ total: number }>("GET", "/api/sim/history/count"),
   history: (f: Partial<HistoryFilter>) => req<HistoryResult>("POST", "/api/sim/history", f),
+  /** Jedna baza zleceń: poprawka zlecenia po stałym identyfikatorze trafia do historii, zapisanych tabel, pul, stanów roboczych i planów tras (zakończone są zamrożone). */
+  editOrderDb: (uid: string, fields: Record<string, string | number | null>, origin: "sim" | "history", format?: string) =>
+    req<{ updated: { history: number; saved: number; pool: number; workspaces: number; plans: number }; total: number }>("PATCH", `/api/orders/${encodeURIComponent(uid)}`, { fields, origin, format }),
+  orderChanges: (uid: string) => req<{ changes: { ts: string; by: string; origin: string; field: string; old: string | null; new: string | null }[] }>("GET", `/api/orders/${encodeURIComponent(uid)}/changes`),
   updateHistory: (changes: { id: number; realized_price_eur: number | null; outcome: string; note: string }[]) => req<{ updated: number }>("PATCH", "/api/sim/history", { changes }),
   manualCoords: (codes: { country: string; postal: string; lat: number; lon: number }[]) => req<{ saved: number; errors: string[] }>("POST", "/api/sim/geo/manual", { codes }),
   variantMap: (aid: string, kind: string, key: string) => req<SimMapData>("GET", `/api/sim/analysis/${aid}/map` + q({ kind, key })),

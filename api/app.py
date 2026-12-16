@@ -923,11 +923,34 @@ class PoolEdit(BaseModel):
     format: str | None = None
 
 
+class OrderDbEdit(BaseModel):
+    fields: dict
+    origin: str = "sim"                  # skąd poprawka: sim (tabele Symulatora) | history (historia ofert) | calc
+    format: str | None = None            # format, którego pulę i stan roboczy wywołujący zmienił już sam (Symulator)
+
+
+@app.patch("/api/orders/{uid}", dependencies=[Depends(auth)])
+def edit_order_db(uid: str, b: OrderDbEdit, scope: Scope = Depends()):
+    """Jedna baza zleceń: poprawka zlecenia po stałym identyfikatorze trafia do historii ofert, zapisanych tabel, puli i stanów roboczych oraz planów tras
+    roboczych i w trakcie (zakończone są zamrożone). Wywołują ją tabele Symulatora i historia ofert (Kalkulator korzysta z tej samej ścieżki po stronie serwera)."""
+    svc = service()
+    try:
+        return jsonable(svc.edit_order_db(svc.ctx(b.format), uid, b.fields, b.origin, scope.user or "—"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/orders/{uid}/changes", dependencies=[Depends(auth)])
+def order_changes(uid: str):
+    """Dziennik zmian zlecenia: kto, kiedy, skąd i co poprawił."""
+    return {"changes": service().store.order_changes(uid)}
+
+
 @app.patch("/api/pool/orders/{order_id}", dependencies=[Depends(auth)])
-def edit_pool_order(order_id: str, b: PoolEdit):
+def edit_pool_order(order_id: str, b: PoolEdit, scope: Scope = Depends()):
     """Edycja zlecenia bezpośrednio w tabeli „Zlecenia z wyszukiwania”: zapisuje się w puli i we wczytanych ofertach Symulatora."""
     svc = service()
-    return jsonable(svc.edit_pool_order(svc.ctx(b.format), order_id, b.expect, b.fields))
+    return jsonable(svc.edit_pool_order(svc.ctx(b.format), order_id, b.expect, b.fields, scope.user or "—"))
 
 
 class AddOrders(BaseModel):
