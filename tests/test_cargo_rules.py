@@ -341,3 +341,25 @@ def test_owned_orders_are_mandatory_orders_with_defaults_and_warnings():
     assert (a.load_date, a.unload_date) == (date(2026, 12, 16), date(2026, 12, 18)) and a.start_lat == 52.52 and a.end_lon == 2.35
     assert (b.ldm, b.weight_t, b.price_eur, b.client) == (13.6, 24.0, 0.0, "posiadane O2") and "bez ceny" in b.defaults_used
     assert len(notes) == 2 and "O3" in notes[0] and "kod pocztowy" in notes[0] and "nie mieści się" in notes[1]
+
+
+# ------------------------------------------------------------------ duplikaty Timocom / Trans.eu: zostaje tylko oferta z Timocom
+def test_timocom_wins_over_trans_eu_in_duplicates_and_takes_over_a_missing_price():
+    rows = [{"source": "Trans.eu", "price_eur": 1200.0, "client": "", "ldm": 6.0, "weight_t": 8.0},       # Trans.eu z ceną z oferty...
+            {"source": "Timocom", "price_eur": None, "client": "Alfa", "ldm": 6.0, "weight_t": 8.0},       # ...i ten sam ładunek z Timocom bez ceny
+            {"source": "Trans.eu", "price_eur": 900.0, "start_postal": "20095", "end_postal": "69001"},     # inna trasa: bez duplikatu
+            {"source": "Timocom", "price_eur": 700.0, "client": "Beta", "start_postal": "80331", "end_postal": "13001"},
+            {"source": "Trans.eu", "price_eur": 650.0, "start_postal": "80331", "end_postal": "13001"}]    # duplikat Timocom z niższą ceną: zostaje Timocom
+    df = clean_edited(_frame(rows))
+    out, use, _ = analyze_orders(df, DEFAULT_RULES, True, FleetProfile(), DupParams(enabled=True), CostParams(), 0.0, Geo(), cargo=CargoRules())
+    assert use.tolist() == [False, True, True, True, False]                                                  # tylko Timocom z pary; Trans.eu wykluczone jako duplikat
+    assert "duplikat T1" in out.loc[0, "exclusion"] and "duplikat T3" in out.loc[4, "exclusion"]
+    assert out.loc[1, "price_eur"] == 1200.0 and out.loc[1, "price_kind"] == "oferta" and "cena 1200 EUR z duplikatu Trans.eu T0" in out.loc[1, "defaults_used"]   # cena z Trans.eu nie przepadła
+    assert out.loc[3, "price_eur"] == 700.0 and "z duplikatu" not in out.loc[3, "defaults_used"]            # Timocom miał cenę: bez zmian
+    assert out["dup_also"].tolist() == ["", "Trans.eu T0", "", "Trans.eu T4", ""]
+    off, off_use, _ = analyze_orders(df, DEFAULT_RULES, True, FleetProfile(), DupParams(enabled=False), CostParams(), 0.0, Geo(), cargo=CargoRules())
+    assert off_use[0] and off.loc[1, "price_eur"] != 1200.0                                                  # duplikaty wyłączone: żadnych zmian
+    # Timocom wykluczony z innego powodu (nadwozie): wygrywa żywa oferta z Trans.eu
+    rows2 = [{"source": "Timocom", "price_eur": 1000.0, "body": "chłodnia"}, {"source": "Trans.eu", "price_eur": 800.0}]
+    out2, use2, _ = analyze_orders(clean_edited(_frame(rows2)), DEFAULT_RULES, True, FleetProfile(), DupParams(enabled=True), CostParams(), 0.0, Geo(), cargo=CargoRules())
+    assert use2.tolist() == [False, True]

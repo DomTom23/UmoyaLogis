@@ -43,13 +43,53 @@ def add_dup_sources(orders: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def is_timocom(orders: pd.DataFrame) -> pd.Series:
+    src = orders["source"] if "source" in orders.columns else pd.Series("", index=orders.index)
+    return src.fillna("").astype(str).str.lower().str.startswith("timocom")
+
+
 def dup_priority(orders: pd.DataFrame) -> pd.Series:
-    """Która z zduplikowanych ofert zostaje (im wyżej, tym lepsza): oferta niewykluczona > wykluczona; wśród nich **oferta z ceną z giełdy
+    """Która z zduplikowanych ofert zostaje (im wyżej, tym lepsza): oferta niewykluczona > wykluczona; wśród nich **oferta z Timocom wygrywa z Trans.eu**
+    (Timocom podaje zleceniodawcę, a w tabelach ma zostać tylko ono; cenę z duplikatu przejmuje ``adopt_duplicate_prices``); dalej **oferta z ceną z giełdy
     wygrywa z ceną szacunkową** (szacunek to tylko domysł - nie może wyprzeć prawdziwej ceny ani zabrać jej miejsca, a potem sam wypaść
-    przez filtr kosztów); dalej decyduje wyższa cena."""
+    przez filtr kosztów); na końcu decyduje wyższa cena."""
     alive = (orders["exclusion"] == "").astype(float) * 1e10
+    timocom = is_timocom(orders).astype(float) * 5e9
     offered = (orders["price_kind"] == "oferta").astype(float) * 1e9
-    return alive + offered + orders["price_used_eur"].fillna(0.0)
+    return alive + timocom + offered + orders["price_used_eur"].fillna(0.0)
+
+
+def adopt_duplicate_prices(orders: pd.DataFrame, dup_params: DupParams) -> pd.DataFrame:
+    """Oferta z Timocom, która nie ma ceny, dostaje cenę z duplikatu z Trans.eu (ta sama trasa i daty - ten sam ładunek): w tabelach zostaje tylko zlecenie z Timocom,
+    a prawdziwa cena z drugiej giełdy nie przepada (notatka w ``defaults_used``). Robione przed wyceną, więc cena wchodzi do reguł jak każda cena z oferty."""
+    if not dup_params.enabled or orders.empty or "source" not in orders.columns or "price_eur" not in orders.columns:
+        return orders
+    tc = is_timocom(orders)
+    if not tc.any() or tc.all():
+        return orders
+    prio = tc.astype(float)                                              # Timocom jest wzorcem grupy; reszta (Trans.eu) jego duplikatami
+    dups = find_duplicates(orders, prio, dup_params)
+    if not dups:
+        return orders
+    by_id = dict(zip(orders["id"], orders.index))
+    price = pd.to_numeric(orders["price_eur"], errors="coerce")
+    out, notes = orders.copy(), {}
+    for idx, master_id in dups.items():
+        m = by_id.get(master_id)
+        if m is None or not tc.at[m] or tc.at[idx]:
+            continue
+        if (pd.isna(price.at[m]) or price.at[m] <= 0) and pd.notna(price.at[idx]) and price.at[idx] > 0:
+            best = notes.get(m)
+            if best is None or price.at[idx] > best[0]:
+                notes[m] = (float(price.at[idx]), f"{orders.at[idx, 'source']} {orders.at[idx, 'id']}")
+    for m, (value, who) in notes.items():
+        out.at[m, "price_eur"] = value
+        if "defaults_used" in out.columns:
+            old = str(out.at[m, "defaults_used"] or "")
+            out.at[m, "defaults_used"] = (old + ", " if old else "") + f"cena {value:g} EUR z duplikatu {who}"
+        if "status" in out.columns and str(out.at[m, "status"]) == "Do negocjacji":
+            out.at[m, "status"] = "OK"
+    return out
 
 
 def distance_used(orders: pd.DataFrame) -> pd.Series:
@@ -98,6 +138,7 @@ def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet
     if cargo is not None:
         orders = apply_cargo_rules(orders, cargo)
         orders = flag_date_issues(orders)                   # rozładunek przed załadunkiem: oferta zostaje, tylko zaznaczona (data pomijana w oknach czasowych)
+        orders = adopt_duplicate_prices(orders, dup_params)  # duplikat Timocom / Trans.eu: zostaje Timocom, a cena z Trans.eu nie przepada
     extra = (short, min_offer_eur) if min_offer_eur else ((short,) if short is not None else ())
     orders = classify(orders, price_rules, use_estimates, fleet, dup_params, *extra)
     cand = short_rule_candidates(orders, use_estimates, short, min_offer_eur)          # oferty, którym krótka trasa może dać cenę po ustaleniu odległości
