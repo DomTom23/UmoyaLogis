@@ -92,11 +92,11 @@ def test_concurrent_edit_conflict_warns_and_does_not_overwrite(make_stack, brows
     a.wait_for_selector("tr.row-child")
     b.wait_for_selector("tr.row-child")
     b.route("**/api/vehicles/*/fleet*", lambda r: r.abort())                # karta B zostaje ze starymi danymi
-    a.locator("tr.row-child").nth(0).locator("td").nth(6).locator(".editable").click()
+    a.locator("tr.row-child").nth(0).locator("td").nth(3).locator(".editable").click()
     a.locator(".cell-input").fill("Klient A")
     a.keyboard.press("Enter")
     assert poll(lambda: s.fleet()[0]["children"][0]["Zleceniodawca"] == "Klient A")
-    b.locator("tr.row-child").nth(0).locator("td").nth(6).locator(".editable").click()
+    b.locator("tr.row-child").nth(0).locator("td").nth(3).locator(".editable").click()
     b.locator(".cell-input").fill("Klient B")
     b.keyboard.press("Enter")
     b.wait_for_selector(".toast.warn")

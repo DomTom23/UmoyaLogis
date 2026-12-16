@@ -100,27 +100,27 @@ def test_calculator_table_edits_ldm_weight_km_dates_and_places_with_autosave_and
     child = page.locator("tr:has-text('z oferty T1')")
     var = s.fleet()[0]["variant_id"]
     cells = lambda: child.locator("td")
-    # LDM (kolumna 18), waga (20), km (16) - po kolumnie „Kierowca” (12): zapis po Enter, wartości i sumy trasy od razu w tabeli
-    cells().nth(18).locator(".editable").click()
+    # LDM i waga (kolumna „Ładunek”, 9), km (kolumna „Dystans”, 8): zapis po Enter, wartości i sumy trasy od razu w tabeli
+    cells().nth(9).locator(".editable").first.click()
     page.locator(".cell-input").fill("9")
     page.keyboard.press("Enter")
     assert poll(lambda: s.fleet()[0]["children"][0]["LDM"] == 9 and s.fleet()[0]["row"]["LDM"] == 14)
-    cells().nth(20).locator(".editable").click()
+    cells().nth(9).locator(".editable").nth(1).click()
     page.locator(".cell-input").fill("12.5")
     page.keyboard.press("Enter")
     assert poll(lambda: s.fleet()[0]["children"][0]["Waga (t)"] == 12.5)
-    cells().nth(16).locator(".editable").click()
+    cells().nth(8).locator(".editable").first.click()
     page.locator(".cell-input").fill("1234")
     page.keyboard.press("Enter")
     assert poll(lambda: s.fleet()[0]["children"][0]["Km"] == 1234)
     # data załadunku
-    cells().nth(4).locator(".editable").click()
+    cells().nth(2).locator(".editable").first.click()
     page.locator(".cell-input").fill("2026-11-27")
     page.keyboard.press("Enter")
     assert poll(lambda: s.fleet()[0]["children"][0]["Start/Załadunek"] == "27.11.2026")
     # miejsce załadunku: okienko z krajem, kodem i miejscowością; zmiana kodu ustala położenie od nowa i przelicza trasę
     km_before = s.fleet()[0]["row"]["Km"]
-    cells().nth(1).locator(".place-edit").click()
+    cells().nth(1).locator(".place-edit").first.click()
     pop = page.get_by_role("menu", name=re.compile("Zmień Skąd"))
     pop.wait_for()
     pop.get_by_label("Kod pocztowy").fill("80331")
@@ -133,7 +133,7 @@ def test_calculator_table_edits_ldm_weight_km_dates_and_places_with_autosave_and
     page.get_by_role("button", name="Cofnij").last.click()
     assert poll(lambda: "Hamburg" in s.fleet()[0]["children"][0]["Skąd"])
     # Esc w okienku miejsca zamyka je bez zapisu; błędny kraj nie pozwala zapisać
-    cells().nth(2).locator(".place-edit").click()
+    cells().nth(1).locator(".place-edit").nth(1).click()
     pop2 = page.get_by_role("menu", name=re.compile("Zmień Dokąd"))
     pop2.get_by_label("Kraj").fill("X")
     assert pop2.get_by_role("button", name="Zapisz").is_disabled()
@@ -205,7 +205,7 @@ def test_new_dialogs_have_no_clipped_text_or_horizontal_scroll_at_all_widths(mak
         p.keyboard.press("Escape")
         dlg.wait_for(state="hidden")
         if w >= 800:                                         # na telefonie kolumna „Skąd” jest przysłonięta przez przypięte kolumny tabeli (przewija się poziomo)
-            p.locator("tr.row-child").first.locator("td").nth(1).locator(".place-edit").click()
+            p.locator("tr.row-child").first.locator("td").nth(1).locator(".place-edit").first.click()
             p.get_by_role("menu", name=re.compile("Zmień Skąd")).wait_for()
             check("miejsce")
             p.keyboard.press("Escape")

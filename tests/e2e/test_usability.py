@@ -32,25 +32,27 @@ def test_row_menu_stays_in_view_and_closes_with_esc_or_click_outside(make_stack,
     assert menu.count() == 0
 
 
-def test_ready_made_views_show_margin_and_payments_without_scrolling(make_stack, page):
+def test_whole_table_fits_and_ready_made_views_work(make_stack, page):
     s = make_stack()
     _open(page, s)
     wrap = page.locator(".table-scroll")
     inside = lambda th: (lambda b, w: b["x"] >= w["x"] - 1 and b["x"] + b["width"] <= w["x"] + w["width"] + 1)(th.bounding_box(), wrap.bounding_box())
-    assert not inside(page.get_by_role("columnheader", name=re.compile("Marża łącznie", re.I)))      # w układzie domyślnym marża jest za prawą krawędzią
+    assert wrap.evaluate("e => e.scrollWidth <= e.clientWidth + 1")                                   # cała tabela (wszystkie kolumny) mieści się w oknie bez przewijania w bok
+    for name in ("Marża", "Koszt", "Fracht", "Płatność", "Prom"):
+        assert inside(page.get_by_role("columnheader", name=re.compile(name, re.I)))
     page.locator("select[title^='Zapisane widoki']").select_option(label="Marża i koszty")
-    for name in ("Marża łącznie", "Koszt razem", "Frachty"):
+    for name in ("Marża", "Koszt", "Fracht"):
         assert poll(lambda n=name: inside(page.get_by_role("columnheader", name=re.compile(n, re.I))))
-    assert page.get_by_role("columnheader", name=re.compile("Płatność status", re.I)).count() == 0
-    cost_col = [i for i, h in enumerate(page.locator("thead tr.h-labels th").all_inner_texts()) if "KOSZT RAZEM" in h.upper()][0]          # koszty widać także w wierszach zleceń
+    assert page.get_by_role("columnheader", name=re.compile("Płatność", re.I)).count() == 0
+    cost_col = [i for i, h in enumerate(page.locator("thead tr.h-labels th").all_inner_texts()) if "KOSZT (" in h.upper()][0]          # koszty widać także w wierszach zleceń
     child = page.locator("tr.row-child").first.locator("td").nth(cost_col).inner_text()
     assert child.strip() not in ("", "—") and re.search(r"\d", child)
-    assert "udział wg km zlecenia" in page.get_by_role("columnheader", name=re.compile("Koszt razem", re.I)).get_attribute("title")
+    assert "udział wg km zlecenia" in page.get_by_role("columnheader", name=re.compile("Koszt \\(", re.I)).get_attribute("title")
     page.locator("select[title^='Zapisane widoki']").select_option(label="Płatności")
-    assert poll(lambda: inside(page.get_by_role("columnheader", name=re.compile("Płatność status", re.I))))
+    assert poll(lambda: inside(page.get_by_role("columnheader", name=re.compile("Płatność", re.I))))
     assert page.get_by_role("button", name="Usuń", exact=True).count() == 0                        # gotowego widoku nie da się usunąć ani ustawić jako startowego
     page.locator("select[title^='Zapisane widoki']").select_option(index=0)
-    assert poll(lambda: not inside(page.get_by_role("columnheader", name=re.compile("Marża łącznie", re.I))))
+    assert poll(lambda: inside(page.get_by_role("columnheader", name=re.compile("Marża", re.I))))
 
 
 def test_drawer_summary_shows_cost_rates_and_start_source(make_stack, page):
@@ -90,7 +92,7 @@ def test_interactive_controls_have_accessible_names(make_stack, page):
         return !n && e.offsetParent !== null && e.type !== 'hidden';
     }).map(e => e.outerHTML.slice(0, 120))""")
     assert unnamed == [], unnamed                                                                   # np. strzałki rozwijania tras i pola edycji w komórkach
-    page.locator("tr.row-child").first.locator("td").nth(6).locator(".editable").click()
+    page.locator("tr.row-child").first.locator("td").nth(3).locator(".editable").click()
     assert page.locator(".cell-input").get_attribute("aria-label").startswith("Zleceniodawca, zlecenie ")
     page.keyboard.press("Escape")
     chev = page.locator("tr.row-route button.chev").first                                           # strzałka trasy roboczej rozwija jej warianty

@@ -5,7 +5,7 @@ import re
 from tests.e2e.conftest import poll
 from tests.e2e.test_simulator import load_example
 
-ACTIVE_BG, DONE_BG, DRAFT_BG = "rgb(234, 247, 238)", "rgb(205, 230, 212)", "rgb(255, 255, 255)"
+ACTIVE_BG, DONE_BG, DRAFT_BG = "rgb(225, 243, 231)", "rgb(207, 228, 214)", "rgb(255, 255, 255)"          # tło komórek wiersza trasy w każdej sekcji
 
 
 def open_list(page, s):
@@ -15,7 +15,7 @@ def open_list(page, s):
 
 
 def bg(loc):
-    return loc.evaluate("e => getComputedStyle(e).backgroundColor")
+    return loc.locator("td").nth(3).evaluate("e => getComputedStyle(e).backgroundColor")             # tło ma komórka (wiersz jest przezroczysty)
 
 
 def test_three_sections_start_finish_pay_and_resume(make_stack, page):

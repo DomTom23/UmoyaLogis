@@ -3,10 +3,8 @@ import io
 
 from tests.e2e.conftest import poll
 
-EXPECTED_COLUMNS = ["Nr trasy/zlecenia", "Skąd", "Dokąd", "Dni trasy", "Start/Załadunek", "Koniec/Rozładunek", "Zleceniodawca", "Frachty (€)",
-                    "Anulowane", "Dodatkowe wynagrodzenie (€)", "Łącznie (€)", "Dyspozytor", "Kierowca", "Płatność status", "Termin płatności",
-                    "Płatność do", "Km", "Stawka €/km", "LDM", "€/LDM", "Waga (t)", "Marża €/km", "Marża łącznie (€)", "Koszt razem (€)",
-                    "Koszt dzienny (€)", "Paliwo (€)", "Opłaty drogowe (€)", "Prom/tunel (€)"]
+EXPECTED_COLUMNS = ["Trasa / zlecenie", "Skąd → dokąd", "Terminy", "Zleceniodawca", "Dyspozytor / kierowca", "Fracht (€)", "Łącznie (€)", "Płatność",
+                    "Dystans", "Ładunek", "Marża (€)", "Koszt (€)", "Paliwo · myto", "Prom / tunel (€)"]               # kolumny wyświetlane: powiązane wartości są w jednej komórce
 
 
 def open_list(page, stack):
@@ -18,12 +16,12 @@ def test_list_columns_tree_filter_collapse(make_stack, page):
     s = make_stack()
     open_list(page, s)
     heads = [h.strip() for h in page.locator("tr.h-labels th").all_inner_texts() if h.strip()]
-    assert [h.upper() for h in heads] == [c.upper() for c in EXPECTED_COLUMNS]                  # wszystkie 28 kolumn (z „Kierowcą”)
+    assert [h.upper() for h in heads] == [c.upper() for c in EXPECTED_COLUMNS]                  # wszystkie kolumny wyświetlane (14)
     assert page.locator("tr.row-route").count() == 2 and page.locator("tr.row-child").count() == 3
     page.get_by_title("Zwiń zlecenia").click()
     assert page.locator("tr.row-child").count() == 0
     page.get_by_title("Rozwiń zlecenia").click()
-    page.locator("tr.h-filters input").nth(6).fill("knubben")                                    # filtr po zleceniodawcy zostawia trasę z pasującym zleceniem
+    page.locator("tr.h-filters input").nth(3).fill("knubben")                                    # filtr po zleceniodawcy zostawia trasę z pasującym zleceniem
     page.wait_for_function("document.querySelectorAll('tr.row-child').length === 1")
     assert "Knubben" in page.locator("tr.row-child").first.inner_text()
 
@@ -31,11 +29,11 @@ def test_list_columns_tree_filter_collapse(make_stack, page):
 def test_inline_edits_dropdowns_cancel_and_paid_sections(make_stack, page):
     s = make_stack()
     open_list(page, s)
-    page.locator("tr.row-child").nth(1).locator("td").nth(6).locator(".editable").click()
+    page.locator("tr.row-child").nth(1).locator("td").nth(3).locator(".editable").click()
     page.locator(".cell-input").fill("Nowy Klient")
     page.keyboard.press("Enter")
     assert poll(lambda: s.fleet()[0]["children"][1]["Zleceniodawca"] == "Nowy Klient")
-    page.locator("tr.row-child").nth(1).locator("td").nth(7).locator(".editable").click()
+    page.locator("tr.row-child").nth(1).locator("td").nth(5).locator(".editable").first.click()
     page.locator(".cell-input").fill("1200")
     page.keyboard.press("Enter")
     assert poll(lambda: s.fleet()[0]["row"]["Frachty (€)"] == 2700)                              # suma trasy przelicza się od razu
@@ -96,7 +94,7 @@ def test_saved_views_and_exports(make_stack, page, tmp_path):
     open_list(page, s)
     # widok: ukryta kolumna i filtr zapisują się i wracają jako domyślne po przeładowaniu
     page.get_by_title("Kolumny", exact=True).click()
-    page.locator(".popover label:has-text('Paliwo (€)') input").uncheck()
+    page.locator(".popover label:has-text('Paliwo · myto') input").uncheck()
     page.mouse.click(30, 500)
     page.locator("tr.h-filters input").nth(1).fill("DE")
     page.once("dialog", lambda d: d.accept("Moj widok"))
@@ -106,7 +104,7 @@ def test_saved_views_and_exports(make_stack, page, tmp_path):
     assert poll(lambda: s.api("/api/views")[0]["is_default"])
     page.reload()
     page.wait_for_selector("tr.row-route")
-    assert "PALIWO (€)" not in [h.strip().upper() for h in page.locator("tr.h-labels th").all_inner_texts()]
+    assert "PALIWO · MYTO" not in [h.strip().upper() for h in page.locator("tr.h-labels th").all_inner_texts()]
     assert page.locator("tr.h-filters input").nth(1).input_value() == "DE"
     # eksport do Excela (wszystkie trasy auta) i do CSV (bieżący widok)
     with page.expect_download() as dl:
