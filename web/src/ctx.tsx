@@ -15,6 +15,10 @@ export interface TableCtx {
   onRenameVariant: (variantId: number, label: string) => void;
   /** Wybór wariantu trasy roboczej (⭐): to jego plan liczy się dla trasy. */
   onChooseVariant: (routeId: number, variantId: number) => void;
+  /** Wybór kierowcy trasy z listy rozwijanej (pusty = brak). */
+  onSetDriver: (routeId: number, driver: string) => void;
+  /** Otwiera okno „Kierowcy” (dodawanie i usuwanie z listy). */
+  onManageDrivers: () => void;
 }
 export const Ctx = createContext<TableCtx | null>(null);
 export const useTableCtx = () => {

@@ -1595,6 +1595,40 @@ def test_history_export_csv_roundtrip(tmp_path):
     assert isinstance(read_source("o.csv", "Załadunek;Rozładunek;Data;Waga;LDM;Cena\nDE 20095;PL 00-001;2026-12-01;5;4;900\n".encode()), str)
 
 
+def test_history_keeps_load_windows_in_export_and_fills_old_entries(tmp_path):
+    """Historia zapisuje okna załadunku i rozładunku z oferty: są w eksporcie CSV i wracają po ponownym wczytaniu pliku (okna wchodzą w reguły duplikatów)."""
+    from ltl.ingest import parse_sources_report, read_source
+    from ltl.sample import SAMPLE_TEXT
+    from ltl.storage import Store
+    orders, _ = parse_sources_report([("p", SAMPLE_TEXT)])
+    orders = orders.iloc[:3].copy()
+    orders["load_date"] = [pd.Timestamp("2026-12-16").date()] * 2 + [pd.Timestamp("2026-12-17").date()]                  # okno musi pasować do daty (inaczej sync_windows je czyści)
+    orders["unload_date"] = [pd.Timestamp("2026-12-17").date(), pd.Timestamp("2026-12-19").date(), pd.Timestamp("2026-12-18").date()]
+    orders["load_from"] = pd.to_datetime(["2026-12-16 06:00:00", "2026-12-16 00:00:00", None])
+    orders["load_to"] = pd.to_datetime(["2026-12-16 14:00:00", "2026-12-18 23:59:59", None])
+    orders["unload_from"] = pd.to_datetime([None, "2026-12-19 08:00:00", None])
+    orders["unload_to"] = pd.to_datetime([None, "2026-12-19 12:00:00", None])
+    st_ = Store(tmp_path / "w.db")
+    st_.record_offers(orders.assign(load_from=pd.NaT, load_to=pd.NaT, unload_from=pd.NaT, unload_to=pd.NaT))           # stary wpis: bez okien
+    first = st_.query_history(limit=100)
+    assert first[["load_from", "load_to", "unload_from", "unload_to"]].isna().all().all()
+    res = st_.record_offers(orders)                                                                                # ta sama oferta widziana ponownie z oknami
+    assert res == {"new": 0, "repeated": 3}
+    h = st_.query_history(limit=100).sort_values("id").reset_index(drop=True)
+    assert h.loc[0, "load_from"] == pd.Timestamp("2026-12-16 06:00") and h.loc[1, "load_to"] == pd.Timestamp("2026-12-18 23:59:59") and pd.isna(h.loc[2, "load_from"])
+    assert h.loc[1, "unload_from"] == pd.Timestamp("2026-12-19 08:00")
+    st_.record_offers(orders.assign(load_to=pd.Timestamp("2027-01-01")))                                           # kolejne widzenie nie nadpisuje zapisanych okien, tylko uzupełnia brakujące
+    again = st_.query_history(limit=100).sort_values("id").reset_index(drop=True)
+    assert again.loc[0, "load_to"] == pd.Timestamp("2026-12-16 14:00") and again.loc[2, "load_to"] == pd.Timestamp("2027-01-01")
+    exported = st_.query_history(limit=100).to_csv(index=False, sep=";").encode("utf-8-sig")                       # „Pobierz CSV”
+    assert b"load_from" in exported.split(b"\n")[0]
+    back = read_source("historia_ofert.csv", exported)
+    assert not isinstance(back, str) and len(back) == 3
+    by_start = back.sort_values("id").reset_index(drop=True)
+    assert sorted(back["load_from"].dropna()) == [pd.Timestamp("2026-12-16 00:00"), pd.Timestamp("2026-12-16 06:00")]
+    assert sorted(back["load_to"].dropna())[:2] == [pd.Timestamp("2026-12-16 14:00"), pd.Timestamp("2026-12-18 23:59:59")] and len(by_start) == 3
+
+
 def test_append_orders_keeps_edits_dedupes_and_numbers():
     from ltl.ingest import append_orders, parse_sources_report
     from ltl.sample import SAMPLE_TEXT
@@ -1984,7 +2018,7 @@ def test_sheet_rows_sums_and_margins():
     assert orders[0]["Marża €/km"] == round(orders[0]["Marża łącznie (€)"] / 600, 2)
     assert orders[0]["Płatność do"] == "04.12.2026" and orders[0]["Termin płatności"] == "30 dni"
     assert orders[0]["Skąd"] == "GB · Londyn" and orders[0]["Koszt razem (€)"] == round(1200 / 1100 * 600, 2)       # koszty zlecenia: udział wg km (patrz test niżej)
-    assert not {"Status", "Tagi", "Odcinki", "Pojazd (zestaw)", "Kierowca"} & set(rs.COLUMNS) and "Marża łącznie (€)" in rs.COLUMNS
+    assert not {"Status", "Tagi", "Odcinki", "Pojazd (zestaw)"} & set(rs.COLUMNS) and "Marża łącznie (€)" in rs.COLUMNS and "Kierowca" in rs.COLUMNS     # kierowca trasy: kolumna z listą rozwijanej
 
 
 def test_order_rows_get_their_share_of_route_costs_consistent_with_order_margin():
@@ -2290,6 +2324,163 @@ def test_calculator_removing_variants_and_orders_recomputes_ranking(tmp_path, mo
     assert sets() == start
 
 
+def test_streamlit_ranking_preview_without_estimates_is_a_view_only(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    at.run()
+    at.checkbox(key="opt_online").uncheck()
+    next(b for b in at.button if "przykład" in (b.label or "")).click()
+    at.run()
+    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    checked = [r.variant.order_ids for r in at.session_state["ranked"]["ranked"]]                   # wszystkie sprawdzone na drogach (tabela pokazuje pierwsze s_topn)
+    assert len(checked) >= 3
+    radio = at.radio(key="vt_view_ltl")
+    assert radio.value == "Zysk z szacunkami" and radio.options == ["Zysk z szacunkami", "Zysk bez szacunków", "Tylko ceny z ofert"]
+    for view in ("Zysk bez szacunków", "Tylko ceny z ofert", "Zysk z szacunkami"):
+        at.radio(key="vt_view_ltl").set_value(view)
+        at.run()
+        assert not at.exception, (view, [e.value for e in at.exception])
+        assert [r.variant.order_ids for r in at.session_state["ranked"]["ranked"]] == checked      # podgląd niczego nie przelicza
+        assert any("Podgląd:" in (c.value or "") for c in at.caption) == (view != "Zysk z szacunkami")
+
+
+def test_old_streamlit_workspaces_are_pruned_but_react_ones_and_fresh_ones_stay(tmp_path):
+    from ltl.storage import Store
+    st_ = Store(tmp_path / "w.db")
+    st_.save_sim_workspace("st:old", {"saved_at": "2020-01-01T00:00:00"})
+    st_.save_sim_workspace("st:new", {"saved_at": "2099-01-01T00:00:00"})
+    st_.save_sim_workspace("Domyślny", {"saved_at": "2020-01-01T00:00:00"})                  # stan Symulatora w React (inny klucz) zostaje
+    assert st_.prune_sim_workspaces("st:") == 1
+    assert st_.get_sim_workspace("st:old") is None and st_.get_sim_workspace("st:new") and st_.get_sim_workspace("Domyślny")
+
+
+def _streamlit_with_example(tmp_path, monkeypatch, token="abc123def456", before=None):
+    """Symulator w Streamlicie z wczytanym przykładem i wyszukanymi wariantami (adres ze znacznikiem stanu roboczym ``?w=``)."""
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    if token:
+        at.query_params["w"] = token
+    if before:
+        before(at)
+    at.run()
+    at.checkbox(key="opt_online").uncheck()
+    next(b for b in at.button if "przykład" in (b.label or "")).click()
+    at.run()
+    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def _variant_sets(at, key="ranked"):
+    return [sorted(r.variant.order_ids) for r in at.session_state[key]["ranked"]]
+
+
+def test_streamlit_state_survives_page_refresh_and_a_new_tab_starts_clean(tmp_path, monkeypatch):
+    """F5 w Symulatorze (Streamlit) zaczyna nową sesję, ale adres ma znacznik stanu roboczego (?w=): zlecenia z poprawkami, usunięcia, przypięcia i ręczne warianty wracają."""
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    at = _streamlit_with_example(tmp_path, monkeypatch)
+    tok = at.query_params["w"]
+    assert len(tok) >= 6 and at.session_state["ws_sig"]                                         # stan zapisany w bazie
+    n_orders = len(at.session_state["current_orders"])
+    at.session_state["fixed_pending"] = {"T3"}
+    at.run()
+    next(b for b in at.button if "Ponów obliczenia" in (b.label or "")).click()
+    at.run()
+    victim = at.session_state["ranked"]["ranked"][0].variant.order_ids[-1]
+    at.multiselect[next(i for i, m in enumerate(at.multiselect) if (m.label or "") == "Zlecenia do usunięcia")].select(victim)
+    at.run()
+    next(b for b in at.button if (b.label or "").startswith("🗑️ Usuń zaznaczone zlecenia")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    before = _variant_sets(at)
+    # odświeżenie strony: nowa sesja z tym samym znacznikiem
+    f5 = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    f5.query_params["w"] = tok
+    f5.run()
+    assert not f5.exception, [e.value for e in f5.exception]
+    assert len(f5.session_state["current_orders"]) == n_orders and f5.session_state["analysis"]["id"] == 1
+    assert f5.session_state["removed"]["orders"] == [victim] and f5.session_state["fixed_applied"] == frozenset({"T3"}) and f5.session_state["fixed_pending"] == {"T3"}
+    assert any("Przywrócono dane po odświeżeniu strony" in (x.value or "") for x in f5.success)
+    assert _variant_sets(f5) == before                                                           # te same warianty (tabela, usunięcia i przypięcie)
+    # nowa karta bez znacznika: czysty widok (stan nie miesza się między osobami)
+    fresh = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    fresh.run()
+    assert not fresh.exception and not fresh.session_state["analysis"] if "analysis" in fresh.session_state else True
+    assert fresh.query_params["w"] != tok
+    # „Wyczyść” kasuje też zapis (po F5 nie wraca)
+    next(b for b in at.button if "Wyczyść" in (b.label or "")).click()
+    at.run()
+    gone = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    gone.query_params["w"] = tok
+    gone.run()
+    assert not gone.exception and not ("analysis" in gone.session_state and gone.session_state["analysis"])
+
+
+def test_streamlit_pinned_orders_become_mandatory_after_recompute_and_variants_can_be_edited(tmp_path, monkeypatch):
+    at = _streamlit_with_example(tmp_path, monkeypatch, token="pins12345678")
+    assert _variant_sets(at) == [["T5", "T7"], ["T4", "T7"], ["T3", "T7"]] and at.session_state["fixed_applied"] == frozenset()
+    # przypięcie jeszcze niczego nie zmienia: ranking czeka na „Ponów obliczenia” (jest ostrzeżenie)
+    at.session_state["fixed_pending"] = {"T3"}
+    at.run()
+    assert _variant_sets(at) == [["T5", "T7"], ["T4", "T7"], ["T3", "T7"]] and any("Zmieniono przypięte zlecenia" in w.value for w in at.warning)
+    next(b for b in at.button if "Ponów obliczenia" in (b.label or "")).click()
+    at.run()
+    assert not at.exception and at.session_state["fixed_applied"] == frozenset({"T3"})
+    assert _variant_sets(at) and all("T3" in s for s in _variant_sets(at))                      # obowiązkowe w każdym wariancie
+    assert not any("Zmieniono przypięte zlecenia" in w.value for w in at.warning)
+    at.session_state["fixed_pending"] = set()                                                  # odznaczenie i ponowienie obliczeń zwalnia zlecenie
+    at.session_state["vo_base"] = None                                                         # (tabela edytora jest odbudowywana ze stanu przypięć)
+    at.run()
+    next(b for b in at.button if "Ponów obliczenia" in (b.label or "")).click()
+    at.run()
+    assert at.session_state["fixed_applied"] == frozenset() and _variant_sets(at) == [["T5", "T7"], ["T4", "T7"], ["T3", "T7"]]
+    # edycja składu wariantu: zestaw, który się nie mieści, daje komunikat; mieszczący się zmienia wariant w miejscu (bez przestawiania rankingu)
+    pick = lambda oid: next(m for m in at.multiselect if (m.label or "").startswith("➕ Dodaj")).set_value([oid])
+    apply_ = lambda: next(b for b in at.button if (b.label or "").startswith("💾 Zapisz zmiany w wariancie")).click()
+    pick("T1")
+    at.run()
+    apply_()
+    at.run()
+    assert any("Nie da się ułożyć trasy dla zestawu T5 + T7 + T1" in e.value for e in at.error) and not at.session_state["manual_variants"]
+    pick("T4")
+    at.run()
+    apply_()
+    at.run()
+    assert not at.exception and at.session_state["manual_variants"] == [{"kind": "ltl", "ids": ["T4", "T5", "T7"]}]
+    assert _variant_sets(at) == [["T4", "T5", "T7"], ["T4", "T7"], ["T3", "T7"]]               # pierwszy wariant zmieniony w miejscu
+    assert any((d.value["Zlecenia"].astype(str).str.startswith("✏️")).any() for d in at.dataframe if "Zlecenia" in d.value.columns)
+    # „Ponów obliczenia”: ranking liczony od nowa, a ręczny wariant zostaje w nim (✏️) na swoim miejscu
+    next(b for b in at.button if "Ponów obliczenia" in (b.label or "")).click()
+    at.run()
+    assert not at.exception and ["T4", "T5", "T7"] in _variant_sets(at) and ["T5", "T7"] in _variant_sets(at)
+    # usunięcie wariantu usuwa też jego ręczną wersję
+    next(b for b in at.button if (b.label or "").startswith("🗑️ Usuń tylko ten wariant")).click()
+    at.run()
+    assert not at.exception
+
+
+def test_streamlit_owned_orders_are_mandatory_in_every_variant(tmp_path, monkeypatch):
+    import pandas as pd
+    from ltl.ownpoints import OWNED_ORDER_COLS, editor_frame
+    base = editor_frame(OWNED_ORDER_COLS, [{"Zleceniodawca": "Nasz klient", "Kraj zał.": "FR", "Kod zał.": "77140", "Miejscowość zał.": "Nemours", "Kraj rozł.": "GB",
+                                       "Kod rozł.": "G1 1", "Miejscowość rozł.": "Glasgow", "LDM": 3.0, "Waga (t)": 4.0, "Cena (EUR)": 500.0}])
+    at = _streamlit_with_example(tmp_path, monkeypatch, token="owned1234567", before=lambda a: a.session_state.__setitem__("owned_base", base))
+    sets = _variant_sets(at)
+    assert sets and all("O1" in s for s in sets)                                               # posiadane zlecenie jedzie w każdym wariancie
+    assert any("posiadane" in (c.value or "") and "O1" in (c.value or "") for c in at.caption)
+    assert at.session_state["owned_out"].iloc[0]["Zleceniodawca"] == "Nasz klient"
+
+
 def test_in_switzerland_bbox_prefilter_gives_same_result_as_full_ray_casting():
     import numpy as np
     from ltl import regions as R
@@ -2450,6 +2641,39 @@ def test_geo_chain_is_capped_and_variant_guard_blocks_near_identical_orders():
     assert together(orders("2026-12-09", 20), guard)                   # rozłączne daty: osobne ładunki
 
 
+def test_twin_offers_never_share_a_variant_whatever_their_dates():
+    """Ta sama trasa (końce w promieniu zapory), identyczna waga, LDM i cena = bliźniaki (jedna oferta wystawiona na dwa dni): nie jadą razem, nawet gdy daty są rozłączne."""
+    base = dict(start_country="FR", end_country="GB", start_postal="1", end_postal="2", weight_t=3.0, price_eur=900.0, ldm=3.0,
+                unload_date=None, client="", load_from=None, load_to=None, start_city="", end_city="")
+
+    def pair(day_b, price_b=900.0, ldm_b=3.0, off_km=10):
+        a = dict(base, id="A", start_lat=48.0, start_lon=2.0, end_lat=52.0, end_lon=-1.0, load_date=pd.Timestamp("2026-12-15").date())
+        b = dict(base, id="B", start_lat=48.0 + off_km / 111.2, start_lon=2.0, end_lat=52.0 + off_km / 111.2, end_lon=-1.0, price_eur=price_b, ldm=ldm_b,
+                 load_date=pd.Timestamp(day_b).date())
+        return pd.DataFrame([a, b])
+    together = lambda df, prm: any(set(v.order_ids) == {"A", "B"} for v in find_best_combinations(df, CostParams(), prm)[0])
+    free = OptimizerParams(max_detour_km=500, max_load_date_gap_days=None)
+    guard = OptimizerParams(max_detour_km=500, max_load_date_gap_days=None, dup_radius_km=50.0)
+    assert together(pair("2026-12-16"), free)                              # bez zapory (0 km = wyłączona) mogłyby jechać razem
+    assert not together(pair("2026-12-16"), guard)                         # dwa kolejne dni, ten sam ładunek: bliźniaki
+    assert not together(pair("2026-12-30"), guard)                         # także przy rozłącznych datach
+    assert together(pair("2026-12-16", price_b=1100.0), guard)             # inna cena: osobny ładunek
+    assert together(pair("2026-12-16", ldm_b=4.0), guard)                  # inny LDM: osobny ładunek
+    assert together(pair("2026-12-16", off_km=80), guard)                  # trasa dalej niż promień zapory: osobny ładunek
+
+
+def test_candidate_limit_is_large_enough_to_keep_a_cheap_companion_order():
+    """Domyślny limit kandydatów (1000) nie odrzuca zlecenia o niskiej cenie za km, które jest świetnym dodatkiem do drogiej trasy."""
+    assert OptimizerParams().candidate_limit == 1000
+    rows = [("MAIN", 52.5, 13.4, 48.9, 2.35, 6.0, 12, 2000)]
+    rows += [(f"X{i}", 40.0, -3.0, 38.0, -9.0, 6.0, 12, 5000) for i in range(400)]                     # 400 identycznych ofert o wyższej cenie za km, daleko od trasy (nie łączą się ze sobą)
+    rows += [("TINY", 52.52, 13.5, 48.8, 2.40, 0.5, 0.5, 60)]                                         # mały ładunek tuż obok trasy głównej: niska cena za km
+    v, st = find_best_combinations(_orders(rows), CostParams(), OptimizerParams(max_detour_km=100, top_n=5000))
+    assert st["candidates"] == len(rows) and any({"MAIN", "TINY"} <= set(x.order_ids) for x in v)
+    old, _ = find_best_combinations(_orders(rows), CostParams(), OptimizerParams(max_detour_km=100, top_n=5000, candidate_limit=300))
+    assert not any("TINY" in x.order_ids for x in old)                     # dawny limit 300 pomijał takie zlecenie
+
+
 def test_dup_report_script_runs_on_history_export(tmp_path, capsys):
     import sys
     from pathlib import Path as _P
@@ -2507,6 +2731,38 @@ def test_timocom_uklad_pionowy_jedno_pole_na_linie():
     # żadna oferta nie dostaje danych sąsiedniej (klient „Nie”, rozładunek przed załadunkiem)
     assert "Nie" not in set(df.client)
     assert (df.unload_date >= df.load_date).all()
+
+
+def test_timocom_uklad_data_przed_miejscem_i_ldm_przed_waga():
+    """Kopia z Timocom w układzie „data, miejsce, data, miejsce, km, cena, n/m, LDM, waga, nadwozie”: data stoi PRZED swoim miejscem, a LDM przed wagą.
+    Dawny parser brał takie pole za układ ogólny - daty rozładunku lądowały przed załadunkiem, LDM i waga były zamienione, a klientem było „Nie”."""
+    from datetime import date
+    from pathlib import Path
+    from ltl import parsers as P
+    txt = (Path(__file__).parent / "data" / "timocom_data_przed_miejscem.txt").read_text(encoding="utf-8")
+    lines = [ln.strip() for ln in txt.split("\n") if ln.strip()]
+    assert P._is_timocom_vertical(lines)                                                  # „n/m” i 5 linii do „Nie” (dawniej wymagane dokładnie 2)
+    raw = P._parse_timocom_vertical(lines, ref=date(2026, 12, 16))
+    assert len(raw) == 14 and all(o.row for o in raw)
+    a, ycl, grupa, magnus, maplog = raw[0], raw[6], raw[8], raw[12], raw[10]
+    assert a.client == "Tovar-Log sp. z o.o." and (a.start, a.end) == (("PL", "00-002", "Warszawa"), ("PL", "81-364", "Gdynia"))      # ocena „4,9” nie wchodzi do nazwy
+    assert (a.load_date, a.unload_date) == (date(2026, 12, 8), date(2026, 12, 8)) and (a.load_to - a.load_from).days == 22 and (a.unload_to - a.unload_from).days == 23
+    assert (a.ldm, a.weight_t, a.distance_km, a.price_eur, a.negotiable) == (11.25, 27.6, 373.0, None, True)
+    assert a.body.startswith("Niskopodwoziówka") and not a.extras
+    assert (ycl.price_eur, ycl.extras, ycl.end) == (2200.0, "Lokalizacja GPS", ("CH", "8001", "Zürich")) and ycl.body == "Plandeka, Firanka (Tautliner)"
+    assert grupa.client == '"Grupa Transportowa" sp. z o.o.'                              # ocena „–” (brak) też nie wchodzi do nazwy
+    assert (maplog.ldm, maplog.weight_t, maplog.price_eur) == (0.5, 0.04, 120.0)
+    assert (magnus.load_date, magnus.unload_date) == (date(2026, 12, 31), date(2027, 1, 5))   # oferta na styczeń wklejona w grudniu to następny rok
+    assert raw[3].start[0:2] == ("PL", "00-002") and raw[3].end == ("GB", "PE34 3AB", "King's Lynn")
+    from ltl.ingest import parse_sources_report
+    df, _ = parse_sources_report([("Timocom", txt)])                                       # cały potok: powtórzone oferty zostają jedną (×2), kolejność pól poprawna
+    assert len(P.parse_orders(txt)) == 14 and len(df) == 12 and (df["source"] == "Timocom").all() and "Nie" not in set(df.client)
+    assert (df.unload_date >= df.load_date).all()
+    ycl_row = df[df.client == "YCL sp. z o.o."].iloc[0]
+    assert (ycl_row.ldm, ycl_row.weight_t, ycl_row.price_eur) == (7.0, 7.0, 2200.0) and "×2" in ycl_row.defaults_used
+    full = df[df.client == "Villart Logistic SL"].iloc[0]
+    assert (full.ldm, full.weight_t, full.price_eur) == (13.6, 24.0, 3000.0)                # pełna naczepa: LDM 13,6 / 24 t (nie 24 LDM / 13,6 t)
+    assert (df.ldm <= 15.6).all()                                                          # żadnego „24 LDM” z zamienionych kolumn
 
 
 def test_ustawienia_wspolne_dla_wszystkich_formatow(tmp_path):
@@ -2894,3 +3150,54 @@ def test_route_order_cheapest_insertion_matches_full_search():
     ins = ro.cheapest_insertion(plan, huge, start, 13.6, 24.0)
     assert ins is not None and ins[1] == ins[2] and ins[1] in (0, 3, 5)
     assert ro.cheapest_insertion(plan, dict(new, ldm=14.0), start, 13.6, 24.0) is None                        # 14 LDM nie zmieści się nigdzie
+
+
+def test_timocom_full_paste_is_read_completely_and_repeats_are_collapsed():
+    """Prawdziwa wklejka z Timocom (85 ofert, układ „data przed miejscem”): wszystkie oferty rozpoznane, powtórzenia (to samo ogłoszenie do 8 razy) zostają jedną ofertą z liczbą powtórzeń,
+    daty rozładunku nie są przed załadunkiem, LDM i waga w kolejności, klient zawsze podany."""
+    from pathlib import Path
+    from ltl.ingest import parse_sources_report
+    txt = (Path(__file__).parent / "data" / "timocom_wklejka_85.txt").read_text(encoding="utf-8")
+    df, report = parse_sources_report([("Wklejony tekst", txt)], keep_fx=True, t_per_ldm=1.75, max_ldm=15.6, max_weight_t=26)
+    assert report[0]["found"] == 85 and report[0]["kept"] == len(df) == 56 and (df["source"] == "Timocom").all()
+    assert (df.unload_date >= df.load_date).all() and (df.client.fillna("") != "").all() and "Nie" not in set(df.client)
+    assert (df.ldm <= 15.6).all() and (df.weight_t <= 28).all()                                   # żadnego „24 LDM / 13,6 t” z zamienionych kolumn
+    le_meux = df[(df.client == '"Grupa Transportowa" sp. z o.o.') & (df.end_city == "Le Meux")]
+    assert len(le_meux) == 1 and "×8 w danych" in le_meux.iloc[0].defaults_used                  # to samo ogłoszenie 8 razy = jedno zlecenie
+    big = df[df.client == "Tovar-Log sp. z o.o."]
+    assert len(big) == 2 and (big.status == "Za duże dla naczepy").all() and (big.weight_t > 26).all()      # 27,6 t nie mieści się w 26 t
+    assert int(df.price_eur.notna().sum()) == 6 and df[df.client == "YCL sp. z o.o."].iloc[0].price_eur == 2200.0
+
+
+def test_streamlit_and_react_simulators_agree_on_the_timocom_paste(tmp_path, monkeypatch):
+    """Ten sam tekst z giełdy w Symulatorze Streamlit i w Symulatorze React (SimService): te same zlecenia, te same powody odrzuceń i te same warianty z tym samym zyskiem."""
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from ltl import sim_service
+    from ltl.ingest import parse_sources_report
+    from ltl.storage import Store
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    monkeypatch.setenv("VALHALLA_URL", "http://127.0.0.1:9")                                       # brak silnika tras: oba interfejsy liczą ranking szacunkowo i szybko
+    import streamlit as st
+    st.cache_resource.clear()                                                                      # baza i geokoder z poprzednich testów (st.cache_resource żyje w procesie)
+    st.cache_data.clear()
+    txt = (Path(__file__).parent / "data" / "timocom_wklejka_85.txt").read_text(encoding="utf-8")
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=300)
+    at.query_params["w"] = "agree1234567"
+    at.run()
+    at.checkbox(key="opt_online").uncheck()
+    at.text_area(key="raw_text").set_value(txt)
+    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    st_orders = at.session_state["current_orders"]
+    df, _ = parse_sources_report([("Wklejony tekst", txt)], keep_fx=True, t_per_ldm=1.75, max_ldm=15.6, max_weight_t=26)
+    assert len(st_orders) == len(df) == 56 and list(st_orders["id"]) == list(df["id"])          # to samo wczytanie
+    svc = sim_service.SimService(Store(str(tmp_path / "t.db")), "http://127.0.0.1:9")
+    an = svc.analyze(None, sim_service.frame_to_rows(df), online=False)
+    assert an["summary"]["used"] == 7 and an["summary"]["excluded"] == 49
+    res = svc.search(an["analysis_id"])
+    got = {k: [("+".join(sorted(v["order_ids"])), round(v["profit"])) for v in res[k]["variants"]] for k in ("ltl", "ftl")}
+    want_ftl = [("+".join(sorted(r.variant.order_ids)), round(r.ev["profit"])) for r in at.session_state["ranked_ftl"]["ranked"]]
+    assert got["ftl"] == want_ftl and got["ftl"] and got["ltl"] == []

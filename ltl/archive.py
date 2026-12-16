@@ -66,6 +66,7 @@ def build_record(route: dict, vehicle: dict, sheet: dict, plan: dict, fmt: str, 
         "evaluated": int(bool(sheet.get("evaluated"))),
         "routing_ok": int(bool(info) and bool(info.get("real")) and not info.get("straight_legs")),
         "in_windows": int(bool(sched["feasible"])) if sched else None, "late_h": _r(sched.get("max_late_h"), 1) if sched else None,
+        "driver": route.get("driver", "") or "",
     }
 
 
@@ -122,7 +123,7 @@ def totals(routes: list[dict]) -> dict:
 
 # ---------------------------------------------------------------- eksport
 ROUTE_COLUMNS = [                                                      # (klucz rekordu, nagłówek, format Excela)
-    ("code", "Nr trasy", None), ("vehicle", "Pojazd", None), ("variant_label", "Wariant końcowy", None), ("n_variants", "Wariantów", "0"),
+    ("code", "Nr trasy", None), ("vehicle", "Pojazd", None), ("driver", "Kierowca", None), ("variant_label", "Wariant końcowy", None), ("n_variants", "Wariantów", "0"),
     ("start_date", "Start", "date"), ("end_date", "Koniec", "date"), ("from_place", "Skąd", None), ("to_place", "Dokąd", None),
     ("n_orders", "Zleceń", "0"), ("n_cancelled", "Anulowanych", "0"), ("days", "Dni", "0"), ("km", "Km", "#,##0"),
     ("loaded_km", "Km z ładunkiem", "#,##0"), ("empty_km", "Km puste", "#,##0"), ("drive_h", "Godziny jazdy", "0.0"),

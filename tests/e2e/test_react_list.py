@@ -4,7 +4,7 @@ import io
 from tests.e2e.conftest import poll
 
 EXPECTED_COLUMNS = ["Nr trasy/zlecenia", "Skąd", "Dokąd", "Dni trasy", "Start/Załadunek", "Koniec/Rozładunek", "Zleceniodawca", "Frachty (€)",
-                    "Anulowane", "Dodatkowe wynagrodzenie (€)", "Łącznie (€)", "Dyspozytor", "Płatność status", "Termin płatności",
+                    "Anulowane", "Dodatkowe wynagrodzenie (€)", "Łącznie (€)", "Dyspozytor", "Kierowca", "Płatność status", "Termin płatności",
                     "Płatność do", "Km", "Stawka €/km", "LDM", "€/LDM", "Waga (t)", "Marża €/km", "Marża łącznie (€)", "Koszt razem (€)",
                     "Koszt dzienny (€)", "Paliwo (€)", "Opłaty drogowe (€)", "Prom/tunel (€)"]
 
@@ -18,7 +18,7 @@ def test_list_columns_tree_filter_collapse(make_stack, page):
     s = make_stack()
     open_list(page, s)
     heads = [h.strip() for h in page.locator("tr.h-labels th").all_inner_texts() if h.strip()]
-    assert [h.upper() for h in heads] == [c.upper() for c in EXPECTED_COLUMNS]                  # wszystkie 27 kolumn jak w Streamlicie
+    assert [h.upper() for h in heads] == [c.upper() for c in EXPECTED_COLUMNS]                  # wszystkie 28 kolumn (z „Kierowcą”)
     assert page.locator("tr.row-route").count() == 2 and page.locator("tr.row-child").count() == 3
     page.get_by_title("Zwiń zlecenia").click()
     assert page.locator("tr.row-child").count() == 0

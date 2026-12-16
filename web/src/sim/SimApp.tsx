@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ExternalLink, Loader2, SlidersHorizontal } from "lucide-react";
 import { ApiError, simApi } from "../api";
@@ -9,15 +9,21 @@ import { SendDialog } from "./SendDialog";
 import { SettingsPanel } from "./SettingsPanel";
 import { TablesPanel } from "./TablesPanel";
 import { TranseuDialog } from "./TranseuDialog";
+import { PostalCheckPanel } from "./PostalCheckPanel";
 import { VariantsStage } from "./VariantsStage";
 import { useSimSettings } from "./useSimSettings";
 import { useWorkspace } from "./useWorkspace";
-import type { Fx, ParseResult, PointRow, SimOrder, SimVariant } from "./types";
+import type { Fx, ManualVariant, OwnedRow, ParseResult, PointRow, SearchResult, SimOrder, SimVariant, Via } from "./types";
 
 type Stage = "dane" | "zlecenia" | "ltl" | "ftl";
 type Notify = (level: "ok" | "warn" | "err", text: string) => void;
 
 const NO_POINTS: PointRow[] = [];
+const NO_OWNED: OwnedRow[] = [];
+const NO_IDS: string[] = [];
+const NO_MANUAL: ManualVariant[] = [];
+const NO_VIAS: Record<string, Via[]> = {};
+const setKey = (ids: string[]) => [...ids].sort().join("+");
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const FX_LABEL: Record<keyof Fx, string> = { pln: "PLN", gbp: "GBP", chf: "CHF" };
 
@@ -44,6 +50,14 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
   const removed = ws?.removed ?? [];
   const banned = ws?.banned ?? [];
   const points = ws?.points ?? NO_POINTS;
+  const owned = ws?.owned ?? NO_OWNED;
+  const fixed = ws?.fixed ?? NO_IDS;
+  const fixedApplied = ws?.fixedApplied ?? NO_IDS;
+  const manual = ws?.manual ?? NO_MANUAL;
+  const vias = ws?.vias ?? NO_VIAS;
+  const [recompute, setRecompute] = useState(0);                          // „Ponów obliczenia”: nowy numer = ranking liczony od nowa (z przypiętymi i ręcznymi wariantami)
+  const manualRef = useRef(manual);
+  manualRef.current = manual;                                              // ręczne warianty biorą udział w rankingu przy jego liczeniu, ale nie wywołują go same
 
   // kwalifikacja zleceń: od nowa po zmianie danych, usunięciach albo ustawień wpływających na wyniki
   const analysis = useQuery({
@@ -56,9 +70,11 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
   const originSent = origin.postal.trim() && origin.country.length === 2 ? origin : null;
   const startAt = ws?.startManual && ws.startAt ? ws.startAt : null;
   const pointsKey = JSON.stringify(points);
+  const ownedKey = JSON.stringify(owned);
+  const searchKey = ["sim-search", aid, originSent?.country, originSent?.postal, startAt, banned.join(","), pointsKey, ownedKey, fixedApplied.join(","), recompute];
   const search = useQuery({
-    queryKey: ["sim-search", aid, originSent?.country, originSent?.postal, startAt, banned.join(","), pointsKey],
-    queryFn: () => simApi.search(effFmt, aid!, originSent, startAt, banned, points),
+    queryKey: searchKey,
+    queryFn: () => simApi.search(effFmt, aid!, originSent, startAt, banned, points, owned, fixedApplied, manualRef.current),
     enabled: !!aid && (stage === "ltl" || stage === "ftl") && !analysis.isPlaceholderData, staleTime: Infinity, retry: 0,
   });
   // sesja wygasła (401): wróć do ekranu logowania zamiast pokazywać błąd w widoku
@@ -93,7 +109,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
     ? `Kurs walut zmieniony od wczytania ofert (${fxChanged.map((k) => `${FX_LABEL[k]}: ${(ws!.fx as Fx)[k]} → ${fxNow![k]}`).join(", ")}) - ${nLegacy} ofert w walucie wczytano starszą wersją, ich ceny są liczone starym kursem.` : "";
 
   const loadOrders = (orders: SimOrder[], extra: Partial<NonNullable<typeof ws>> = {}) => {
-    work.update({ base: orders, removed: [], banned: [], ...extra });
+    work.update({ base: orders, removed: [], banned: [], fixed: [], fixedApplied: [], manual: [], vias: {}, ...extra });
     go("zlecenia");
   };
   const submit = async (text: string, files: Upload[], append: boolean): Promise<boolean> => {
@@ -121,13 +137,13 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
       await sim.flushNow();
       const res = await simApi.parse({ format: effFmt, text: "", files: [], sources: ws.sources, drop_no_price: settings?.import.opt_drop ?? false, keep_history: false });
       if (res.orders.length) {
-        work.update({ base: res.orders, removed: [], banned: [], fx: res.fx.pln ? ({ pln: res.fx.pln, gbp: res.fx.gbp, chf: res.fx.chf } as Fx) : ws.fx });
+        work.update({ base: res.orders, removed: [], banned: [], fixed: [], fixedApplied: [], manual: [], vias: {}, fx: res.fx.pln ? ({ pln: res.fx.pln, gbp: res.fx.gbp, chf: res.fx.chf } as Fx) : ws.fx });
         toast("ok", `Wczytano oferty od nowa z bieżącymi kursami walut (${res.orders.length}).`);
       } else toast("warn", "Nie rozpoznano żadnych zleceń w zapamiętanych źródłach.");
     } catch (e) { toast("err", msg(e)); } finally { setParsing(false); }
   };
   const clear = () => {
-    work.update({ base: [], removed: [], banned: [], sources: [], reparsable: true, fx: null }); setReport(null);
+    work.update({ base: [], removed: [], banned: [], sources: [], reparsable: true, fx: null, points: [], owned: [], fixed: [], fixedApplied: [], manual: [], vias: {} }); setReport(null);
     qc.removeQueries({ queryKey: ["sim-analyze"] }); qc.removeQueries({ queryKey: ["sim-search"] });
   };
   const edit = (id: string, field: string, value: number | string | null) => work.update((w) => ({ base: w.base.map((r) => (r.id === id ? { ...r, [field]: value } : r)) }));
@@ -156,6 +172,34 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
     catch (e) { toast("err", msg(e)); }
   };
   const retryGeo = () => { work.update({}); qc.invalidateQueries({ queryKey: ["sim-analyze"] }); };
+
+  // --- warianty: usuwanie, przywracanie, przypinanie, ręczna zmiana składu, punkty pośrednie (stan roboczy zapisuje się na serwerze)
+  const dropFrom = (w: { manual: ManualVariant[]; fixed: string[]; fixedApplied: string[]; vias: Record<string, Via[]> }, ids: string[], keys: string[]) => ({
+    manual: w.manual.filter((m) => !keys.includes(setKey(m.ids)) && !m.ids.some((i) => ids.includes(i))),            // usunięty wariant albo zlecenie znika też z ręcznie zmienionych
+    fixed: w.fixed.filter((i) => !ids.includes(i)), fixedApplied: w.fixedApplied.filter((i) => !ids.includes(i)),
+  });
+  const banVariant = (key: string) => work.update((w) => ({ banned: [...new Set([...w.banned, key])], manual: dropFrom(w, [], [key]).manual }), false);
+  const removeOrders = (ids: string[], banKey?: string) => work.update((w) => ({
+    removed: [...new Set([...w.removed, ...ids])], banned: banKey ? [...new Set([...w.banned, banKey])] : w.banned, ...dropFrom(w, ids, banKey ? [banKey] : []) }));
+  const restoreSome = (orderIds: string[], variantKeys: string[]) => work.update((w) => ({
+    removed: w.removed.filter((i) => !orderIds.includes(i)), banned: w.banned.filter((k) => !variantKeys.includes(k)) }), orderIds.length > 0);
+  const restoreAll = () => work.update({ removed: [], banned: [] });
+  const setFixed = (ids: string[]) => work.update({ fixed: ids }, false);
+  const recomputeNow = () => { work.update((w) => ({ fixedApplied: w.fixed }), false); setRecompute((n) => n + 1); };
+  const setVias = (key: string, list: Via[]) => work.update((w) => { const next = { ...w.vias }; if (list.length) next[key] = list; else delete next[key]; return { vias: next }; }, false);
+  const editVariant = async (kind: "ltl" | "ftl", key: string, ids: string[]): Promise<{ error?: string; key?: string }> => {
+    if (!aid) return { error: "Brak analizy." };
+    try {
+      const r = await simApi.editVariant(aid, kind, key, ids);
+      if (r.error || !r.ranking || !r.key) return { error: r.error ?? "Nie udało się zmienić wariantu." };
+      qc.setQueryData<SearchResult>(searchKey, (old) => (old ? { ...old, [kind]: r.ranking! } : old));              // wariant zmienia się w miejscu: ranking nie jest przestawiany
+      const newKey = r.key, oldKey = key;
+      work.update((w) => ({ manual: [...w.manual.filter((m) => m.kind !== kind || ![oldKey, newKey].includes(setKey(m.ids))), { kind, ids: r.ids ?? ids }],
+                            vias: Object.fromEntries(Object.entries(w.vias).filter(([k]) => k !== `${kind}:${oldKey}`)) }), false);
+      toast("ok", "Zapisano zmiany w wariancie. Ranking zostaje bez zmian - „Ponów obliczenia” przeliczy go z tym wariantem.");
+      return { key: newKey };
+    } catch (e) { return { error: msg(e) }; }
+  };
 
   const sum = analysis.data?.summary;
   const tabs: [Stage, string][] = [["dane", "1 · Dane"], ["zlecenia", `2 · Zlecenia${sum ? ` (${sum.used}/${sum.total})` : ""}`],
@@ -191,6 +235,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
             <>
               <DataStage settings={settings} busy={parsing} hasData={base.length > 0} report={report} onChangeImport={(c) => sim.change(c)}
                          onSubmit={submit} onExample={async () => (await simApi.example()).text} onClear={clear} />
+              <PostalCheckPanel online={online} />
               <TablesPanel busy={parsing} notify={toast} onLoad={(name, orders) => { loadOrders(orders, { sources: [], reparsable: false, fx: null }); toast("ok", `Wczytano tabelę „${name}” (${orders.length} zleceń).`); }} />
               <HistoryPanel notify={toast} refreshKey={work.dataRev} />
             </>
@@ -201,11 +246,14 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
                                                  onRestore={() => work.update({ removed: [] })} onRetryGeo={retryGeo} onTranseu={(o) => setTranseuFor(o)} notify={toast} />}
           {(stage === "ltl" || stage === "ftl") && (
             <VariantsStage kind={stage} ranking={search.data?.[stage]} meta={search.data} loading={search.isFetching || analysis.isFetching} error={searchError}
-                           analysis={analysis.data} aid={aid} banned={banned} origin={origin}
+                           analysis={analysis.data} aid={aid} banned={banned} removed={removed} origin={origin}
                            onOrigin={(o) => sim.change({ origin_country: o.country, origin_postal: o.postal })}
                            startManual={ws.startManual} startAt={ws.startAt} onStart={(manual, at) => work.update({ startManual: manual, startAt: at }, false)}
-                           points={points} onPoints={(p: PointRow[]) => work.update({ points: p }, false)}
-                           onBan={(k) => work.update((w) => ({ banned: [...new Set([...w.banned, k])] }), false)} onRestore={() => work.update({ banned: [] }, false)} onSend={setSendFor} onTranseu={(o) => setTranseuFor(o)} />
+                           points={points} onPoints={(p: PointRow[]) => work.update({ points: p }, false)} owned={owned} onOwned={(o: OwnedRow[]) => work.update({ owned: o }, false)}
+                           fixed={fixed} fixedApplied={fixedApplied} hasManual={manual.some((m) => m.kind === stage)} onFixed={setFixed} onRecompute={recomputeNow}
+                           vias={vias} onVias={setVias} onBan={banVariant} onBanWithOrders={(k, ids) => removeOrders(ids, k)} onRemoveOrders={(ids) => removeOrders(ids)}
+                           onRestore={restoreAll} onRestoreSome={restoreSome} onSend={setSendFor} onTranseu={(o) => setTranseuFor(o)} onEdit={editVariant} notify={toast}
+                           tpl={Number(settings.values.s_tpl) || 1.75} />
           )}
           </div>
         </div>

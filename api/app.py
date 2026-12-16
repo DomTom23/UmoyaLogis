@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from ltl import archive as arch
 from ltl import cargo
+from ltl import quality
 from ltl import workspace as ws
 from ltl.export import fleet_to_xlsx
 from ltl.accounts import COOKIE, SESSION_DAYS, Accounts, AuthError, owner_of
@@ -378,6 +379,7 @@ def config(fmt: str | None = None, user: dict | None = Depends(auth)):
     svc = service()
     c = svc.ctx(fmt or (user["format_name"] if user else None))
     return {"formats": svc.formats(), "format": c.fmt, "pay_statuses": list(ws.PAY_STATUSES), "pay_terms": list(ws.PAY_TERMS),
+            "drivers": [d["name"] for d in svc.store.list_drivers()],
             "paid_kinds": ["Prom", "Pociąg", "Tunel", "Inny"],
             "calculator_url": os.environ.get("CALCULATOR_URL", ""), "user": user,
             "settings": {"fuel_price_eur": c.cost.fuel_price_eur, "fuel_l_per_100km": c.cost.fuel_l_per_100km,
@@ -492,6 +494,48 @@ def delete_route(rid: int, request: Request):
     _guard_route(rid, request)
     service().delete_route(rid)                        # zakończonej trasy (archiwum) nie usuwamy - najpierw trzeba ją wznowić
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ kierowcy (lista rozwijana na trasie)
+@app.get("/api/drivers", dependencies=[Depends(auth)])
+def drivers():
+    return {"drivers": service().store.list_drivers()}
+
+
+class DriverBody(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+@app.post("/api/drivers", dependencies=[Depends(auth)])
+def add_driver(b: DriverBody):
+    try:
+        d = service().store.add_driver(b.name)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"driver": d, "drivers": service().store.list_drivers()}
+
+
+@app.delete("/api/drivers/{driver_id}", dependencies=[Depends(auth)])
+def remove_driver(driver_id: int):
+    """Zdejmuje kierowcę z listy wyboru; trasy, na których był wybrany, zachowują jego nazwę."""
+    service().store.remove_driver(driver_id)
+    return {"drivers": service().store.list_drivers()}
+
+
+class RouteDriverBody(BaseModel):
+    driver: str = Field(default="", max_length=60)
+
+
+@app.put("/api/routes/{rid}/driver", dependencies=[Depends(auth)])
+def set_route_driver(rid: int, b: RouteDriverBody, request: Request):
+    """Kierowca trasy z listy rozwijanej (puste = nie wybrano). Działa też dla tras zakończonych; zmienia wspólną dniówkę, gdy trasy auta są tego samego dnia."""
+    _guard_route(rid, request)
+    name = b.driver.strip()
+    if name:
+        service().store.add_driver(name)                  # kierowca spoza listy (wpisany ręcznie) trafia na listę
+    if not service().store.set_route_driver(rid, name):
+        raise HTTPException(404, "Nie ma takiej trasy")
+    return {"ok": True, "driver": " ".join(name.split())[:60], "drivers": service().store.list_drivers()}
 
 
 class StatusBody(BaseModel):
@@ -847,6 +891,7 @@ def pool(fmt: str | None = None):
     for r in rows:                                    # ciężkie oferty (więcej ton na 1 LDM niż norma z ustawień) są tylko zaznaczone w tabeli - nie są wykluczane
         r["heavy"] = cargo.is_heavy(r.get("weight_t"), r.get("ldm"), ctx.cargo.warn_t_per_ldm, r.get("load_type", ""))
         r["t_per_ldm"] = cargo.t_per_ldm_of(r.get("weight_t"), r.get("ldm"))
+        quality.annotate_row(r)                       # rozładunek przed załadunkiem / zamieniona waga i LDM: zlecenie zostaje, tylko zaznaczone
     return fast_json({"format": name, "saved_at": saved_at, "orders": rows,
                       "cargo": {"warn": ctx.cargo.warn_t_per_ldm, "t_per_ldm": ctx.cargo.t_per_ldm}})
 

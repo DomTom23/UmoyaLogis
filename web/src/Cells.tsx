@@ -113,6 +113,19 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
   const canEdit = isOrder && col.edit && !readOnly;
   if (row.kind === "variant" && !row.variant?.loaded && col.kind !== "code") return <span className="muted">…</span>;    // arkusz wariantu jeszcze się liczy
 
+  if (col.kind === "driver") {                                   // kierowca jest własnością trasy (wiersz trasy); wiersze zleceń i wariantów są puste
+    if (row.kind !== "route") return <span className="muted">—</span>;
+    const cur = row.route.driver || "";
+    const names = [...new Set([...ctx.config.drivers, ...(cur ? [cur] : [])])].sort((a, b) => a.localeCompare(b, "pl"));
+    return (
+      <select className="cell-select" aria-label={`Kierowca trasy ${row.route.code}`} value={cur} title="Kierowca trasy (lista rozwijana)"
+              onChange={(e) => { if (e.target.value === "__manage") ctx.onManageDrivers(); else ctx.onSetDriver(row.route.route_id, e.target.value); }}>
+        <option value="">— wybierz —</option>
+        {names.map((n) => <option key={n} value={n}>{n}</option>)}
+        <option value="__manage">＋ Kierowcy…</option>
+      </select>
+    );
+  }
   if (col.kind === "paid") {
     if (!isOrder) return <PaidCell row={row} />;
     return typeof v === "number" ? <span title="Udział zlecenia w kosztach przepraw trasy (wg km zlecenia); płatne odcinki edytujesz w wierszu trasy">{fmtMoney(v)}</span> : <span className="muted">—</span>;

@@ -409,3 +409,18 @@ def test_done_route_can_be_copied_as_a_new_draft_and_vehicle_delete_clears_the_a
     with store._conn() as conn:
         assert conn.execute("SELECT COUNT(*) FROM archive_routes").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM archive_orders").fetchone()[0] == 0
+
+
+def test_driver_is_saved_in_the_archive_and_can_be_corrected_after_finishing(client):
+    c, store, vid = client
+    [route] = _fleet(c, vid)
+    rid = route["route_id"]
+    assert c.put(f"/api/routes/{rid}/driver", json={"driver": "Jan Kowalski"}).status_code == 200
+    assert _status(c, rid, "done").status_code == 200
+    [rec] = c.get("/api/archive").json()["routes"]
+    assert rec["driver"] == "Jan Kowalski"                                                           # kierowca zapisany w archiwum przy zakończeniu
+    assert _done(c, vid)[0]["driver"] == "Jan Kowalski" and _done(c, vid)[0]["row"]["Kierowca"] == "Jan Kowalski"
+    assert c.put(f"/api/routes/{rid}/driver", json={"driver": "Adam Nowak"}).status_code == 200       # poprawka po zakończeniu (kierowcę wolno zmienić)
+    assert c.get("/api/archive").json()["routes"][0]["driver"] == "Adam Nowak" and _done(c, vid)[0]["driver"] == "Adam Nowak"
+    assert c.get("/api/archive/export.csv?kind=routes").content.decode("utf-8-sig").splitlines()[0].count("Kierowca") == 1
+    assert _status(c, rid, "draft").status_code == 200 and _fleet(c, vid)[0]["driver"] == "Adam Nowak"   # wznowiona trasa zachowuje kierowcę

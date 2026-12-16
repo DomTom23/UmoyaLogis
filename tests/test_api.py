@@ -303,7 +303,7 @@ def test_export_xlsx_layout_and_views(client):
     ws = wb["Trasy i zlecenia"]
     header = [c_.value for c_ in ws[1]]
     from ltl.route_sheet import COLUMNS
-    assert header == COLUMNS and len(header) == 27
+    assert header == COLUMNS and len(header) == 28
     assert ws.cell(row=2, column=1).value.startswith("TR-") and ws.cell(row=3, column=1).value.endswith("-01")
     assert ws.cell(row=2, column=1).font.bold and not ws.cell(row=3, column=1).font.bold          # wiersz trasy pogrubiony
     col = {name: i for i, name in enumerate(header, start=1)}
@@ -387,12 +387,15 @@ SIM_COORDS = {("DE", "10115"): (52.52, 13.40), ("DE", "04109"): (51.34, 12.37), 
 class FakeGeo:
     """Geokoder bez internetu: kilka znanych kodów, reszta = „środek kraju”."""
     def __init__(self, online=False):
-        pass
+        self.cache_report = {"dropped": 0, "fixed": 0}
+        self.db = type("Db", (), {"stats": staticmethod(lambda: {"total": 5, "countries": {"DE": 2, "FR": 2, "PL": 1}, "built": "2026-12-01"})})()
 
     def prefetch(self, pairs, progress=None):
         return {"missing": 0}
 
-    def locate(self, country, postal, city=""):
+    def locate(self, country, postal, city="", trace=None):
+        if trace is not None:
+            trace.append(f"sprawdzam {country} {postal}")
         if (country, postal) in SIM_COORDS:
             return (*SIM_COORDS[(country, postal)], "baza")
         return 50.0, 10.0, "kraj"
@@ -1246,7 +1249,7 @@ def test_cargo_and_price_threshold_settings_are_shared_and_in_the_panel(sim_clie
     c = sim_client[0]
     s = c.get("/api/sim/settings").json()
     groups = {g["id"]: g for g in s["groups"]}
-    assert groups["cargo"]["shared"] is True and [f["key"] for f in groups["cargo"]["fields"]] == ["s_tpl", "s_tplwarn", "s_maxldm", "s_maxt"]
+    assert groups["cargo"]["shared"] is True and [f["key"] for f in groups["cargo"]["fields"]] == ["s_tpl", "s_tplwarn", "s_maxldm", "s_maxt", "s_swapfix"]
     assert "s_minprice" in [f["key"] for f in groups["costs"]["fields"]] and [g["id"] for g in s["groups"]][:2] == ["costs", "cargo"]
     v = s["values"]
     assert (v["s_tpl"], v["s_tplwarn"], v["s_maxldm"], v["s_maxt"], v["s_minprice"]) == (1.75, 1.5, 15.6, 26.0, 250.0)
@@ -1292,6 +1295,58 @@ def test_heavy_offers_are_marked_and_weight_converts_to_ldm_in_simulator_and_cal
     c.put("/api/sim/settings", json={"values": {"s_tpl": 0}})
     off = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
     assert next(o for o in off["orders"] if o["id"] == "A1")["ldm"] == 3.0
+
+
+def test_data_quality_flags_reach_simulator_and_calculator_and_orders_stay_in_the_search(sim_client):
+    c, store, vid = sim_client
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)"}})                    # okna czasowe zostają włączone (domyślnie)
+    rows = _sim_rows()
+    rows[0] = {**rows[0], "weight_t": 13.6, "ldm": 24.0, "load_date": "2026-12-16", "unload_date": "2026-12-14"}      # Timocom: zamienione kolumny i rozładunek przed załadunkiem
+    an = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    a1, b2 = (next(o for o in an["orders"] if o["id"] == i) for i in ("A1", "B2"))
+    assert a1["swapped"] is True and (a1["weight_t"], a1["ldm"]) == (24.0, 13.6) and a1["date_issue"] is True and a1["exclusion"] == ""
+    assert "zamienione miejscami" in a1["quality_note"] and "przed datą załadunku" in a1["quality_note"]
+    assert b2["swapped"] is False and b2["date_issue"] is False and b2["quality_note"] == ""
+    pool = c.get("/api/pool").json()["orders"]                                                              # Kalkulator: te same znaczniki w „Zleceniach z wyszukiwania”
+    pa = next(o for o in pool if o["id"] == "A1")
+    assert pa["swapped"] is True and pa["date_issue"] is True and "zamienione" in pa["quality_note"].lower() and next(o for o in pool if o["id"] == "B2")["quality_note"] == ""
+    # ręczna poprawka daty i wagi w tabeli puli zdejmuje ostrzeżenia
+    r = c.patch("/api/pool/orders/A1", json={"expect": {"start_country": "DE", "start_postal": "10115", "end_country": "FR", "end_postal": "75001"},
+                                              "fields": {"unload_date": "2026-12-18", "weight_t": 20.0}}).json()
+    assert r["order"]["date_issue"] is False and r["order"]["swapped"] is False and r["order"]["quality_note"] == ""
+    # wyłączone w ustawieniach: oferta zostaje „za duża dla naczepy”
+    c.put("/api/sim/settings", json={"values": {"s_swapfix": False}})
+    off = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    o1 = next(o for o in off["orders"] if o["id"] == "A1")
+    assert o1["swapped"] is False and "za duże dla naczepy" in o1["exclusion"]
+    c.put("/api/sim/settings", json={"values": {"s_swapfix": True}})
+    # wyszukiwanie z oknami czasowymi: zlecenie z rozładunkiem przed załadunkiem może wejść do wariantu
+    an = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    res = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"]}).json()
+    assert res["windows"] is True and any("A1" in v["order_ids"] for v in res["ltl"]["variants"] + res["ftl"]["variants"])
+
+
+def test_search_returns_all_checked_variants_for_the_firm_price_preview(sim_client):
+    """Tabela rankingu zostaje przy ``s_topn`` wariantach; reszta sprawdzonych na drogach idzie w ``more`` (tylko do podglądu „bez szacunków”)."""
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False, "s_topn": 3, "s_ncheck": 20, "s_maxord": 2}})
+    base = {"source": "Timocom", "weight_t": 2.0, "load_date": "2026-12-10", "unload_date": "2026-12-12", "status": "OK", "ldm": 3.0, "distance_km": 1000,
+            "start_country": "DE", "start_postal": "10115", "end_country": "FR", "end_postal": "75001"}
+    rows = [{**base, "id": f"K{i}", "client": f"Klient{i}", "price_eur": 1000 + 100 * i, "start_postal": "10115" if i % 2 else "04109",
+             "end_postal": "75001" if i % 3 else "77140", "weight_t": 2.0 + i / 10} for i in range(8)]
+    rows += [{**base, "id": "NOPRICE", "client": "Szac", "price_eur": None, "ldm": 4.0}]                      # oferta bez ceny: dostaje szacunek
+    an = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    res = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"]}).json()
+    ltl = res["ltl"]
+    assert len(ltl["variants"]) <= 3 and [v["rank"] for v in ltl["variants"]] == list(range(1, len(ltl["variants"]) + 1))
+    assert len(ltl["more"]) > 0 and ltl["more"][0]["rank"] == len(ltl["variants"]) + 1                       # numeracja ciągła
+    profits = [v["profit"] for v in ltl["variants"] + ltl["more"]]
+    assert profits == sorted(profits, reverse=True)                                                          # główna tabela to początek tej samej listy
+    key = ltl["more"][0]["key"]
+    assert c.get(f"/api/sim/analysis/{an['analysis_id']}/map", params={"kind": "ltl", "key": key}).status_code == 200   # wariant z podglądu ma trasę na mapie
+    ghosts = c.get(f"/api/sim/analysis/{an['analysis_id']}/ghosts", params={"kind": "ltl", "key": ltl["variants"][0]["key"]}).json()
+    assert {g["rank"] for g in ghosts["ghosts"]} <= set(range(1, len(ltl["variants"]) + 1))                  # szare linie tylko dla wariantów z głównej tabeli
+    assert all("profit_firm" in v and "estimated_ids" in v for v in ltl["variants"] + ltl["more"])
 
 
 def test_new_vehicle_limits_and_one_time_migration_of_the_old_defaults(tmp_path):
@@ -1352,3 +1407,131 @@ def test_pool_orders_are_editable_in_the_table_and_saved_in_the_simulator_too(si
     assert c.patch("/api/pool/orders/A1", json={"expect": new_expect, "fields": {"nieznane": 1}}).status_code == 400
     assert c.patch("/api/pool/orders/A1", json={"expect": expect, "fields": {"client": "Stare kody"}}).status_code == 400       # kody się zmieniły: to już inne zlecenie
     assert c.patch("/api/pool/orders/ZZ", json={"expect": expect, "fields": {"client": "X"}}).status_code == 400
+
+
+# ------------------------------------------------------------------ kierowca trasy (lista rozwijana) i jedna dniówka, gdy trasy auta stykają się tego samego dnia
+def _second_route_plan(start_day="2026-12-03", unload="2026-12-05"):
+    p = w.new_plan()
+    p["start_at"] = f"{start_day}T06:00:00"
+    p["orders"].append(w.clean_order({
+        "id": "N0", "client": "Klient", "start_country": "DE", "start_postal": "10115", "end_country": "FR", "end_postal": "75001", "ldm": 4, "weight_t": 6,
+        "price_eur": 1200, "distance_km": 1000, "start_lat": 52.5, "start_lon": 13.4, "end_lat": 48.86, "end_lon": 2.35,
+        "load_date": start_day, "unload_date": unload}))
+    p["stops"] += [{"kind": "L", "order_id": "N0"}, {"kind": "U", "order_id": "N0"}]
+    return p
+
+
+def test_driver_day_is_charged_once_when_routes_meet_on_the_same_day_and_drivers_are_chosen_per_route(client):
+    c, store, vid = client
+    day = 300.0                                                                                           # s_day (domyślna dniówka kierowcy)
+    rid2, _ = store.create_route("group", "", vid, _second_route_plan("2026-12-03"), by="Jan")           # pierwsza trasa kończy się 03.12, ta zaczyna się 03.12
+    r1, r2 = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]
+    assert r1["cost"].get("shared_day_credit") in (None, 0)
+    assert r2["cost"]["shared_day_credit"] == day                                                        # jedna dniówka kierowcy (s_day) mniej
+    assert abs(r2["cost"]["labor"] + day - r2["cost"]["days"] * day) < 0.01 and abs(r2["cost"]["profit"] - (r2["row"]["Łącznie (€)"] - r2["cost"]["total"])) < 0.01
+    assert r2["row"]["Koszt razem (€)"] == round(r2["cost"]["total"], 2)                                  # arkusz pokazuje koszt już po uldze
+    # inny dzień: pełny koszt pracy
+    store.create_route("group", "", vid, _second_route_plan("2026-12-04", "2026-12-06"), by="Jan")
+    r3 = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][2]
+    assert r3["cost"].get("shared_day_credit") in (None, 0) and abs(r3["cost"]["labor"] - r3["cost"]["days"] * day) < 0.01
+    # kierowcy: lista, wybór na trasie, dwóch różnych = dwie dniówki, ten sam (bez względu na wielkość liter) = jedna
+    assert c.get("/api/drivers").json()["drivers"] == [] and c.get("/api/config").json()["drivers"] == []
+    assert c.put(f"/api/routes/{r1['route_id']}/driver", json={"driver": "Jan Kowalski"}).json()["driver"] == "Jan Kowalski"
+    assert c.put(f"/api/routes/{rid2}/driver", json={"driver": "Adam Nowak"}).status_code == 200
+    assert [d["name"] for d in c.get("/api/drivers").json()["drivers"]] == ["Adam Nowak", "Jan Kowalski"] and c.get("/api/config").json()["drivers"] == ["Adam Nowak", "Jan Kowalski"]
+    r1, r2, _ = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]
+    assert r1["driver"] == "Jan Kowalski" and r1["row"]["Kierowca"] == "Jan Kowalski" and r2["driver"] == "Adam Nowak"
+    assert r2["cost"].get("shared_day_credit") in (None, 0) and abs(r2["cost"]["labor"] - r2["cost"]["days"] * day) < 0.01          # dwóch kierowców: bez ulgi
+    c.put(f"/api/routes/{rid2}/driver", json={"driver": "jan  kowalski"})
+    r2 = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][1]
+    assert r2["driver"] == "jan kowalski" and r2["cost"]["shared_day_credit"] == day                       # ten sam kierowca (spacje i wielkość liter bez znaczenia): ulga wraca
+    assert [d["name"] for d in c.get("/api/drivers").json()["drivers"]] == ["Adam Nowak", "Jan Kowalski"]     # nazwa z innej wielkości liter nie tworzy duplikatu
+    # usunięcie z listy nie kasuje kierowcy na trasie; pusty wybór = brak kierowcy
+    adam = next(d["id"] for d in c.get("/api/drivers").json()["drivers"] if d["name"] == "Adam Nowak")
+    assert [d["name"] for d in c.delete(f"/api/drivers/{adam}").json()["drivers"]] == ["Jan Kowalski"]
+    assert c.put(f"/api/routes/{rid2}/driver", json={"driver": ""}).json()["driver"] == "" and store.get_route(rid2)["driver"] == ""
+    assert c.put("/api/routes/9999/driver", json={"driver": "X"}).status_code in (403, 404)
+    assert c.post("/api/drivers", json={"name": "   "}).status_code == 422
+
+
+def _sim_rows3():
+    """Trzy zlecenia, które mieszczą się razem na naczepie (15 LDM), plus jedno kabotażowe (wykluczone)."""
+    d4 = {"source": "Timocom", "weight_t": 3.0, "load_date": "2026-12-10", "unload_date": "2026-12-12", "status": "OK", "id": "D4", "client": "Delta",
+          "start_country": "DE", "start_postal": "04109", "end_country": "FR", "end_postal": "75001", "ldm": 4.0, "price_eur": 1000, "distance_km": 1000}
+    return _sim_rows() + [d4]
+
+
+def test_sim_variant_edit_pins_manual_owned_detail_and_postal_check(sim_client):
+    """Parytet ze Streamlitem: ręczna zmiana składu wariantu (wariant zostaje w rankingu), przypięte i posiadane zlecenia jako obowiązkowe,
+    szczegóły wariantu z punktami pośrednimi i tabelą „krok po kroku”, diagnostyka kodu pocztowego oraz zapisane rankingi."""
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False}})
+    an = c.post("/api/sim/analyze", json={"orders": _sim_rows3(), "online": False}).json()
+    aid = an["analysis_id"]
+    res = c.post("/api/sim/search", json={"analysis_id": aid}).json()
+    keys = [v["key"] for v in res["ltl"]["variants"]]
+    assert "A1+B2+D4" in keys and res["ltl"]["stats"]["evaluated"] and res["max_orders"] and res["max_ldm"] == 15.6
+    assert all(v["manual"] is False for v in res["ltl"]["variants"])
+
+    # szczegóły wariantu: trasa, koszty, harmonogram, krok po kroku (S, 1, 2, ...) i tabela zleceń
+    d = c.post(f"/api/sim/analysis/{aid}/detail", json={"kind": "ltl", "key": "A1+B2+D4"}).json()
+    assert d["vias"] == [] and len(d["map"]["legs"]) == len(d["map"]["stops"]) - 1 and d["kpis"]["revenue"] == 3700
+    assert set(d["flags"]) <= {"A1", "B2", "D4"}                                  # znaczniki jakości tylko dla zleceń wariantu
+    assert d["steps"][-1]["Zlecenie"] and [x["Zlecenie"] for x in d["orders_table"]] == [x["order_id"] for x in d["map"]["stops"] if x["kind"] == "L"]
+    assert d["route"]["has_real"] is False and d["schedule"]["auto_start"] is True and d["kpis"]["day_cost"] > 0
+    # punkt pośredni: dodanie, przesunięcie i usunięcie na wskazanym odcinku zmienia trasę i koszty
+    base_km = d["kpis"]["total_km"]
+    d2 = c.post(f"/api/sim/analysis/{aid}/detail", json={"kind": "ltl", "key": "A1+B2+D4", "vias": d["vias"],
+                                                         "event": {"action": "add_via", "leg": 0, "lat": 53.5, "lon": 8.0}}).json()
+    assert len(d2["vias"]) == 1 and d2["vias"][0]["leg"] == 0 and d2["kpis"]["total_km"] > base_km
+    vid = d2["vias"][0]["id"]
+    d3 = c.post(f"/api/sim/analysis/{aid}/detail", json={"kind": "ltl", "key": "A1+B2+D4", "vias": d2["vias"],
+                                                         "event": {"action": "move_via", "id": vid, "lat": 52.0, "lon": 9.0}}).json()
+    assert d3["vias"][0]["lat"] == 52.0
+    assert c.post(f"/api/sim/analysis/{aid}/detail", json={"kind": "ltl", "key": "A1+B2+D4", "vias": d3["vias"], "event": {"action": "reset"}}).json()["vias"] == []
+    assert c.post(f"/api/sim/analysis/{aid}/detail", json={"kind": "ltl", "key": "nie-ma"}).status_code == 410
+
+    # ręczna zmiana składu: usunięcie D4 z wariantu zmienia go w miejscu i zapamiętuje jako ręczny
+    e = c.post(f"/api/sim/analysis/{aid}/variant", json={"kind": "ltl", "key": "A1+B2+D4", "ids": ["A1", "B2"]}).json()
+    assert e["key"] == "A1+B2" and "A1+B2+D4" not in [v["key"] for v in e["ranking"]["variants"] + e["ranking"]["more"]]
+    mine = [v for v in e["ranking"]["variants"] + e["ranking"]["more"] if v["key"] == "A1+B2"]
+    assert len(mine) == 1 and mine[0]["manual"] is True
+    bad = c.post(f"/api/sim/analysis/{aid}/variant", json={"kind": "ltl", "key": "A1+B2", "ids": ["A1", "ZZ9"]}).json()
+    assert "ZZ9" in bad["error"]                                                 # zlecenia nie ma już w wyszukiwaniu
+    # „Ponów obliczenia”: ręczny wariant bierze udział w rankingu, także gdy jest stratny albo poza pierwszymi top_n
+    again = c.post("/api/sim/search", json={"analysis_id": aid, "manual": [{"kind": "ltl", "ids": ["A1", "B2"]}]}).json()
+    assert [v["manual"] for v in again["ltl"]["variants"] + again["ltl"]["more"] if v["key"] == "A1+B2"] == [True]
+
+    # przypięte zlecenie jest obowiązkowe w każdym wariancie
+    pinned = c.post("/api/sim/search", json={"analysis_id": aid, "fixed": ["D4"]}).json()
+    assert pinned["fixed_applied"] == ["D4"] and pinned["ltl"]["variants"] and all("D4" in v["order_ids"] for v in pinned["ltl"]["variants"])
+
+    # zlecenie posiadane: numer O1, jedzie w każdym wariancie, wpada do puli Kalkulatora i nie da się go usunąć z wariantu
+    own = {"client": "Nasz klient", "country": "DE", "postal": "10115", "drop_country": "FR", "drop_postal": "75001", "ldm": 3, "weight": 2, "price": 800}
+    owned = c.post("/api/sim/search", json={"analysis_id": aid, "owned": [own]}).json()
+    assert owned["forced"] == ["O1"] and owned["own_orders"][0]["source"] == "Posiadane" and owned["ltl"]["variants"]
+    assert all("O1" in v["order_ids"] for v in owned["ltl"]["variants"])
+    k = owned["ltl"]["variants"][0]                                              # (stan analizy = ostatnie wyszukiwanie, więc odmowa przed kolejnym)
+    refuse = c.post(f"/api/sim/analysis/{aid}/variant", json={"kind": "ltl", "key": k["key"], "ids": [i for i in k["order_ids"] if i != "O1"]}).json()
+    assert "obowiązkowe" in refuse["error"]
+    ok = c.post("/api/sim/search", json={"analysis_id": aid, "owned": [{**own, "postal": ""}]}).json()
+    assert ok["forced"] == [] and any("kod pocztowy" in n for n in ok["point_notes"])
+
+    # diagnostyka kodu pocztowego
+    chk = c.post("/api/sim/geo/check", json={"country": "de", "postal": "10115", "online": False}).json()
+    assert chk["src"] == "baza" and chk["candidates"] and chk["steps"] and chk["db"]["total"] == 5 and chk["country"] == "DE"
+    assert c.post("/api/sim/geo/check", json={"country": "DE", "postal": "00000", "online": False}).json()["src"] == "kraj"
+    assert c.get("/api/sim/geo/status").json()["db"]["total"] == 5
+
+    # zapisane rankingi: widoczna tabela z wartościami z chwili zapisu, nazwy unikalne, usuwanie
+    shown = [v["key"] for v in res["ltl"]["variants"]]
+    plain = c.post("/api/sim/search", json={"analysis_id": aid}).json()
+    saved = c.post("/api/sim/rankings", json={"analysis_id": aid, "kind": "ltl", "keys": shown, "name": "Tydzień 50", "firm": True}).json()
+    assert saved["name"] == "Tydzień 50" and saved["rankings"][0]["n_rows"] == len(shown)
+    assert c.post("/api/sim/rankings", json={"analysis_id": aid, "kind": "ltl", "keys": shown, "name": "Tydzień 50"}).status_code == 409
+    assert c.post("/api/sim/rankings", json={"analysis_id": aid, "kind": "ltl", "keys": shown, "name": "Tydzień 50", "overwrite": True, "firm": True}).status_code == 200
+    assert c.post("/api/sim/rankings", json={"analysis_id": aid, "kind": "ltl", "keys": shown, "name": "  "}).status_code == 400
+    ld = c.get("/api/sim/rankings/Tydzień 50").json()
+    assert "Zysk bez szac. (EUR)" in ld["columns"] and len(ld["rows"]) == len(plain["ltl"]["variants"]) and ld["rows"][0]["#"] == 1
+    assert c.get("/api/sim/rankings/brak").status_code == 404
+    assert c.delete("/api/sim/rankings/Tydzień 50").json()["rankings"] == []

@@ -13,6 +13,7 @@ export interface PaidSection { kind: string; name: string; cost_eur: number }
 export interface RouteSheet {
   route_id: number; code: string; seq: number; active_variant_id: number | null; variants: VariantInfo[];
   status: RouteStatus; started_at: string | null; finished_at: string | null; finished_by: string;
+  driver: string;                           // kierowca trasy (lista rozwijana w tabeli; pusty = nie wybrano)
   variants_hidden: number;                  // trasa w trakcie / zakończona pokazuje jeden wariant; tyle innych jest schowanych (wrócą po cofnięciu do roboczych)
   variant_id: number; label: string; version: number; updated_by: string; updated_at: string; note: string;
   start_at: string | null; row: Row; children: Child[]; evaluated: boolean; why: string; problems: string[];
@@ -45,7 +46,7 @@ export interface SessionInfo {
 }
 export interface RegistrationSettings { mode: RegistrationMode; code_set: boolean; pending_count: number }
 export interface Config {
-  formats: string[]; format: string; calculator_url: string; user: Account | null; pay_statuses: string[]; pay_terms: number[]; paid_kinds: string[];
+  formats: string[]; format: string; calculator_url: string; user: Account | null; pay_statuses: string[]; pay_terms: number[]; paid_kinds: string[]; drivers: string[];
   settings: { fuel_price_eur: number; fuel_l_per_100km: number; day_cost_eur: number; toll_eur_per_km: number;
               avg_speed_kmh: number; provider: string };
 }
@@ -66,6 +67,7 @@ export interface PoolOrder {
   price_eur: number; price_used_eur?: number; distance_km?: number | null; distance_est_km?: number | null; profit_single_eur?: number | null;
   price_kind?: "oferta" | "szacunek" | "brak"; price_note?: string; price_rule?: string;     // szacunek: opis wyliczenia i reguła
   heavy?: boolean; t_per_ldm?: number | null;                                                  // ciężka oferta (więcej ton na 1 LDM niż norma): tylko zaznaczona
+  swapped?: boolean; date_issue?: boolean; quality_note?: string;                              // zamieniona waga i LDM (poprawione) / rozładunek przed załadunkiem: tylko zaznaczone
 }
 export interface MapData {
   stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];

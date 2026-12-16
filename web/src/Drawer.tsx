@@ -62,7 +62,7 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
                 <div className="kpi"><span>Marża łącznie</span><b className={margin !== null && margin >= 0 ? "pos" : "neg"}>{eur(margin)}</b></div>
                 <div className="kpi"><span>Przychód</span><b>{eur(c.revenue)}</b></div>
                 <div className="kpi"><span>Koszty</span><b>{eur(c.total)}</b><em>paliwo {fmtInt(c.fuel ?? 0)} · myto {fmtInt(c.tolls ?? 0)} · praca {fmtInt(c.labor ?? 0)}{c.fees ? ` · przeprawy ${fmtInt(c.fees)}` : ""}</em></div>
-                <div className="kpi"><span>Km pełne / puste</span><b>{fmtInt(c.loaded_km ?? 0)} / {fmtInt(c.empty_km ?? 0)}</b></div>
+                <div className="kpi"><span>Km pełne / puste</span><b>{fmtInt(c.loaded_km ?? 0)} / {fmtInt(c.empty_km ?? 0)}</b><em>razem {fmtInt((c.loaded_km ?? 0) + (c.empty_km ?? 0))} km</em></div>
                 <div className="kpi"><span>Naczepa</span>
                   <b className={(c.peak_ldm ?? 0) <= route.limits.max_ldm && (c.peak_weight_t ?? 0) <= route.limits.max_weight_t ? "pos" : "neg"}>
                     {fmtDec1(c.peak_ldm ?? 0)} / {route.limits.max_ldm} LDM</b>
@@ -70,6 +70,10 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
                 {s && <div className="kpi"><span>Terminy</span><b className={s.feasible ? "pos" : "neg"}>{s.feasible ? "w oknach" : `+${s.max_late_h.toFixed(1)} h`}</b>
                   <em>{(s.total_h / 24).toFixed(1)} dnia · czekanie {s.wait_h.toFixed(0)} h</em></div>}
               </div>
+            )}
+            {c && (c.shared_day_credit ?? 0) > 0 && (
+              <p className="small shared-day" role="note">Wspólna dniówka kierowcy: poprzednia trasa tego auta kończy się dnia, w którym ta się zaczyna, więc dniówka jest naliczona raz -
+                praca kierowcy tej trasy jest pomniejszona o {eur(c.shared_day_credit)}{route.driver ? ` (kierowca: ${route.driver})` : ""}.</p>
             )}
             {c && c.orders_total != null && route.children.length > 0 && (
               <p className="small muted">Koszty zleceń w tabeli to udział kosztów trasy wg km zlecenia (tak samo liczona jest marża zlecenia): razem {eur(c.orders_total)} z {eur(c.total)}

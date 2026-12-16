@@ -4,6 +4,7 @@ Bez zależności od Streamlita i FastAPI - tylko ``ltl``. Interfejs HTTP to ``ap
 from __future__ import annotations
 
 import copy
+import dataclasses
 import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +16,7 @@ from typing import Callable
 import pandas as pd
 
 from . import cargo
+from . import quality
 from . import route_sheet as rsh
 from . import runtime
 from . import workspace as ws
@@ -154,8 +156,8 @@ class WorkspaceService:
             plan = self._plan(row)
             end = rsh.end_of(plan, ctx.place)
             if end["place"] != "—":
-                return {**end, "start": end_point(plan, ctx.geocode)}
-        return {"place": self._vehicle_place(ctx, vehicle), "date": None, "start": None}
+                return {**end, "start": end_point(plan, ctx.geocode), "driver": r.get("driver", "")}
+        return {"place": self._vehicle_place(ctx, vehicle), "date": None, "start": None, "driver": ""}
 
     @staticmethod
     def _shown_variant(route: dict, selected: dict | None) -> int | None:
@@ -171,13 +173,13 @@ class WorkspaceService:
         return self.prev_end(ctx, vehicle, routes, route, selected)["start"]
 
     @staticmethod
-    def _sheet_key(ctx: WsCtx, vehicle: dict, vrow: dict, prev: dict) -> tuple:
+    def _sheet_key(ctx: WsCtx, vehicle: dict, vrow: dict, prev: dict, driver: str = "") -> tuple:
         """Klucz pamięci arkuszy: wszystko, od czego zależy arkusz poza planem i ustawieniami - poprzednia trasa oraz dane pojazdu (limity naczepy ->
         ostrzeżenia o przeładowaniu, miejsce startu -> km dojazdu); bez tego po edycji auta arkusz zostawał stary do restartu."""
         veh_sig = tuple(vehicle.get(k) for k in ("max_ldm", "max_weight_t", "start_country", "start_postal", "start_city"))
         st = prev.get("start") or {}
         chain_sig = tuple(st.get(k) if k not in ("lat", "lon") or st.get(k) is None else round(st[k], 5) for k in ("country", "postal", "lat", "lon"))
-        return (vrow["id"], vrow["version"], ctx.sig, prev["place"], str(prev["date"]), veh_sig, chain_sig)
+        return (vrow["id"], vrow["version"], ctx.sig, prev["place"], str(prev["date"]), veh_sig, chain_sig, (driver or "").casefold(), (prev.get("driver") or "").casefold())
 
     def variant_sheet(self, ctx: WsCtx, vehicle: dict, routes: list[dict], route: dict, vrow: dict,
                       prev: dict | None = None, selected: dict | None = None) -> dict:
@@ -192,7 +194,7 @@ class WorkspaceService:
 
     def base_sheet(self, ctx: WsCtx, vehicle: dict, route: dict, vrow: dict, prev: dict) -> dict:
         """Arkusz wariantu bez pól trasy (z pamięci podręcznej, a gdy go tam nie ma - policzony i zapamiętany)."""
-        key = self._sheet_key(ctx, vehicle, vrow, prev)
+        key = self._sheet_key(ctx, vehicle, vrow, prev, route.get("driver", ""))
         with self._lock:
             hit = self._sheet_cache.get(key)
         if hit is None:
@@ -209,6 +211,9 @@ class WorkspaceService:
         """Pola trasy (numer, status, wariant wybrany i lista wariantów) dołożone do arkusza wariantu. Trasa w trakcie i zakończona pokazuje
         tylko wybrany wariant (``variants_hidden`` = ile innych zostało w bazie, schowanych do czasu cofnięcia do roboczych)."""
         out["route_id"], out["code"], out["seq"] = route["id"], route["code"], route["seq"]
+        out["driver"] = route.get("driver", "") or ""
+        if isinstance(out.get("row"), dict):                  # arkusz bywa z pamięci (wspólny, tylko do odczytu): kierowca trasy to jej własność, nie wariantu
+            out["row"] = {**out["row"], "Kierowca": out["driver"] or None}
         out["active_variant_id"] = route["active_variant_id"]
         out["status"] = route.get("status", "draft")
         out["started_at"], out["finished_at"], out["finished_by"] = route.get("started_at"), route.get("finished_at"), route.get("finished_by", "")
@@ -216,6 +221,19 @@ class WorkspaceService:
         out["variants"] = [{"id": v["id"], "label": v["label"], "n_orders": v["n_orders"], "active": v["id"] == route["active_variant_id"]} for v in shown]
         out["variants_hidden"] = len(variants) - len(shown)
         return out
+
+    @staticmethod
+    def shared_day_credit(ctx: WsCtx, route: dict, prev: dict, depart, ev: dict | None) -> float:
+        """Ulga na wspólny dzień pracy kierowcy: gdy poprzednia trasa tego auta kończy się (ostatni rozładunek) tego samego dnia, w którym ta się zaczyna,
+        dniówka kierowcy (``s_day``, np. 300 EUR) jest naliczona raz - ta trasa dostaje ulgę o jedną dniówkę (nie większą niż jej koszt pracy). Dwóch różnych
+        kierowców (obaj wybrani na trasach) to dwie dniówki, więc ulgi nie ma; brak wyboru kierowcy = jeden kierowca auta."""
+        pdate = prev.get("date")
+        if ev is None or not pdate or depart is None or pdate != depart:
+            return 0.0
+        a, b = (prev.get("driver") or "").strip().casefold(), (route.get("driver") or "").strip().casefold()
+        if a and b and a != b:
+            return 0.0
+        return round(max(0.0, min(float(ctx.cost.day_cost_eur), float(ev.get("labor") or 0.0))), 2)
 
     def _build_sheet(self, ctx: WsCtx, vehicle: dict, route: dict, vrow: dict, plan: dict, prev: dict) -> dict:
         e: Eval | None
@@ -229,6 +247,10 @@ class WorkspaceService:
             depart = datetime.fromisoformat(plan["start_at"]).date()
         elif e is not None:
             depart = from_h(e.sch.start_h).date()
+        credit = self.shared_day_credit(ctx, route, prev, depart, e.ev if e else None)
+        if credit:                                     # poprzednia trasa tego auta kończy się dnia, w którym ta się zaczyna: dniówka kierowcy raz, nie dwa razy
+            e = dataclasses.replace(e, ev={**e.ev, "labor": e.ev["labor"] - credit, "total": e.ev["total"] - credit,
+                                           "profit": e.ev["profit"] + credit, "shared_day_credit": credit})
         shown_prev = {"place": self._vehicle_place(ctx, vehicle), "date": prev.get("date")} if plan.get("start_base") else prev
         route_row, order_rows, end = rsh.build_sheet(route["code"], plan, e.ev if e else None, e.route.km if e else None,
                                                      calendar_days(e), shown_prev, ctx.place, depart, ctx.cargo.warn_t_per_ldm)
@@ -243,7 +265,7 @@ class WorkspaceService:
                     "straight_legs": list(r.straight_legs), "notes": r.notes}
             ev = e.ev
             cost = {k: ev.get(k) for k in ("revenue", "total", "profit", "fuel", "tolls", "labor", "fees", "idle_cost", "days",
-                                           "drive_h", "loaded_km", "empty_km", "manual_fees")}
+                                           "drive_h", "loaded_km", "empty_km", "manual_fees", "shared_day_credit")}
             cost["peak_ldm"], cost["peak_weight_t"] = e.v.peak_ldm, e.v.peak_weight_t
             by_country = [{"cc": r["cc"], "km": round(r["km"], 1), "toll": round(r["toll"], 2), "fuel": round(r["fuel"], 2)}
                           for r in ev.get("by_country", []) if r["km"] >= 0.5]      # km, myto i paliwo w krajach trasy (stawki wg kraju albo ogólne)
@@ -318,11 +340,11 @@ class WorkspaceService:
         cold_ends = sum(1 for _, vrow in items if (vrow["id"], vrow["version"], ctx.sig) not in self._end_cache)
         ends = self.run_parallel([lambda vrow=vrow: self._end_info(ctx, vrow) for _, vrow in items], parallel=cold_ends > 1)
         prevs, prev = [], self.prev_end(ctx, vehicle, routes, items[0][0], selected)
-        for end in ends:
+        for (r, _), end in zip(items, ends):
             prevs.append(prev)
             if end:                                           # trasa bez zleceń nie przesuwa startu następnej
-                prev = {"place": end["place"], "date": end["date"], "start": end["start"]}
-        cold = sum(1 for (_, vrow), p in zip(items, prevs) if self._sheet_key(ctx, vehicle, vrow, p) not in self._sheet_cache)
+                prev = {"place": end["place"], "date": end["date"], "start": end["start"], "driver": r.get("driver", "")}
+        cold = sum(1 for (r, vrow), p in zip(items, prevs) if self._sheet_key(ctx, vehicle, vrow, p, r.get("driver", "")) not in self._sheet_cache)
         return self.run_parallel([lambda r=r, vrow=vrow, p=p: self.variant_sheet(ctx, vehicle, routes, r, vrow, prev=p, selected=selected)
                                   for (r, vrow), p in zip(items, prevs)], parallel=cold > 1)
 
@@ -627,6 +649,8 @@ class WorkspaceService:
             patch = common(row)
             if "price_eur" in changed:                              # cena wpisana w trasie to już cena „z oferty”, a nie szacunek
                 patch.update(price_used_eur=after["price_eur"], price_kind="oferta", price_note="", price_rule="")
+            if "weight_t" in changed or "ldm" in changed:           # waga i LDM poprawione ręcznie: ostrzeżenie o zamianie z analizy przestaje być aktualne
+                patch["swapped"] = False
             for side in ("start", "end"):
                 if f"{side}_country" in changed or f"{side}_postal" in changed:
                     patch[f"{side}_lat"], patch[f"{side}_lon"] = after.get(f"{side}_lat"), after.get(f"{side}_lon")
@@ -691,6 +715,7 @@ class WorkspaceService:
             raise ValueError("Nie udało się zapisać zmiany - lista zleceń zmieniła się w międzyczasie. Odśwież listę.")
         fresh["heavy"] = cargo.is_heavy(fresh.get("weight_t"), fresh.get("ldm"), ctx.cargo.warn_t_per_ldm, fresh.get("load_type", ""))
         fresh["t_per_ldm"] = cargo.t_per_ldm_of(fresh.get("weight_t"), fresh.get("ldm"))
+        quality.annotate_row(fresh)
         return {"order": fresh, "lists": lists, **result}
 
     def set_paid_sections(self, variant_id: int, version: int, sections: list[dict], user: str) -> int:

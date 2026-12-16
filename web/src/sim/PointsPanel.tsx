@@ -1,32 +1,42 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Plus, Trash2 } from "lucide-react";
-import type { Origin, PointRow } from "./types";
+import type { Origin, OwnedRow, PointRow } from "./types";
 
 const EMPTY_POINT: PointRow = { country: "PL", postal: "", desc: "", ldm: null, weight: null, price: null, date: "", drop_country: "", drop_postal: "", drop_desc: "" };
+const EMPTY_OWNED: OwnedRow = { client: "", country: "PL", postal: "", city: "", drop_country: "", drop_postal: "", drop_city: "", ldm: null, weight: null, price: null, date: "", unload_date: "" };
 const num = (s: string): number | null => { const n = Number(s.replace(",", ".")); return s.trim() !== "" && Number.isFinite(n) ? n : null; };
-const same = (a: PointRow[], b: PointRow[]) => JSON.stringify(a) === JSON.stringify(b);
+const same = (a: unknown[], b: unknown[]) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * Start pojazdu, data wyjazdu i punkty dodatkowe. Punkt dodatkowy to miejsce, które trasa musi zahaczyć po drodze; opcjonalnie ma
  * własny ładunek (LDM / waga / cena) i miejsce zrzutu - taki ładunek jedzie w każdym wariancie razem ze zleceniami z giełdy.
  * Zmiany punktów wchodzą w życie po „Zastosuj” (każde zastosowanie liczy ranking od nowa).
  */
-export function PointsPanel({ origin, onOrigin, startManual, startAt, onStart, points, onPoints, originNote, pointNotes }: {
+export function PointsPanel({ origin, onOrigin, startManual, startAt, onStart, points, onPoints, owned, onOwned, originNote, pointNotes, maxLdm, maxT }: {
   origin: Origin; onOrigin: (o: Origin) => void; startManual: boolean; startAt: string; onStart: (manual: boolean, at: string) => void;
-  points: PointRow[]; onPoints: (p: PointRow[]) => void; originNote: string; pointNotes: string[];
+  points: PointRow[]; onPoints: (p: PointRow[]) => void; owned: OwnedRow[]; onOwned: (o: OwnedRow[]) => void; originNote: string; pointNotes: string[];
+  maxLdm: number; maxT: number;
 }) {
   const [country, setCountry] = useState(origin.country), [postal, setPostal] = useState(origin.postal);
   const [draft, setDraft] = useState<PointRow[]>(points);
+  const [ownDraft, setOwnDraft] = useState<OwnedRow[]>(owned);
   useEffect(() => { setCountry(origin.country); setPostal(origin.postal); }, [origin.country, origin.postal]);
   useEffect(() => { setDraft(points); }, [points]);
-  const dirty = !same(draft.filter((p) => p.country.trim() && p.postal.trim()), points);
+  useEffect(() => { setOwnDraft(owned); }, [owned]);
+  const cleanPoints = () => draft.filter((p) => p.country.trim() && p.postal.trim()).map((p) => ({ ...p, country: p.country.trim().toUpperCase(), postal: p.postal.trim(), drop_country: p.drop_country.trim().toUpperCase() }));
+  const cleanOwned = () => ownDraft.filter((o) => o.postal.trim() && o.drop_postal.trim()).map((o) => ({ ...o, country: o.country.trim().toUpperCase(), postal: o.postal.trim(), drop_country: o.drop_country.trim().toUpperCase(), drop_postal: o.drop_postal.trim() }));
+  const dirtyPoints = !same(draft.filter((p) => p.country.trim() && p.postal.trim()), points);
+  const dirtyOwned = !same(cleanOwned().map((o) => ({ ...o })), owned.map((o) => ({ ...o, country: o.country.trim().toUpperCase(), drop_country: o.drop_country.trim().toUpperCase() })));
+  const dirty = dirtyPoints || dirtyOwned;
   const set = (i: number, patch: Partial<PointRow>) => setDraft((d) => d.map((p, j) => (j === i ? { ...p, ...patch } : p)));
-  const apply = () => onPoints(draft.filter((p) => p.country.trim() && p.postal.trim()).map((p) => ({ ...p, country: p.country.trim().toUpperCase(), postal: p.postal.trim(), drop_country: p.drop_country.trim().toUpperCase() })));
+  const setOwn = (i: number, patch: Partial<OwnedRow>) => setOwnDraft((d) => d.map((o, j) => (j === i ? { ...o, ...patch } : o)));
+  const apply = () => { if (dirtyPoints) onPoints(cleanPoints()); if (dirtyOwned) onOwned(cleanOwned()); };
+  const ownRows = (o: OwnedRow[]) => o.filter((x) => x.postal.trim() && x.drop_postal.trim()).length;
   const commitOrigin = () => { if (country !== origin.country || postal !== origin.postal) onOrigin({ country: country.trim().toUpperCase(), postal: postal.trim() }); };
   const hasCargo = (p: PointRow) => (p.ldm ?? 0) > 0 || (p.weight ?? 0) > 0;
   return (
-    <details className="card sim-fold" open={!!(origin.postal || points.length || startManual)}>
-      <summary>Start pojazdu i punkty dodatkowe{points.length ? ` (${points.length})` : ""}</summary>
+    <details className="card sim-fold" open={!!(origin.postal || points.length || owned.length || startManual)}>
+      <summary>Start pojazdu i punkty dodatkowe · zlecenia posiadane{points.length + owned.length ? ` (${points.length + owned.length})` : ""}</summary>
       <div className="sim-fold-body">
         <p className="small muted">Wszystkie warianty liczone są od miejsca startu: dojazd na pierwszy załadunek to puste kilometry w kosztach i zysku. Bez kodu liczymy od pierwszego załadunku. Ten krok jest opcjonalny.</p>
         <div className="origin-row nopad">
@@ -63,8 +73,37 @@ export function PointsPanel({ origin, onOrigin, startManual, startAt, onStart, p
         )}
         <div className="sim-actions nopad">
           <button className="btn" onClick={() => setDraft((d) => [...d, { ...EMPTY_POINT }])}><Plus size={15} /> Dodaj punkt</button>
-          <button className="btn primary" disabled={!dirty} onClick={apply}>Zastosuj punkty</button>
-          {dirty && <span className="small muted">Niezastosowane zmiany. Wiersze bez kraju i kodu są pomijane.</span>}
+        </div>
+
+        <h4 className="h4">Punkty posiadane (zlecenia, które już mamy)</h4>
+        <p className="small muted">Zlecenia już przyjęte albo umówione: jadą w <b>każdym</b> wariancie jako obowiązkowe, a kolejne zlecenia z giełdy są dobierane wokół nich (limit naczepy liczy się razem z nimi).
+          Wymagane są kody załadunku i rozładunku; puste LDM i waga = cała naczepa ({String(maxLdm).replace(".", ",")} LDM / {String(maxT).replace(".", ",")} t), pusta cena = 0 EUR. Numery O1, O2…</p>
+        {ownDraft.length > 0 && (
+          <div className="rules-scroll"><table className="mini points owned">
+            <thead><tr><th>Zleceniodawca</th><th>Kraj zał.</th><th>Kod zał.</th><th>Miejscowość zał.</th><th>Kraj rozł.</th><th>Kod rozł.</th><th>Miejscowość rozł.</th><th>LDM</th><th>Waga (t)</th><th>Cena EUR</th><th>Data zał.</th><th>Data rozł.</th><th /></tr></thead>
+            <tbody>{ownDraft.map((o, i) => (
+              <tr key={i}>
+                <td><input value={o.client} onChange={(e) => setOwn(i, { client: e.target.value })} aria-label={`Zleceniodawca posiadanego ${i + 1}`} /></td>
+                <td><input value={o.country} maxLength={2} onChange={(e) => setOwn(i, { country: e.target.value })} aria-label={`Kraj załadunku posiadanego ${i + 1}`} /></td>
+                <td><input value={o.postal} onChange={(e) => setOwn(i, { postal: e.target.value })} aria-label={`Kod załadunku posiadanego ${i + 1}`} /></td>
+                <td><input value={o.city} onChange={(e) => setOwn(i, { city: e.target.value })} aria-label={`Miejscowość załadunku posiadanego ${i + 1}`} /></td>
+                <td><input value={o.drop_country} maxLength={2} placeholder={o.country} onChange={(e) => setOwn(i, { drop_country: e.target.value })} aria-label={`Kraj rozładunku posiadanego ${i + 1}`} /></td>
+                <td><input value={o.drop_postal} onChange={(e) => setOwn(i, { drop_postal: e.target.value })} aria-label={`Kod rozładunku posiadanego ${i + 1}`} /></td>
+                <td><input value={o.drop_city} onChange={(e) => setOwn(i, { drop_city: e.target.value })} aria-label={`Miejscowość rozładunku posiadanego ${i + 1}`} /></td>
+                <td><input inputMode="decimal" value={o.ldm ?? ""} onChange={(e) => setOwn(i, { ldm: num(e.target.value) })} aria-label={`LDM posiadanego ${i + 1}`} /></td>
+                <td><input inputMode="decimal" value={o.weight ?? ""} onChange={(e) => setOwn(i, { weight: num(e.target.value) })} aria-label={`Waga posiadanego ${i + 1}`} /></td>
+                <td><input inputMode="decimal" value={o.price ?? ""} onChange={(e) => setOwn(i, { price: num(e.target.value) })} aria-label={`Cena posiadanego ${i + 1}`} /></td>
+                <td><input type="date" value={o.date} onChange={(e) => setOwn(i, { date: e.target.value })} aria-label={`Data załadunku posiadanego ${i + 1}`} /></td>
+                <td><input type="date" value={o.unload_date} onChange={(e) => setOwn(i, { unload_date: e.target.value })} aria-label={`Data rozładunku posiadanego ${i + 1}`} /></td>
+                <td><button className="icon-btn sm" title="Usuń zlecenie posiadane" aria-label={`Usuń posiadane ${i + 1}`} onClick={() => setOwnDraft((d) => d.filter((_, j) => j !== i))}><Trash2 size={14} /></button></td>
+              </tr>))}</tbody>
+          </table></div>
+        )}
+        <div className="sim-actions nopad">
+          <button className="btn" onClick={() => setOwnDraft((d) => [...d, { ...EMPTY_OWNED }])}><Plus size={15} /> Dodaj zlecenie posiadane</button>
+          <button className="btn primary" disabled={!dirty} onClick={apply}>Zastosuj punkty i zlecenia</button>
+          {dirty && <span className="small muted">Niezastosowane zmiany. Punkty bez kraju i kodu oraz zlecenia bez kodów załadunku i rozładunku są pomijane.</span>}
+          {!dirty && ownRows(owned) > 0 && <span className="small muted">Obowiązkowe w każdym wariancie: {ownRows(owned)} {ownRows(owned) === 1 ? "zlecenie posiadane" : "zleceń posiadanych"}.</span>}
         </div>
         {pointNotes.map((n, i) => <div key={i} className="alert warn">{n}</div>)}
       </div>

@@ -6,6 +6,7 @@ import { AccountsDialog, PasswordDialog } from "./AccountsDialog";
 import { AddDialog } from "./AddDialog";
 import { SuggestDialog } from "./SuggestDialog";
 import { CostsDialog } from "./CostsDialog";
+import { DriversDialog } from "./DriversDialog";
 import { AuthScreen, nextUrl } from "./AuthScreen";
 import { CalendarTab } from "./CalendarTab";
 import { OffersTab } from "./OffersTab";
@@ -66,6 +67,7 @@ export default function App() {
   const [editRoute, setEditRoute] = useState<number | null>(null);
   const [suggestFor, setSuggestFor] = useState<number | null>(null);             // „Znajdź doładunek do tej trasy”
   const [costsOpen, setCostsOpen] = useState(false);                              // okno „Koszty i czas”
+  const [driversOpen, setDriversOpen] = useState(false);                          // okno „Kierowcy”
   const [vehiclesOpen, setVehiclesOpen] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [accountsOpen, setAccountsOpen] = useState(false);
@@ -288,6 +290,8 @@ export default function App() {
     dispatchers: [...new Set(routes.flatMap((r) => r.children.map((c) => String(c["Dyspozytor"] ?? ""))).concat(user.trim() ? [user.trim()] : []).filter(Boolean))],
     onRenameVariant: (variantId: number, label: string) => void run(() => api.renameVariant(variantId, label), "Zmieniono nazwę wariantu."),
     onChooseVariant: (routeId: number, variantId: number) => void run(() => api.activate(routeId, variantId), "Wybrano wariant trasy (⭐)."),
+    onSetDriver: (routeId: number, driver: string) => void run(async () => { const r = await api.setRouteDriver(routeId, driver); qc.invalidateQueries({ queryKey: ["config"] }); return r; }, driver ? `Kierowca trasy: ${driver}.` : "Zdjęto kierowcę z trasy."),
+    onManageDrivers: () => setDriversOpen(true),
   }), [config.data, run, mutate, scope, routes, user, effFmt, toast]);
 
   // Esc zamyka najwyższe okno: edytor trasy, porównanie, dodawanie, pojazdy, konta, hasło albo szufladę trasy
@@ -298,6 +302,7 @@ export default function App() {
       else if (statusFor !== null) setStatusFor(null);
       else if (editRoute !== null) setEditRoute(null);
       else if (compareRoute !== null) setCompareRoute(null);
+      else if (driversOpen) setDriversOpen(false);
       else if (costsOpen) setCostsOpen(false);
       else if (suggestFor !== null) setSuggestFor(null);
       else if (addFor !== null) setAddFor(null);
@@ -308,7 +313,7 @@ export default function App() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [helpOpen, statusFor, editRoute, compareRoute, addFor, suggestFor, costsOpen, vehiclesOpen, accountsOpen, passwordOpen, drawerRoute]);
+  }, [helpOpen, statusFor, editRoute, compareRoute, addFor, suggestFor, costsOpen, driversOpen, vehiclesOpen, accountsOpen, passwordOpen, drawerRoute]);
 
   useEffect(() => { if (addFor === null) setPasteText(undefined); }, [addFor]);          // zamknięcie okna (też Esc) zapomina wklejony tekst
 
@@ -318,7 +323,7 @@ export default function App() {
     const onPaste = (e: ClipboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
-      if (helpOpen || statusFor !== null || addFor !== null || suggestFor !== null || costsOpen || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
+      if (helpOpen || statusFor !== null || addFor !== null || suggestFor !== null || costsOpen || driversOpen || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
       const text = e.clipboardData?.getData("text") ?? "";
       if (text.trim().length < 25 || !vid) return;
       void api.parseOrderText(text, effFmt).then((r) => {
@@ -327,7 +332,7 @@ export default function App() {
     };
     document.addEventListener("paste", onPaste);
     return () => document.removeEventListener("paste", onPaste);
-  }, [mode, authed, vid, effFmt, helpOpen, statusFor, addFor, suggestFor, costsOpen, editRoute, compareRoute, vehiclesOpen, accountsOpen, passwordOpen]);
+  }, [mode, authed, vid, effFmt, helpOpen, statusFor, addFor, suggestFor, costsOpen, driversOpen, editRoute, compareRoute, vehiclesOpen, accountsOpen, passwordOpen]);
 
   // Skróty klawiszowe Kalkulatora (poza polami tekstowymi): ? pomoc, / szukaj, N nowa trasa, A dodaj zlecenie, 1-4 zakładki, Ctrl+Z cofnij
   useEffect(() => {
@@ -339,7 +344,7 @@ export default function App() {
         if (typing) return;                                         // w polu tekstowym Ctrl+Z cofa wpisywanie
         e.preventDefault(); void undoLast(); return;
       }
-      if (typing || e.ctrlKey || e.metaKey || e.altKey || helpOpen || statusFor !== null || addFor !== null || suggestFor !== null || costsOpen || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
+      if (typing || e.ctrlKey || e.metaKey || e.altKey || helpOpen || statusFor !== null || addFor !== null || suggestFor !== null || costsOpen || driversOpen || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
       const k = e.key;
       if (k === "?") { e.preventDefault(); setHelpOpen(true); }
       else if (k === "/") { e.preventDefault(); setTab("lista"); setTimeout(() => document.getElementById("global-search")?.focus(), 0); }
@@ -518,6 +523,7 @@ export default function App() {
           </div>
           <div className="head-actions grid2">
             <button className="btn" onClick={() => setCostsOpen(true)} title="Stawki kosztów (paliwo, myto, dzień pracy…) i czas pracy - zmiana przelicza wszystkie trasy"><SlidersHorizontal size={16} /> Koszty…</button>
+            <button className="btn" onClick={() => setDriversOpen(true)} title="Lista kierowców do wyboru na trasie"><Users size={16} /> Kierowcy…</button>
             <button className="btn" onClick={() => setVehiclesOpen(true)}><Truck size={16} /> Pojazdy</button>
             <button className="btn" disabled={!vehicle} onClick={() => run(() => api.createRoute(vid!, scope), "Utworzono nową trasę.")}><Plus size={16} /> Nowa trasa</button>
             <button className="btn primary" disabled={!vehicle} onClick={() => setAddFor(lastRouteId() ?? "new")}><Plus size={16} /> Dodaj zlecenie</button>
@@ -599,6 +605,7 @@ export default function App() {
                       onDone={(m) => { setStatusFor(null); toast("ok", m); for (const k of ["fleet", "done", "vehicles", "compare", "archive", "map"]) qc.invalidateQueries({ queryKey: [k] }); }} />
       )}
       {costsOpen && <CostsDialog fmt={effFmt} onClose={() => setCostsOpen(false)} />}
+      {driversOpen && <DriversDialog onClose={() => setDriversOpen(false)} />}
       {suggestFor !== null && (() => {
         const r = routes.find((x) => x.route_id === suggestFor);
         return r ? <SuggestDialog route={r} fmt={effFmt} onClose={() => setSuggestFor(null)} onAdd={(s, ver) => void addSuggested(r, s, ver)} /> : null;

@@ -638,10 +638,17 @@ _TC_NUM_RE = re.compile(r"^\d+(?:[.,]\d+)?$")
 
 
 def _is_timocom_vertical(lines: list[str]) -> bool:
-    """Układ kolumn Timocom wklejony jako jedno pole na linię: oferta kończy się liniami '1/1', opis pojazdu, 'Nie'."""
-    hits = sum(1 for i, ln in enumerate(lines[:-2])
-               if _TC_RATIO_RE.match(ln) and _TC_END_RE.match(lines[i + 2]))
-    return hits >= 1
+    """Układ kolumn Timocom wklejony jako jedno pole na linię: po linii '1/1' (w ciągu kilku linii: opis pojazdu albo LDM, waga, nadwozie…) stoi 'Nie' / 'Tak'
+    kończące ofertę. Liczba linii między nimi zależy od kolumn wybranych w Timocom (2 w starszym układzie, do 5 w układzie z LDM i wagą za '1/1')."""
+    for i, ln in enumerate(lines):
+        if not _TC_RATIO_RE.match(ln):
+            continue
+        for nxt in lines[i + 1:i + 7]:
+            if _TC_END_RE.match(nxt):
+                return True
+            if _TC_RATIO_RE.match(nxt):
+                break
+    return False
 
 
 def _tc_date(line: str, ref: date) -> tuple[Optional[date], int]:
@@ -667,6 +674,8 @@ def _parse_timocom_record(rec: list[str], ref: date) -> Optional[RawOrder]:
     ri = next((i for i, ln in enumerate(rec) if _TC_RATIO_RE.match(ln)), None)
     if not ci or len(di) < 2 or ri is None:
         return None
+    if di[0] < ci[0]:                           # układ „data przed miejscem”: firma, ocena, data, miejsce, data, miejsce, km, cena, n/m, LDM, waga, nadwozie, …
+        return _parse_timocom_record_dates_first(rec, ref, ci, di, ri)
     c1 = ci[0]
     d1 = next((i for i in di if i > c1), None)
     c2 = next((i for i in ci if d1 is not None and i > d1), None)
@@ -714,6 +723,82 @@ def _parse_timocom_record(rec: list[str], ref: date) -> Optional[RawOrder]:
     vehicle = " ".join(rec[ri + 1:]).strip()
     if vehicle and vehicle != "-":
         o.extras = vehicle
+    return o
+
+
+_TC_RATING_RE = re.compile(r"^(?:\d(?:[.,]\d)?|[–—-])$")      # ocena firmy w Timocom: „4,9” albo „–” (bez oceny)
+_TC_KM_RE = re.compile(r"\d[\d\s.]*")
+
+
+def _tc_date_year(line: str, ref: date) -> tuple[Optional[date], int]:
+    """Data „dd.mm [+n]” bez roku: rok najbliższy dacie ``ref`` (oferta na styczeń wklejona w grudniu to następny rok)."""
+    m = _TC_DATE_RE.match(line)
+    if not m:
+        return None, 0
+    ds = find_dates(m.group(1), ref)
+    d = ds[0] if ds else None
+    if d is not None and m.group(1).count(".") < 2:
+        try:
+            d = _fix_year(d, ref)
+        except ValueError:                      # 29.02 w roku nieprzestępnym
+            pass
+    return d, int(m.group(2) or 0)
+
+
+def _parse_timocom_record_dates_first(rec: list[str], ref: date, ci: list[int], di: list[int], ri: int) -> Optional[RawOrder]:
+    """Układ kolumn Timocom: ``firma, [ocena], data załadunku, kraj, kod, miejscowość, data rozładunku, kraj, kod, miejscowość, km, cena, n/m, LDM, waga,
+    nadwozie, [dodatki]``. Data stoi PRZED swoim miejscem (w starszym układzie po nim), a LDM przed wagą."""
+    c1, d1 = ci[0], di[0]
+    d2 = next((i for i in di if i > c1), None)
+    c2 = next((i for i in ci if d2 is not None and i > d2), None)
+    if d2 is None or c2 is None or ri <= c2 + 1:
+        return None
+    km_i = ri - 2 if ri - 2 > c2 and _TC_KM_RE.fullmatch(rec[ri - 2]) else None
+    end2 = km_i if km_i is not None else ri - 1
+
+    def place(a: int, b: int) -> tuple:
+        mid = [x for x in rec[a + 1:b] if x.strip()]
+        postal = city = ""
+        if len(mid) >= 2:
+            postal, city = mid[0], " ".join(mid[1:])
+        elif mid and any(ch.isdigit() for ch in mid[0]) and len(mid[0]) <= 10:
+            postal = mid[0]
+        elif mid:
+            city = mid[0]
+        return (rec[a], normalize_postal(rec[a], postal.strip()), city.strip())
+
+    o = RawOrder(start=place(c1, d2), end=place(c2, end2), row=True)
+    head = list(rec[:d1])
+    while head and _TC_RATING_RE.match(head[-1]):
+        head.pop()                              # ocena firmy to nie część nazwy
+    o.client = " ".join(head).strip()
+    o.load_date, plus1 = _tc_date_year(rec[d1], ref)
+    o.unload_date, plus2 = _tc_date_year(rec[d2], ref)
+    o.load_from, o.load_to = _tc_window(o.load_date, plus1)
+    o.unload_from, o.unload_to = _tc_window(o.unload_date, plus2)
+    if km_i is not None:
+        o.distance_km = parse_number(rec[km_i])
+    price = rec[ri - 1]
+    if _PRICE_SLOT_RE.match(price) or price == "-":
+        o.negotiable = True
+    elif m := _PRICE_RE.search(price):
+        o.price_eur, o.currency, o.per_ton = (lambda a, c, t: (a, c, t))(*_price_info(m))
+        if o.per_ton:
+            o.price_eur = None
+    tail = rec[ri + 1:]
+    nums = []
+    while tail and len(nums) < 2 and _TC_NUM_RE.match(tail[0]):
+        nums.append(parse_number(tail.pop(0)))
+    if len(nums) == 2:
+        o.ldm, o.weight_t = nums                # w tym układzie najpierw LDM, potem waga (t)
+    elif len(nums) == 1:
+        o.ldm = nums[0]
+    texts = [t for t in tail if t.strip()]
+    if texts:
+        extras = texts[-1] if len(texts) >= 2 else ""
+        o.body = ", ".join(texts[:-1] if len(texts) >= 2 else texts)
+        if extras and extras != "-":
+            o.extras = extras
     return o
 
 

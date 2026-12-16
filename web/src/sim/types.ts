@@ -25,6 +25,9 @@ export interface SimOrder {
   distance_est_km?: number | null; profit_single_eur?: number | null; geo_precise?: boolean;
   // ciężka oferta (więcej ton na 1 LDM niż norma z ustawień) jest tylko zaznaczana; LDM przeliczone z wagi ma w ``ldm_orig`` wartość z oferty
   heavy?: boolean; t_per_ldm?: number | null; ldm_orig?: number | null;
+  // kontrola jakości danych: waga i LDM zamienione miejscami (poprawione) oraz rozładunek przed załadunkiem (data pomijana w oknach) - oferta zostaje, tylko zaznaczona
+  swapped?: boolean; date_issue?: boolean; quality_note?: string;
+  dup_also?: string;                       // ta sama oferta na drugiej giełdzie (wykluczone duplikaty: „Trans.eu T45”) - przy ofercie, która została
   // kwota i waluta z oferty (PLN/GBP/CHF) oraz cena EUR z chwili wczytania: po nich serwer przelicza ceny po zmianie kursu
   price_orig?: number | null; price_cur?: string | null; price_auto?: number | null;
 }
@@ -52,10 +55,15 @@ export interface SimVariant {
   stops: SimStop[]; fuel?: number | null; tolls?: number | null; labor?: number | null;
   estimated?: { id: string; price: number; rule: string; note: string }[]; estimated_revenue?: number;      // ceny szacunkowe wliczone w przychód wariantu
   profit_firm?: number | null;                                                                              // zysk bez przychodu z cen szacunkowych (null: wariant nie ma szacunków)
+  manual?: boolean;                                                                                         // skład wariantu zmieniony ręcznie (✏️): zostaje w rankingu także poza top N i gdy jest stratny
 }
-export interface Ranking { variants: SimVariant[]; estimated: boolean; truncated: boolean; all_loss: boolean }
+export interface Ranking {
+  variants: SimVariant[]; more?: SimVariant[]; estimated: boolean; truncated: boolean; all_loss: boolean;       // more: reszta sprawdzonych na drogach (tylko do podglądu „bez szacunków”)
+  n_hidden?: number; checked?: number; stats?: { evaluated?: number; candidates?: number; eligible?: number };
+}
 export interface SearchResult {
   ltl: Ranking; ftl: Ranking; origin_note: string; windows: boolean; n_ftl: number; ftl_allowed: boolean; point_notes: string[]; own_orders: SimOrder[]; forced: string[];
+  fixed_applied?: string[]; max_orders?: number; max_ldm?: number; max_t?: number;
 }
 export interface SimMapData {
   stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];
@@ -68,10 +76,45 @@ export interface PointRow {
   country: string; postal: string; desc: string; ldm: number | null; weight: number | null; price: number | null; date: string;
   drop_country: string; drop_postal: string; drop_desc: string;
 }
+/** Zlecenie posiadane (już mamy): obowiązkowe w każdym wariancie; puste LDM i waga = cała naczepa. */
+export interface OwnedRow {
+  client: string; country: string; postal: string; city: string; drop_country: string; drop_postal: string; drop_city: string;
+  ldm: number | null; weight: number | null; price: number | null; date: string; unload_date: string;
+}
+/** Ręcznie zmieniony wariant: bierze udział w rankingu po „Ponów obliczenia”. */
+export interface ManualVariant { kind: "ltl" | "ftl"; ids: string[] }
+/** Punkt pośredni trasy wariantu (przeciągnięcie linii na mapie). */
+export interface Via { id: number; leg: number; lat: number; lon: number }
 /** Stan roboczy zapisywany na serwerze (per format): przeżywa odświeżenie, nową kartę i inne urządzenie. */
 export interface Workspace {
   base: SimOrder[]; removed: string[]; banned: string[]; sources: TextSource[]; reparsable: boolean; fx: Fx | null;
   points: PointRow[]; startManual: boolean; startAt: string; rev?: string;
+  owned: OwnedRow[];                       // zlecenia posiadane
+  fixed: string[];                         // przypięte zlecenia (zaznaczone 📌)
+  fixedApplied: string[];                  // przypięte zlecenia użyte w ostatnim wyszukiwaniu (zmiana wchodzi po „Ponów obliczenia”)
+  manual: ManualVariant[];                 // ręcznie zmienione warianty
+  vias: Record<string, Via[]>;             // punkty pośrednie wybranego wariantu: klucz = rodzaj + klucz wariantu
+}
+export interface Crossing { kind: string; name: string; leg: number; icon: string; label: string }
+export interface DetailKpis {
+  profit: number; revenue: number; total: number; loaded_km: number; empty_km: number; total_km: number; days: number; drive_h: number;
+  fuel: number; tolls: number; labor: number; fees: number; idle_cost: number; idle_days: number; peak_ldm: number; peak_weight_t: number;
+  day_cost: number; handling_h: number; profit_per_day: number; eur_per_km: number;
+}
+/** Szczegóły wybranego wariantu: trasa (z punktami pośrednimi), koszty, harmonogram, przeprawy i tabele. */
+export interface VariantDetail {
+  key: string; kind: "ltl" | "ftl"; vias: Via[]; map: SimMapData;
+  route: { has_real: boolean; provider: string; km: number; hours: number; straight_legs: number[]; error: string; notes: string[]; factor: number };
+  kpis: DetailKpis;
+  schedule: { feasible: boolean; max_late_h: number; total_h: number; start: string; end: string; wait_h: number; rest_h: number; auto_start: boolean; windows: boolean };
+  late: string[]; crossings: Crossing[]; fees: { channel: number; alpine: number };
+  estimated_in: string[]; estimated_revenue: number;
+  steps: Record<string, string | number | null>[]; orders_table: Record<string, string | number | null>[]; flags: Record<string, string[]>; mandatory: string[];
+}
+export interface SavedRanking { name: string; n_rows: number; created_at: string; updated_at: string; note: string }
+export interface PostalCheck {
+  country: string; postal: string; lat: number; lon: number; src: "baza" | "online" | "cache" | "prefiks" | "kraj"; candidates: string[]; steps: string[];
+  db: { total: number; countries: Record<string, number>; built: string }; cache_report: { dropped: number; fixed: number };
 }
 export interface SavedTable { name: string; n_rows: number; created_at: string; updated_at: string; note: string }
 export interface Ghost { rank: number; ids: string[]; shape: [number, number][]; at: [number, number]; max_dev_km: number }

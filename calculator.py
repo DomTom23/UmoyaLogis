@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import html
 import json
 import os
 import time
+import uuid
 from datetime import date, datetime, time as dtime
 from collections import Counter
 
@@ -21,7 +23,8 @@ from ltl.cargo import MIN_T_PER_LDM, CargoRules, heavy_text
 from ltl.ingest import UnreadableFile, append_orders, clean_edited, parse_sources_report, read_source
 from ltl.mapview import ghost_routes, route_map
 from ltl.optimizer import OptimizerParams, Stop, TimeCtx, find_best_combinations
-from ltl.ownpoints import build_extra_points
+from ltl.ownpoints import OWNED_ORDER_COLS, POINT_COLS, build_extra_points, build_owned_orders, editor_frame as _editor_frame, editor_records as _editor_records
+from ltl.variant_edit import build_variant
 from ltl.ordertable import code_match, filter_orders, merge_edits, parse_codes
 from ltl.runtime import short_rule as _short_rule
 from ltl.pricing import DEFAULT_RULES, RULE_COLUMNS, DIRECTION_LABELS, ShortRule, apply_price_rules, frame_to_rules, rules_to_frame
@@ -113,22 +116,32 @@ def _styled(frame: pd.DataFrame, fn, **kwargs):
 
 
 def _profit_styles(df: pd.DataFrame) -> pd.DataFrame:
-    """Ranking wariantów: kolumna zysku ma własny kolor (niebieskawe tło), a na czerwono są tylko wartości ujemne (zysk i zysk na dzień każdy osobno)."""
+    """Ranking wariantów: kolumna zysku ma własny kolor (niebieskawe tło dla zera), **dodatni zysk jest zielony**, ujemny czerwony (zysk, zysk bez szacunków i zysk na dzień osobno)."""
     css = pd.DataFrame("", index=df.index, columns=df.columns)
-    if "Zysk (EUR)" in df.columns:
-        css["Zysk (EUR)"] = ["font-weight: 600; " + ("color: #dc2626; background-color: #fdecec;" if pd.notna(x) and x < 0 else "background-color: #e4ebff;")
-                             for x in df["Zysk (EUR)"]]
+
+    def cell(x, bg: str) -> str:
+        if pd.notna(x) and x < 0:
+            return "font-weight: 600; color: #dc2626; background-color: #fdecec;"
+        if pd.notna(x) and x > 0:
+            return "font-weight: 600; color: #15803d; background-color: #e3f5e7;"
+        return f"font-weight: 600; background-color: {bg};"
+    for col in ("Zysk (EUR)", "Zysk bez szac. (EUR)"):
+        if col in df.columns:
+            css[col] = [cell(x, "#e4ebff") for x in df[col]]
     if "Zysk/dzień (EUR)" in df.columns:
-        css["Zysk/dzień (EUR)"] = ["color: #dc2626;" if pd.notna(x) and x < 0 else "" for x in df["Zysk/dzień (EUR)"]]
+        css["Zysk/dzień (EUR)"] = ["color: #dc2626;" if pd.notna(x) and x < 0 else "color: #15803d;" if pd.notna(x) and x > 0 else "" for x in df["Zysk/dzień (EUR)"]]
     return css
 
 
-def _heavy_styles(df: pd.DataFrame, heavy_ids: set) -> pd.DataFrame:
-    """Tabela zleceń wariantu: waga, LDM i t/LDM ciężkich ofert (więcej ton na 1 LDM niż norma z ustawień) na jasnoczerwonym tle; oferta nie jest wykluczana."""
+def _heavy_styles(df: pd.DataFrame, heavy_ids: set, swapped_ids: frozenset = frozenset(), date_ids: frozenset = frozenset()) -> pd.DataFrame:
+    """Tabela zleceń wariantu na jasnoczerwonym tle (oferta nie jest wykluczana): waga, LDM i t/LDM ciężkich ofert (więcej ton na 1 LDM niż norma z ustawień)
+    albo ofert z zamienioną wagą i LDM (``swapped_ids``) oraz numer zlecenia z datą rozładunku przed załadunkiem (``date_ids``)."""
     css = pd.DataFrame("", index=df.index, columns=df.columns)
     for col in ("LDM", "Waga (t)", "t/LDM"):
         if col in df.columns:
-            css[col] = ["background-color: #fdecec;" if z in heavy_ids else "" for z in df["Zlecenie"]]
+            css[col] = ["background-color: #fdecec;" if z in heavy_ids or z in swapped_ids else "" for z in df["Zlecenie"]]
+    if "Zlecenie" in df.columns:
+        css["Zlecenie"] = ["background-color: #fdecec;" if z in date_ids else "" for z in df["Zlecenie"]]
     return css
 
 
@@ -355,7 +368,11 @@ with st.sidebar:
                                        "Pojedyncza oferta większa niż limit ma status „Za duże dla naczepy”.")
         cap_t = st.number_input("Limit zestawu: waga (t)", 1.0, 60.0, step=0.5, key="s_maxt",
                                 help="Tyle ton może być na naczepie w każdym punkcie trasy (domyślnie 26).")
-        cargo = CargoRules(t_per_ldm=t_per_ldm if t_per_ldm >= MIN_T_PER_LDM else 0.0, warn_t_per_ldm=heavy_warn, max_ldm=cap_ldm, max_weight_t=cap_t)
+        fix_swap = st.checkbox("Popraw zamienioną wagę i LDM", key="s_swapfix",
+                               help="Gdy LDM z oferty przekracza limit zestawu, a waga mieści się w limicie LDM (typowo Timocom: „24 LDM / 13,6 t” zamiast „13,6 LDM / 24 t”), "
+                                    "obie wartości są zamieniane miejscami, a oferta oznaczona na czerwono z ostrzeżeniem. Wyłączone = taka oferta zostaje „Za duża dla naczepy”.")
+        cargo = CargoRules(t_per_ldm=t_per_ldm if t_per_ldm >= MIN_T_PER_LDM else 0.0, warn_t_per_ldm=heavy_warn, max_ldm=cap_ldm, max_weight_t=cap_t,
+                           fix_swapped=fix_swap)
 
     # 2. zestaw i oferty (co z giełdy w ogóle bierzemy)
     with st.expander("🚚 Zestaw i oferty"):
@@ -513,6 +530,127 @@ with hero_slot:
 
 account_bar(("🧰 Otwórz Kalkulator", workspace_url()))
 
+# ------------------------------------------------------------ stan roboczy przeżywa odświeżenie strony (F5)
+# Streamlit zaczyna po F5 nową sesję, więc wszystko, co wpisano, znikało. Teraz adres strony dostaje własny znacznik (?w=...), a stan roboczy (zlecenia z poprawkami,
+# usunięcia, punkty dodatkowe i posiadane, przypięte zlecenia, ręcznie zmienione warianty, punkty pośrednie trasy) zapisujemy w bazie pod tym znacznikiem:
+# F5 i powrót do zakładki z tym adresem odtwarzają stan, a nowa karta bez znacznika zaczyna od czystego widoku (stan nie miesza się między osobami).
+WS_PREFIX = "st:"
+WP_COLS, OWNED_COLS = POINT_COLS, OWNED_ORDER_COLS
+
+
+def _ws_token() -> str:
+    """Znacznik tego stanu roboczego w adresie strony (``?w=``); nowy adres bez znacznika dostaje świeży."""
+    tok = str(st.query_params.get("w", "") or "")
+    if not (tok.isalnum() and 6 <= len(tok) <= 32):
+        tok = uuid.uuid4().hex[:12]
+        st.query_params["w"] = tok
+    return tok
+
+
+def _stable_hash(text: str) -> int:
+    """Stabilny skrót tekstu (wbudowany ``hash`` zmienia się przy każdym uruchomieniu procesu, a zapisanych punktów pośrednich nie wolno gubić po restarcie)."""
+    return int(hashlib.md5(text.encode("utf-8", "replace")).hexdigest()[:12], 16)
+
+
+def _ws_payload() -> dict | None:
+    """Stan roboczy do zapisu (None, gdy nie ma wczytanych zleceń)."""
+    cur, an = st.session_state.get("current_orders"), st.session_state.get("analysis")
+    if an is None or cur is None or len(cur) == 0:
+        return None
+    from ltl.sim_service import frame_to_rows
+    rem = st.session_state.get("removed") or {}
+    same = rem.get("aid") == an.get("id")
+    vias = [{"h": k[0], "k": k[1], "v": [[x.leg, x.lat, x.lon] for x in val]} for k, val in (st.session_state.get("vias") or {}).items() if val]
+    return {"v": 1, "base": frame_to_rows(cur), "loaded_name": st.session_state.get("loaded_name"),
+            "removed": {"orders": list(rem.get("orders", [])) if same else [], "variants": list(rem.get("variants", [])) if same else []},
+            "wp": _editor_records(st.session_state.get("wp_out")), "owned": _editor_records(st.session_state.get("owned_out")),
+            "fixed": sorted(st.session_state.get("fixed_pending", ())), "fixed_applied": sorted(st.session_state.get("fixed_applied", ())),
+            "manual": list(st.session_state.get("manual_variants", [])), "vias": vias,
+            "start": {"manual": bool(st.session_state.get("start_manual")), "date": str(st.session_state.get("start_date") or ""),
+                      "time": str(st.session_state.get("start_time") or "")},
+            "stage": st.session_state.get(STAGE_KEY)}
+
+
+def _ws_save() -> None:
+    """Zapisuje stan roboczy w bazie, gdy zmienił się od ostatniego zapisu (tani podpis); brak zleceń kasuje zapis."""
+    tok = st.session_state.get("ws_token")
+    if not tok:
+        return
+    try:
+        data = _ws_payload()
+        if data is None:
+            if st.session_state.get("ws_sig"):
+                _store().delete_sim_workspace(WS_PREFIX + tok)
+                st.session_state["ws_sig"] = None
+            return
+        sig = hashlib.sha1(json.dumps(data, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        if st.session_state.get("ws_sig") != sig:
+            _store().save_sim_workspace(WS_PREFIX + tok, {**data, "saved_at": datetime.now().isoformat(timespec="seconds")})
+            st.session_state["ws_sig"] = sig
+    except Exception:                                         # zapis stanu nie może psuć pracy w Symulatorze
+        pass
+
+
+def _ws_restore() -> None:
+    """Nowa sesja z adresem ``?w=znacznik``: odtwarza zlecenia z poprawkami i resztę stanu roboczego (raz na sesję)."""
+    if st.session_state.get("ws_restored"):
+        return
+    st.session_state["ws_restored"] = True
+    tok = st.session_state["ws_token"] = _ws_token()
+    try:
+        _store().prune_sim_workspaces(WS_PREFIX)                 # stare stany (innych kart i dni) nie rosną w nieskończoność
+    except Exception:
+        pass
+    if st.session_state.get("analysis"):
+        return
+    try:
+        data = _store().get_sim_workspace(WS_PREFIX + tok)
+        if not data or not data.get("base"):
+            return
+        from ltl.sim_service import rows_to_frame
+        df = clean_edited(rows_to_frame(data["base"]), cargo.max_ldm, cargo.max_weight_t)
+        if df.empty:
+            return
+        st.session_state.analysis = {"id": 1, "df": df, "texts": (), "drop": False, "online": bool(st.session_state.get("opt_online", True)),
+                                     "record": False, "errors": [],
+                                     "note": "Przywrócono dane po odświeżeniu strony: zlecenia z poprawkami, usunięcia, punkty, przypięte zlecenia i ręcznie zmienione warianty."}
+        st.session_state.current_orders = df.copy()
+        if data.get("loaded_name"):
+            st.session_state.loaded_name = st.session_state.save_name = data["loaded_name"]
+        rem = data.get("removed") or {}
+        st.session_state.removed = {"aid": 1, "orders": list(rem.get("orders", [])), "variants": list(rem.get("variants", []))}
+        st.session_state["wp_base"] = _editor_frame(WP_COLS, data.get("wp"))
+        st.session_state["owned_base"] = _editor_frame(OWNED_COLS, data.get("owned"))
+        st.session_state["fixed_pending"] = set(data.get("fixed", []))
+        st.session_state["fixed_applied"] = frozenset(data.get("fixed_applied", []))
+        st.session_state["manual_variants"] = [m for m in data.get("manual", []) if isinstance(m, dict) and m.get("ids")]
+        from ltl.route_edit import Via
+        st.session_state["vias"] = {(int(v["h"]), str(v["k"])): [Via(id=i + 1, leg=int(x[0]), lat=float(x[1]), lon=float(x[2])) for i, x in enumerate(v["v"])]
+                                    for v in data.get("vias", [])}
+        if data.get("stage") in STAGES:                      # po F5 wracamy na tę samą zakładkę
+            st.session_state[STAGE_KEY] = data["stage"]
+        st.toast("Przywrócono dane po odświeżeniu strony.", icon="♻️")
+        s = data.get("start") or {}
+        if s.get("manual"):
+            try:
+                st.session_state["start_manual"] = True
+                st.session_state["start_date"] = date.fromisoformat(s["date"][:10])
+                st.session_state["start_time"] = dtime.fromisoformat(s["time"][:8])
+            except (TypeError, ValueError, KeyError):
+                st.session_state.pop("start_manual", None)
+        st.session_state["ws_sig"] = hashlib.sha1(json.dumps({k: v for k, v in data.items() if k not in ("rev", "saved_at")}, sort_keys=True, default=str)
+                                                  .encode("utf-8")).hexdigest()
+    except Exception:
+        st.session_state.pop("analysis", None)               # uszkodzony zapis: zaczynamy od czystego widoku
+
+
+_ws_restore()
+st.session_state.setdefault("fixed_pending", set())                 # przypięte (obowiązkowe) zlecenia: zaznaczone w tabeli zleceń wariantu
+st.session_state.setdefault("fixed_applied", frozenset())           # przypięte zlecenia uwzględnione w ostatnim wyszukiwaniu (zmiana wchodzi po „Ponów obliczenia”)
+st.session_state.setdefault("manual_variants", [])                  # ręcznie zmienione warianty: {"kind", "ids"} - zostają w rankingu po ponowieniu obliczeń
+st.session_state.setdefault("wp_base", _editor_frame(WP_COLS))
+st.session_state.setdefault("owned_base", _editor_frame(OWNED_COLS))
+
 # etapy pracy: zakładki (wszystkie są zawsze „narysowane”, więc wpisane dane nie giną przy przełączaniu)
 tab_data, tab_orders, tab_start, tab_variants, tab_ftl = st.tabs(STAGES, key=STAGE_KEY, on_change="rerun")
 
@@ -530,8 +668,11 @@ def _load_example() -> None:
 
 
 def _clear_all() -> None:
-    for k in ("analysis", "raw_text", "vias", "ranked", "ranked_ftl", "seen_nonce", "loaded_name", "save_name", "current_orders"):
+    for k in ("analysis", "raw_text", "vias", "ranked", "ranked_ftl", "seen_nonce", "loaded_name", "save_name", "current_orders", "removed",
+              "fixed_pending", "fixed_applied", "manual_variants", "wp_out", "owned_out", "vo_base"):
         st.session_state.pop(k, None)
+    st.session_state["wp_base"], st.session_state["owned_base"] = _editor_frame(WP_COLS), _editor_frame(OWNED_COLS)
+    st.session_state["editors_nonce"] = st.session_state.get("editors_nonce", 0) + 1         # edytory punktów zaczynają od pustych tabel
     st.session_state.uploader_n += 1
 
 
@@ -816,6 +957,16 @@ def _remove_cb(aid, order_ids=(), variant_sets=()) -> None:
     r = _removed_state(aid)
     r["orders"] = sorted(set(r["orders"]) | set(order_ids))
     r["variants"] = sorted(set(r["variants"]) | set(variant_sets))
+    mine = st.session_state.get("manual_variants")
+    if mine:                                                  # usunięty wariant albo zlecenie znika też z ręcznie zmienionych wariantów
+        st.session_state["manual_variants"] = [m for m in mine if _variant_set(m["ids"]) not in set(variant_sets) and not (set(m["ids"]) & set(order_ids))]
+
+
+def _recompute_cb() -> None:
+    """„Ponów obliczenia”: przypięte zlecenia stają się obowiązkowe w wyszukiwaniu, a ranking jest liczony od nowa (razem z ręcznie zmienionymi wariantami)."""
+    st.session_state["fixed_applied"] = frozenset(st.session_state.get("fixed_pending", ()))
+    st.session_state.pop("ranked", None)
+    st.session_state.pop("ranked_ftl", None)
 
 
 def _restore_cb(aid, order_ids=None, variant_sets=None) -> None:
@@ -829,7 +980,8 @@ def _restore_cb(aid, order_ids=None, variant_sets=None) -> None:
 
 
 def _stop_early() -> None:
-    """Zatrzymuje skrypt (brak danych albo wyników)."""
+    """Zatrzymuje skrypt (brak danych albo wyników); stan roboczy zapisujemy przed zatrzymaniem."""
+    _ws_save()
     st.stop()
 
 
@@ -1076,12 +1228,23 @@ with tab_orders:
                 + ". Takie oferty **nie są wykluczane**, tylko oznaczone (jasna czerwień przy wadze i LDM w tabeli zleceń wariantu)."
                 + (f" W {n_recalc} z nich waga nie zgadzała się z LDM, więc LDM przeliczono (1 LDM = {_num_pl(cargo.t_per_ldm)} t: LDM = tony ÷ {_num_pl(cargo.t_per_ldm)}); "
                    "wartość z oferty jest w tabeli „Szczegóły” (kolumna „LDM z oferty”)." if n_recalc else ""))
+    _bad_dates = orders[orders["date_issue"]] if "date_issue" in orders.columns else orders.iloc[0:0]
+    if len(_bad_dates):
+        st.warning(f"📅 **{len(_bad_dates)} ofert ma datę rozładunku przed datą załadunku** (najpewniej błąd danych z giełdy): "
+                   + ", ".join(_bad_dates["id"].astype(str).head(15)) + ("…" if len(_bad_dates) > 15 else "")
+                   + ". Oferty **nie są wykluczane** - wchodzą do wyszukiwania (numer zlecenia na jasnoczerwonym tle w tabeli zleceń wariantu), a data rozładunku jest pomijana "
+                   "przy sprawdzaniu okien czasowych. Sprawdź daty w ofercie.")
+    _swapped = orders[orders["swapped"]] if "swapped" in orders.columns else orders.iloc[0:0]
+    if len(_swapped):
+        st.warning(f"🔁 **{len(_swapped)} ofert miało zamienioną wagę i LDM** (LDM ponad limit zestawu, a waga mieści się w limicie LDM, np. „24 LDM / 13,6 t”): "
+                   + ", ".join(_swapped["id"].astype(str).head(15)) + ("…" if len(_swapped) > 15 else "")
+                   + ". Wartości zamieniono miejscami i zaznaczono na jasnoczerwono (waga i LDM w tabeli zleceń wariantu). Wyłączysz to w panelu bocznym („Ładunek i limity naczepy”).")
     if n_use and not orders.loc[use, "geo_precise"].all():
         _unlocated_codes(orders[use & ~orders["geo_precise"]], geocoder)
     with st.expander("Szczegóły: kwalifikacja ofert, ceny szacunkowe, dystans i zysk pojedynczych zleceń"):
         st.dataframe(
             orders[["id", "client", "start_postal", "end_postal", "weight_t", "ldm", "ldm_orig", "t_per_ldm", "price_eur", "price_used_eur", "price_kind",
-                    "price_rule", "price_note", "exclusion", "distance_km", "distance_est_km", "profit_single_eur"]],
+                    "price_rule", "price_note", "exclusion", "dup_also", "distance_km", "distance_est_km", "profit_single_eur"]],
             width="stretch", hide_index=True,
             column_config={"id": "Nr", "client": "Zleceniodawca", "start_postal": "Kod zał.", "end_postal": "Kod rozł.",
                            "weight_t": st.column_config.NumberColumn("Waga (t)", format="%.2f"),
@@ -1091,7 +1254,8 @@ with tab_orders:
                            "price_eur": st.column_config.NumberColumn("Cena oferty (EUR)", format="%.0f"),
                            "price_used_eur": st.column_config.NumberColumn("Cena użyta (EUR)", format="%.0f"),
                            "price_kind": "Cena z", "price_rule": "Reguła szacunku", "price_note": "Uzasadnienie ceny",
-                           "exclusion": "Powód wykluczenia", "distance_km": "Dystans z oferty (km)",
+                           "exclusion": "Powód wykluczenia", "dup_also": st.column_config.TextColumn("Też na (duplikaty)", help="Oferta została, a te oferty (ze źródłem) zostały wykluczone jako jej duplikaty - to samo zlecenie na drugiej giełdzie."),
+                           "distance_km": "Dystans z oferty (km)",
                            "distance_est_km": "Dystans szac. (km)",
                            "profit_single_eur": st.column_config.NumberColumn("Zysk samodzielnie (EUR)", format="%.0f")})
 
@@ -1146,12 +1310,8 @@ with tab_start:
                 "zrzutu** - taki ładunek jedzie w każdym wariancie razem ze zleceniami z giełdy (mieści się w limicie "
                 f"{cargo.max_ldm:g} LDM / {cargo.max_weight_t:g} t), a cena jest opcjonalna (puste = 0 EUR).".replace(".", ","))
     wp_df = st.data_editor(
-        pd.DataFrame({"Kraj": pd.Series(dtype=str), "Kod pocztowy": pd.Series(dtype=str),
-                      "Opis": pd.Series(dtype=str), "Ładunek LDM": pd.Series(dtype=float),
-                      "Ładunek (t)": pd.Series(dtype=float), "Cena (EUR)": pd.Series(dtype=float),
-                      "Data odbioru": pd.Series(dtype="datetime64[ns]"), "Zrzut: kraj": pd.Series(dtype=str), "Zrzut: kod": pd.Series(dtype=str),
-                      "Zrzut: opis": pd.Series(dtype=str)}),
-        key="waypoints_editor", num_rows="dynamic", hide_index=True, width="stretch",
+        st.session_state["wp_base"],            # pusta tabela albo odtworzona po odświeżeniu strony (stała w trakcie sesji: edytor liczy zmiany względem niej)
+        key=f"waypoints_editor_{st.session_state.get('editors_nonce', 0)}", num_rows="dynamic", hide_index=True, width="stretch",
         column_config={
             "Kraj": st.column_config.TextColumn("Kraj", max_chars=2, width=70, default="PL",
                                                 help="Dwuliterowy kod kraju, np. PL."),
@@ -1172,6 +1332,7 @@ with tab_start:
             "Zrzut: kod": st.column_config.TextColumn("Zrzut kod", width=95,
                                                       help="Wymagany, gdy punkt ma ładunek."),
             "Zrzut: opis": st.column_config.TextColumn("Zrzut opis", width=160)})
+    st.session_state["wp_out"] = wp_df
     waypoints, own_orders, wp_notes = build_extra_points(
         ({"country": r["Kraj"], "postal": r["Kod pocztowy"], "desc": r["Opis"], "ldm": r["Ładunek LDM"],
           "weight": r["Ładunek (t)"], "price": r["Cena (EUR)"], "date": r["Data odbioru"],
@@ -1181,12 +1342,42 @@ with tab_start:
     geocoder.save()
     for note in wp_notes:
         st.warning(note)
+    st.markdown("**Punkty posiadane** - zlecenia, które **już mamy** (przyjęte albo umówione): wpisz je tutaj, a jadą w **każdym wariancie** jako obowiązkowe, "
+                "a kolejne zlecenia z giełdy są dobierane wokół nich (limit naczepy liczy się razem z nimi). Wymagane są kody załadunku i rozładunku; "
+                f"puste LDM i waga = cała naczepa ({cargo.max_ldm:g} LDM / {cargo.max_weight_t:g} t limitu zestawu), puste ceny = 0 EUR.".replace(".", ","))
+    owned_df = st.data_editor(
+        st.session_state["owned_base"], key=f"owned_editor_{st.session_state.get('editors_nonce', 0)}", num_rows="dynamic", hide_index=True, width="stretch",
+        column_config={
+            "Zleceniodawca": st.column_config.TextColumn("Zleceniodawca", width=150),
+            "Kraj zał.": st.column_config.TextColumn("Kraj zał.", max_chars=2, width=80, default="PL", help="Dwuliterowy kod kraju, np. PL."),
+            "Kod zał.": st.column_config.TextColumn("Kod zał.", width=95),
+            "Miejscowość zał.": st.column_config.TextColumn("Miejscowość zał.", width=140),
+            "Kraj rozł.": st.column_config.TextColumn("Kraj rozł.", max_chars=2, width=85, help="Puste = ten sam kraj co załadunek."),
+            "Kod rozł.": st.column_config.TextColumn("Kod rozł.", width=95),
+            "Miejscowość rozł.": st.column_config.TextColumn("Miejscowość rozł.", width=140),
+            "LDM": st.column_config.NumberColumn("LDM", min_value=0.0, max_value=cargo.max_ldm, format="%.1f", width=75),
+            "Waga (t)": st.column_config.NumberColumn("Waga (t)", min_value=0.0, max_value=cargo.max_weight_t, format="%.1f", width=85),
+            "Cena (EUR)": st.column_config.NumberColumn("Cena EUR", min_value=0.0, format="%.0f", width=90, help="Fracht tego zlecenia; puste = 0."),
+            "Data zał.": st.column_config.DateColumn("Data zał.", format="DD.MM.YYYY", width=115,
+                                                     help="Opcjonalnie. Zlecenia z giełdy w wariancie muszą mieć załadunek w limicie dni od niej."),
+            "Data rozł.": st.column_config.DateColumn("Data rozł.", format="DD.MM.YYYY", width=115)})
+    st.session_state["owned_out"] = owned_df
+    owned_orders, owned_notes = build_owned_orders(
+        ({"client": r["Zleceniodawca"], "country": r["Kraj zał."], "postal": r["Kod zał."], "city": r["Miejscowość zał."], "drop_country": r["Kraj rozł."],
+          "drop_postal": r["Kod rozł."], "drop_city": r["Miejscowość rozł."], "ldm": r["LDM"], "weight": r["Waga (t)"], "price": r["Cena (EUR)"],
+          "date": r["Data zał."], "unload_date": r["Data rozł."]} for r in owned_df.to_dict("records")),
+        lambda c, p: (geocoder.prefetch([(c, p)]), geocoder.locate(c, p))[1], cargo)
+    geocoder.save()
+    for note in owned_notes:
+        st.warning(note)
+    if len(owned_orders):
+        own_orders = pd.concat([own_orders, owned_orders], ignore_index=True) if len(own_orders) else owned_orders
     if len(waypoints) or len(own_orders):
         st.caption("Punkty dodatkowe: " + ", ".join(
             [f"📍 {w.order_id} {w.country} {w.postal} {w.city}".strip() for w in waypoints]
             + [f"📍 {o.id} {o.start_country} {o.start_postal} ({o.ldm:g} LDM"
                f"{', odbiór ' + o.load_date.strftime('%d.%m.%Y') if o.load_date else ''}) → zrzut {o.end_country} {o.end_postal}"
-               for o in own_orders.itertuples()]))
+               + (" · posiadane" if str(o.id).startswith("O") else "") for o in own_orders.itertuples()]))
 waypoints = tuple(waypoints)
 if len(own_orders):                      # własne ładunki: obowiązkowe zlecenia w każdym wariancie
     orders_opt = pd.concat([orders_opt, own_orders.reindex(columns=orders_opt.columns)], ignore_index=True)
@@ -1207,14 +1398,17 @@ banned = frozenset(removed["variants"])
 # FTL (typ z oferty albo > 11,9 LDM) ma osobny ranking: własne ładunki z punktów dodatkowych nigdy nie są dzielone na FTL/LTL
 ftl_flag = is_ftl(orders_opt) & ~orders_opt["id"].isin(forced_ids)
 ftl_ids = set(orders_opt.loc[ftl_flag, "id"])
+# przypięte zlecenia (z ostatniego „Ponów obliczenia”) są obowiązkowe jak własne ładunki - w wyszukiwaniu LTL tylko te, które są w tej tabeli (FTL ma osobną)
+fixed_applied = tuple(sorted(i for i in st.session_state.get("fixed_applied", ()) if i in set(orders_opt["id"]) and i not in forced_ids))
+ltl_ids_set = set(orders_opt.loc[~ftl_flag, "id"])
 candidates, stats = _search(orders_opt[~ftl_flag], cost, dataclasses.replace(opt, top_n=opt.top_n + len(banned)) if banned else opt,
-                            origin, waypoints, forced_ids, time_ctx)
+                            origin, waypoints, forced_ids + tuple(i for i in fixed_applied if i in ltl_ids_set), time_ctx)
 candidates = [c for c in candidates if _variant_set(c.order_ids) not in banned][:opt.top_n]
 ftl_stats = {"truncated": False}
 ftl_candidates: list = []
 if ftl_ids:                          # warianty z co najmniej jednym FTL (resztę naczepy mogą zająć najwyżej drobne zlecenia)
     ftl_candidates, ftl_stats = _search(orders_opt, cost, dataclasses.replace(opt, top_n=opt.top_n * 4 + len(banned), allow_single=True),
-                                        origin, waypoints, forced_ids, time_ctx)
+                                        origin, waypoints, forced_ids + fixed_applied, time_ctx)
     ftl_candidates = [c for c in ftl_candidates if ftl_ids & set(c.order_ids) and _variant_set(c.order_ids) not in banned][:opt.top_n]
 
 
@@ -1239,6 +1433,18 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                               on_click=_restore_cb, args=(analysis["id"], (), back_v))
                 st.button("♻️ Przywróć wszystko", key=f"restore_all_btn_{kind}", on_click=_restore_cb, args=(analysis["id"],),
                           help="Wraca do pełnej listy zleceń i wariantów; ranking przeliczy się od nowa.")
+        _pend, _appl = set(st.session_state["fixed_pending"]) & set(orders_opt["id"]), set(fixed_applied)
+        rc1, rc2 = st.columns([1.3, 4])
+        rc1.button("🔄 Ponów obliczenia", key=f"recompute_{kind}", on_click=_recompute_cb, width="stretch",
+                   help="Liczy ranking od nowa: przypięte zlecenia (📌 w tabeli „Zlecenia w wariancie”) stają się obowiązkowe w każdym wariancie, a ręcznie zmienione "
+                        "warianty (✏️) są oceniane razem z pozostałymi i wchodzą na właściwe miejsce w rankingu.")
+        if _pend != _appl:
+            rc2.warning("📌 Zmieniono przypięte zlecenia - kliknij **Ponów obliczenia**, żeby ranking uwzględnił je jako obowiązkowe (do czasu odznaczenia).")
+        elif _appl:
+            rc2.caption(f"📌 Obowiązkowe (przypięte) zlecenia w każdym wariancie: {', '.join(sorted(_appl))}. Odznacz 📌 w tabeli „Zlecenia w wariancie” i ponów obliczenia, "
+                        "żeby je zwolnić.")
+        elif any(m["kind"] == kind for m in st.session_state["manual_variants"]):
+            rc2.caption("✏️ Ręcznie zmienione warianty zostają w rankingu; „Ponów obliczenia” przeliczy cały ranking od nowa z ich udziałem.")
         if stats["truncated"]:
             st.info("Przy tylu ofertach sprawdzono najlepsze kombinacje, a nie wszystkie możliwe (limit czasu obliczeń). "
                     "Wyniki są wiarygodne, ale żeby nie przeoczyć nic ciekawego, zawęź dane (np. filtr, mniejsze odchylenie "
@@ -1251,33 +1457,45 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                        "„Uwzględniaj okna czasowe ofert” w ustawieniach." if sched_params.enabled else "")
                     + (" Masz własny ładunek w punkcie dodatkowym: jest w każdym wariancie, więc sprawdź jego datę "
                        "odbioru (zlecenia z giełdy muszą mieć załadunek w limicie dni od niej), miejsce zrzutu i LDM."
-                       if forced_ids else ""))
+                       if forced_ids else "")
+                    + (" Przypięte zlecenia są obowiązkowe w każdym wariancie - jeśli któreś się nie mieści z resztą albo nie ma pasujących zleceń, odepnij je "
+                       "(📌 w tabeli „Zlecenia w wariancie”) i kliknij „Ponów obliczenia”." if fixed_applied else ""))
             return None
 
         # ranking po trasach rzeczywistych: liczony od razu, pamiętany do zmiany danych lub ustawień
         sig = (analysis["id"], hash(orders.drop(columns=["start_geo", "end_geo"]).to_csv()), cost, opt, provider,
                valhalla_url, ors_key, truck, route_opts, top_n, origin_sig,
                tuple((w.country, w.postal, round(w.lat, 4), round(w.lon, 4)) for w in waypoints),
-               hash(own_orders.to_csv()) if len(own_orders) else 0, sched_params, tuple(removed["variants"]))
+               hash(own_orders.to_csv()) if len(own_orders) else 0, sched_params, tuple(removed["variants"]), fixed_applied)
         cache = st.session_state.get(ranked_key)
         if not cache or cache["sig"] != sig:
             bar = st.progress(0.0, text="Wyznaczanie tras po drogach dla najlepszych wariantów…")
+            cands_run = list(candidates)
+            for m in st.session_state["manual_variants"]:        # ręcznie zmienione warianty biorą udział w rankingu na równi z pozostałymi
+                mkey = _variant_set(m["ids"])
+                if m["kind"] != kind or mkey in banned or any(_variant_set(c.order_ids) == mkey for c in cands_run):
+                    continue
+                mv, _why = build_variant(orders_opt, m["ids"], cost, opt, origin, waypoints, forced_ids, time_ctx)
+                if mv is not None:
+                    cands_run.append(mv)
             ranked = rank_by_real_routes(
-                candidates, cost, lambda x: get_route(x, []), top_n, workers=4,
+                cands_run, cost, lambda x: get_route(x, []), len(cands_run), workers=4,            # wszystkie sprawdzone na drogach (do tabeli idzie pierwsze top_n, reszta tylko do podglądu „bez szacunków”)
                 progress=lambda done, total: bar.progress(done / total, text=f"Trasy po drogach: {done}/{total}"),
                 sched=time_ctx)
             bar.empty()
             estimated = ranked is None
             if estimated:  # routing niedostępny: ranking szacunkowy (linie proste)
                 ranked = [Ranked(x, (r := route_for_variant(x, [], truck, "none", "", valhalla_url, speed, route_opts)),
-                                 evaluate_route(x, r, cost, time_ctx)) for x in candidates[:top_n]]
+                                 evaluate_route(x, r, cost, time_ctx)) for x in cands_run]
             cache = st.session_state[ranked_key] = {"sig": sig, "ranked": ranked, "estimated": estimated}
-        ranked, estimated = cache["ranked"], cache["estimated"]
-        profitable = [r for r in ranked if r.ev["profit"] > 0]
-        n_hidden = len(ranked) - len(profitable)
-        if profitable:
-            ranked = profitable                  # stratnych wariantów nie pokazujemy
-        else:
+        ranked_all, estimated = cache["ranked"], cache["estimated"]
+        manual_keys = {_variant_set(m["ids"]) for m in st.session_state["manual_variants"] if m["kind"] == kind}
+        is_manual = lambda r: _variant_set(r.variant.order_ids) in manual_keys
+        profitable = [r for r in ranked_all if r.ev["profit"] > 0 or is_manual(r)]        # ręcznie zmieniony wariant zostaje widoczny także, gdy jest stratny
+        n_hidden = len(ranked_all[:top_n]) - sum(r.ev["profit"] > 0 or is_manual(r) for r in ranked_all[:top_n])
+        pool = profitable or ranked_all          # stratnych wariantów nie pokazujemy (chyba że innych nie ma); pool = wszystkie sprawdzone na drogach
+        ranked = pool[:top_n] + [r for r in pool[top_n:] if is_manual(r)]
+        if not profitable:
             st.warning("Wszystkie znalezione warianty są stratne (zysk ≤ 0) - pokazuję je, ale warto zmienić "
                        "limity wyszukiwania albo uzupełnić ceny.")
         if estimated:
@@ -1297,6 +1515,24 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                     "Kliknij wiersz w tabeli, aby wybrać inny wariant.</div></div>",
                     unsafe_allow_html=True)
 
+        # podgląd rankingu (tylko widok - nie zmienia obliczeń): ranking jest liczony z cenami szacunkowymi, więc warianty na samych cenach z ofert
+        # potrafią być niżej; tu można je zobaczyć spośród wszystkich sprawdzonych na drogach
+        _price = dict(zip(orders_opt["id"], orders_opt["price_eur"]))
+        _firm = lambda r: r.ev["profit"] - sum(float(_price.get(i) or 0.0) for i in r.variant.order_ids if i in est_ids)
+        _views = ["Zysk z szacunkami", "Zysk bez szacunków", "Tylko ceny z ofert"]
+        pview = st.radio("Podgląd rankingu", _views, horizontal=True, key=f"vt_view_{kind}",
+                         help="Tylko widok tabeli - ranking i obliczenia się nie zmieniają. „Zysk bez szacunków” układa wszystkie sprawdzone na drogach warianty wg zysku po "
+                              "odjęciu przychodu z cen szacunkowych; „Tylko ceny z ofert” pokazuje warianty bez żadnej ceny szacunkowej. Liczbę sprawdzonych wariantów "
+                              "zmienia „Dokładność” w ustawieniach.")
+        if pview == _views[1]:
+            ranked = sorted(pool, key=lambda r: -_firm(r))
+        elif pview == _views[2]:
+            ranked = [r for r in pool if r.ev["profit"] > 0 and not any(i in est_ids for i in r.variant.order_ids)]
+            if not ranked:
+                st.info("Wśród sprawdzonych wariantów nie ma takiego, który ma przychód wyłącznie z cen z ofert - pokazuję zwykły ranking.")
+                ranked = pool[:top_n]
+        if pview != _views[0]:
+            st.caption(f"Podgląd: {len(ranked)} z {len(pool)} wariantów sprawdzonych na drogach. Ranking i obliczenia się nie zmieniają.")
         vclients = sorted({c for r in ranked for i in r.variant.order_ids if (c := client_map.get(i))})
         vf1, vf2, vf3 = st.columns([2, 2, 2])
         sel_vc = vf1.multiselect("Filtr: zleceniodawca w wariancie", vclients, key=f"vf_clients_{kind}", placeholder="Wszyscy",
@@ -1324,15 +1560,18 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
             st.caption(f"Widok: {len(shown)} z {len(ranked)} wariantów.")
 
         frame = ranked_to_frame(shown, client_map, est_ids)
+        frame["Zlecenia"] = [("✏️ " if is_manual(r) else "") + z for r, z in zip(shown, frame["Zlecenia"])]           # ✏️ = wariant zmieniony ręcznie
+        if pview != _views[0]:                   # w podglądzie widać też zysk po odjęciu cen szacunkowych
+            frame.insert(frame.columns.get_loc("Zysk (EUR)") + 1, "Zysk bez szac. (EUR)", [round(_firm(r)) for r in shown])
         # krótsze nagłówki (jednostka w znaku): 13 kolumn musi się zmieścić bez ucinania w zwykłym oknie przeglądarki
-        short = {"Zysk (EUR)": "Zysk €", "Zysk/dzień (EUR)": "Zysk/dzień €", "Przychód (EUR)": "Przychód €", "Koszty (EUR)": "Koszty €",
+        short = {"Zysk (EUR)": "Zysk €", "Zysk bez szac. (EUR)": "Bez szac. €", "Zysk/dzień (EUR)": "Zysk/dzień €", "Przychód (EUR)": "Przychód €", "Koszty (EUR)": "Koszty €",
                  "Dystans (km)": "Dystans km", "Cena/km (EUR)": "€/km", "Czas (dni)": "Dni"}
         money = {c: st.column_config.NumberColumn(short.get(c, c), format="%d") for c in frame.columns if "EUR" in c or "km" in c.lower()}
         # kolumny bez informacji (np. Trans.eu nie podaje zleceniodawcy) nie zajmują miejsca w tabeli
         blank = [c for c in ("Zleceniodawcy", "Ceny szac.") if (frame[c] == "—").all()]
         all_cols = st.toggle("Pokaż wszystkie kolumny tabeli", key=f"vt_all_{kind}",
                              help="Domyślnie tabela pokazuje najważniejsze kolumny: zlecenia, zysk, koszty, dystans, cena/km, czas i trasę.")
-        core = ["#", "Zlecenia", "Zysk (EUR)", "Zysk/dzień (EUR)", "Przychód (EUR)", "Koszty (EUR)", "Dystans (km)",
+        core = ["#", "Zlecenia", "Zysk (EUR)", "Zysk bez szac. (EUR)", "Zysk/dzień (EUR)", "Przychód (EUR)", "Koszty (EUR)", "Dystans (km)",
                 "Cena/km (EUR)", "Czas (dni)", "Harmonogram", "Zakończenie", "Zapełnienie (LDM)", "Trasa"]
         if (frame["Przeprawy i tunele"] != "—").any():
             core.append("Przeprawy i tunele")
@@ -1395,7 +1634,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
         st.session_state.setdefault("vias", {})
         st.session_state.setdefault("seen_nonce", set())
         # punkty pośrednie należą do konkretnych danych: te same numery zleceń po nowym imporcie to inne trasy
-        via_key = (hash(orders_opt[["id", "start_lat", "start_lon", "end_lat", "end_lon"]].to_csv()), vkey)
+        via_key = (_stable_hash(orders_opt[["id", "start_lat", "start_lon", "end_lat", "end_lon"]].to_csv()), vkey)        # stabilny skrót: punkty pośrednie przeżywają restart
         vias = st.session_state.vias.get(via_key, [])
 
         step(f"Wybrany wariant #{selected + 1}", f"Trasa i koszty: {' + '.join(v.loading_order())}",
@@ -1453,15 +1692,14 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
             st.success(f"Trasa po drogach dla ciężarówek ({route.provider}): {route.km:,.0f} km, "
                        f"{route.hours:.1f} h jazdy.")
 
-        d_est = ev["profit"] - v.profit
         kpis([
-            # na czerwono tylko wartości ujemne: zysk na plusie zostaje niebieski, a różnica „vs szacunek” ma własny kolor (czerwony tylko, gdy jest na minusie)
-            ("Zysk", eur(ev["profit"]), f"{d_est:+,.0f} EUR vs szacunek".replace(",", " "), "accent neg" if ev["profit"] < 0 else "accent",
-             "Przychód minus koszty operacyjne.", "neg" if d_est < -0.5 else "pos" if d_est > 0.5 else ""),
+            # na czerwono tylko wartości ujemne: zysk na plusie zostaje niebieski
+            ("Zysk", eur(ev["profit"]), None, "accent neg" if ev["profit"] < 0 else "accent", "Przychód minus koszty operacyjne."),
             ("Przychód", eur(ev["revenue"]), None, "", "Suma cen wszystkich zleceń w wariancie."),
             ("Koszty", eur(ev["total"]), None, "", "Paliwo + myto + praca (dni × koszt dnia) + opłaty za przeprawy."),
-            ("Km pełne / puste", f"{ev['loaded_km']:,.0f} / {ev['empty_km']:,.0f}".replace(",", " "), None, "",
-             "Pełne: z ładunkiem. Puste: między rozładunkiem a kolejnym załadunkiem."),
+            ("Km pełne / puste", f"{ev['loaded_km']:,.0f} / {ev['empty_km']:,.0f}".replace(",", " "),
+             f"razem {ev['loaded_km'] + ev['empty_km']:,.0f} km".replace(",", " "), "",
+             "Pełne: z ładunkiem. Puste: między rozładunkiem a kolejnym załadunkiem. Pod spodem suma kilometrów trasy."),
             ("Cena / km", f"{ev['revenue'] / ev['total_km']:.2f} EUR" if ev["total_km"] else "—", None, "",
              "Przychód podzielony przez cały przejechany dystans (z pustymi kilometrami)."),
             ("Czas", f"{ev['days']:.1f} dnia", f"jazda {ev['drive_h']:.1f} h", "",
@@ -1537,6 +1775,69 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                 "Do następnego": st.column_config.TextColumn("Do następnego", width=130,
                                                              help="Odcinek po drogach do kolejnego punktu."),
                 "Od startu (km)": st.column_config.NumberColumn("Od startu (km)", format="%d", width=90)})
+
+            # ---- edycja zleceń wariantu: 📌 = zlecenie obowiązkowe (do odznaczenia), „Usuń” / „Dodaj” zmieniają skład wariantu na stałe (ranking liczy „Ponów obliczenia”)
+            st.markdown("**Zlecenia w wariancie - edycja**")
+            st.caption("📌 **Przypięte** zlecenie jest obowiązkowe w każdym wariancie, dopóki go nie odznaczysz (zmianę wprowadza „Ponów obliczenia” nad rankingiem). "
+                       "**Usuń** i **Dodaj** zmieniają skład tego wariantu: trasa, koszty i zysk liczą się od razu, a ranking nie jest przestawiany, dopóki nie klikniesz "
+                       "„Ponów obliczenia”. Wariant zmieniony ręcznie ma ✏️ i zostaje w rankingu.")
+            _mandatory = set(forced_ids)
+            _base_key = (vkey, st.session_state.get("vo_nonce", 0), kind)
+            _vb = st.session_state.get("vo_base")
+            if not _vb or _vb[0] != _base_key:               # tabela edytora jest stała, dopóki wariant się nie zmieni (edytor liczy zmiany względem niej)
+                _src = order_table(v, orders_opt, est_ids)[["Zlecenie", "Zleceniodawca", "Kody do wyszukania", "LDM", "Waga (t)", "Cena (EUR)"]].copy()
+                _src.insert(0, "📌", [i in st.session_state["fixed_pending"] or i in _mandatory for i in _src["Zlecenie"]])
+                _src.insert(1, "Usuń", False)
+                _vb = st.session_state["vo_base"] = (_base_key, _src)
+            _edited = st.data_editor(
+                _vb[1], key=f"vo_{vkey_ui}_{kind}_{_base_key[1]}", hide_index=True, width="stretch", num_rows="fixed",
+                disabled=[c for c in _vb[1].columns if c not in ("📌", "Usuń")],
+                column_config={"📌": st.column_config.CheckboxColumn("📌", width=45, help="Przypięte = obowiązkowe w każdym wariancie, do odznaczenia. "
+                                                                                           "Własne i posiadane zlecenia są obowiązkowe zawsze."),
+                               "Usuń": st.column_config.CheckboxColumn("Usuń", width=55, help="Zaznacz i kliknij „Zapisz zmiany w wariancie”."),
+                               "Zlecenie": st.column_config.TextColumn("Zlecenie", width=70),
+                               "Zleceniodawca": st.column_config.TextColumn("Zleceniodawca", width=140),
+                               "Kody do wyszukania": st.column_config.TextColumn("Kody", width=160),
+                               "LDM": st.column_config.NumberColumn("LDM", format="%.1f", width=55),
+                               "Waga (t)": st.column_config.NumberColumn("Waga (t)", format="%.1f", width=70),
+                               "Cena (EUR)": st.column_config.NumberColumn("Cena (EUR)", format="%d", width=85)})
+            _here = [str(i) for i in _edited["Zlecenie"]]
+            st.session_state["fixed_pending"] = (set(st.session_state["fixed_pending"]) - set(_here)) | {i for i, f in zip(_here, _edited["📌"]) if f and i not in _mandatory}
+            _to_remove = [i for i, f in zip(_here, _edited["Usuń"]) if f]
+            _others = [i for i in orders_opt["id"] if i not in set(v.order_ids)]
+            _by_id = orders_opt.set_index("id")
+            _add = st.multiselect("➕ Dodaj zlecenia z wyszukiwania do tego wariantu", _others, key=f"vo_add_{vkey_ui}_{kind}_{_base_key[1]}",
+                                  format_func=lambda i: f"{i} · {client_map.get(i) or '—'} · {_by_id.at[i, 'start_country']} {_by_id.at[i, 'start_postal']} → "
+                                                        f"{_by_id.at[i, 'end_country']} {_by_id.at[i, 'end_postal']} · {_by_id.at[i, 'price_eur']:.0f} EUR")
+            if st.button("💾 Zapisz zmiany w wariancie", key=f"vo_apply_{vkey_ui}_{kind}_{_base_key[1]}", disabled=not (_to_remove or _add),
+                         help="Układa trasę dla nowego składu (limit naczepy i okna czasowe obowiązują), przelicza koszty i zapisuje zmianę na stałe."):
+                if set(_to_remove) & _mandatory:
+                    st.error("Własnych i posiadanych zleceń nie można usunąć z wariantu - są obowiązkowe (usuń je w zakładce „Start i punkty dodatkowe”).")
+                elif set(_to_remove) & set(st.session_state["fixed_pending"]):
+                    st.error("Przypięte zlecenie jest obowiązkowe: najpierw odznacz 📌, potem je usuń.")
+                else:
+                    _new_ids = [i for i in v.loading_order() if i not in _to_remove] + [i for i in _add if i not in v.order_ids]
+                    _nv, _why = build_variant(orders_opt, _new_ids, cost, opt, origin, waypoints, forced_ids, time_ctx)
+                    if _nv is None:
+                        st.error(_why)
+                    else:
+                        _nr = get_route(_nv, [])
+                        _new_r = Ranked(_nv, _nr, evaluate_route(_nv, _nr, cost, time_ctx))
+                        _old_key, _new_key = _variant_set(v.order_ids), _variant_set(_nv.order_ids)
+                        _lst = []
+                        for r in cache["ranked"]:               # wariant zmieniony w miejscu (bez przestawiania rankingu); ewentualny duplikat nowego zestawu znika
+                            rk = _variant_set(r.variant.order_ids)
+                            if rk == _old_key:
+                                _lst.append(_new_r)
+                            elif rk != _new_key:
+                                _lst.append(r)
+                        cache["ranked"] = _lst
+                        st.session_state["manual_variants"] = [m for m in st.session_state["manual_variants"]
+                                                               if m["kind"] != kind or _variant_set(m["ids"]) not in (_old_key, _new_key)] + [{"kind": kind, "ids": list(_nv.order_ids)}]
+                        st.session_state["vo_nonce"] = st.session_state.get("vo_nonce", 0) + 1
+                        st.session_state.pop("vo_base", None)
+                        st.rerun()
+
         with sub_orders:
             st.caption("Kolumna „Kody do wyszukania” pozwala znaleźć ofertę na giełdzie bez nazwy zleceniodawcy "
                        "(pomagają też LDM, waga i cena).")
@@ -1544,7 +1845,9 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
             if (ord_df["Zleceniodawca"] == "—").all():
                 ord_df = ord_df.drop(columns="Zleceniodawca")
             _heavy_ids = set(orders.loc[orders["heavy"], "id"]) if "heavy" in orders.columns else set()
-            st.dataframe(_styled(ord_df, _heavy_styles, heavy_ids=_heavy_ids), width="stretch", hide_index=True, column_config={
+            _swap_ids = frozenset(orders.loc[orders["swapped"], "id"]) if "swapped" in orders.columns else frozenset()
+            _date_ids = frozenset(orders.loc[orders["date_issue"], "id"]) if "date_issue" in orders.columns else frozenset()
+            st.dataframe(_styled(ord_df, _heavy_styles, heavy_ids=_heavy_ids, swapped_ids=_swap_ids, date_ids=_date_ids), width="stretch", hide_index=True, column_config={
                 "Zlecenie": st.column_config.TextColumn("Zlecenie", width=70),
                 "Zleceniodawca": st.column_config.TextColumn("Zleceniodawca", width=120),
                 "Kody do wyszukania": st.column_config.TextColumn("Kody do wyszukania", width=150),
@@ -1562,7 +1865,9 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                 "t/LDM": st.column_config.NumberColumn("t/LDM", format="%.2f", width=60,
                                                        help="Waga zlecenia (t) / jego LDM: ile ton przypada na metr ładowny. Jasna czerwień = więcej niż norma z ustawień "
                                                             "(„Ładunek i limity naczepy”); taka oferta nie jest wykluczana, tylko oznaczona."),
-                "Cena z": st.column_config.TextColumn("Cena z", width=70)})
+                "Cena z": st.column_config.TextColumn("Cena z", width=70),
+                "Też na": st.column_config.TextColumn("Też na", width=130,
+                                                      help="Ta sama oferta na drugiej giełdzie (wykluczona jako duplikat, np. Trans.eu przy ofercie z Timocom).")})
 
     return ranked, bev
 
@@ -1600,3 +1905,4 @@ if _best is not None:
 
 
 _save_pool(orders_opt)                       # po dołączeniu własnych ładunków
+_ws_save()                                   # stan roboczy (zlecenia z poprawkami, punkty, przypięcia, ręczne warianty) przeżywa odświeżenie strony
