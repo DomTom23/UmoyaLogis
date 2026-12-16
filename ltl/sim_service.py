@@ -149,6 +149,26 @@ class SimService:
         self.valhalla_url = valhalla_url
         self._analyses: OrderedDict[str, dict] = OrderedDict()
         self._lock = threading.Lock()
+        self._progress: OrderedDict[str, dict] = OrderedDict()      # postęp długich obliczeń (ustalanie położenia, trasy po drogach) - przeglądarka go odpytuje
+
+    # ------------------------------------------------------------------ postęp długich obliczeń (jak paski postępu w Streamlicie)
+    def progress_cb(self, pid: str | None, phase: str):
+        """Funkcja ``(zrobione, razem)`` zapisująca postęp pod identyfikatorem ``pid`` (nadaje go przeglądarka); bez ``pid`` - brak."""
+        if not pid:
+            return None
+        pid = str(pid)[:64]
+
+        def cb(done: int, total: int) -> None:
+            with self._lock:
+                self._progress[pid] = {"phase": phase, "done": int(done), "total": int(total)}
+                self._progress.move_to_end(pid)
+                while len(self._progress) > 100:
+                    self._progress.popitem(last=False)
+        return cb
+
+    def progress(self, pid: str) -> dict:
+        with self._lock:
+            return dict(self._progress.get(str(pid)[:64], {}))
 
     # ------------------------------------------------------------------ ustawienia
     def formats(self) -> list[str]:
@@ -355,7 +375,7 @@ class SimService:
                 "sources": texts, "reparsable": all(isinstance(t, str) for _, t in named), "fx": {"pln": v["s_pln"], "gbp": v["s_gbp"], "chf": v["s_chf"]}}
 
     # ------------------------------------------------------------------ krok 2: kwalifikacja zleceń
-    def analyze(self, fmt: str | None, rows: list[dict], online: bool = True, removed: list[str] | None = None) -> dict:
+    def analyze(self, fmt: str | None, rows: list[dict], online: bool = True, removed: list[str] | None = None, progress_id: str | None = None) -> dict:
         """Ceny (z oferty / szacunkowe), kwalifikacja do zestawu, duplikaty, położenie i dystans. Wynik pamięta serwer."""
         name = self.format_name(fmt)
         p = self.params(name)
@@ -374,7 +394,7 @@ class SimService:
                                                                     "unlocated": []}}
         geocoder = Geocoder(online=online)
         orders, use, geo_stats = analyze_orders(df, p.rules, p.use_est, p.fleet, p.dup, p.cost, p.est_ratio, geocoder, short=p.short,
-                                                cargo=p.cargo, min_offer_eur=p.min_offer_eur)
+                                                cargo=p.cargo, min_offer_eur=p.min_offer_eur, progress=self.progress_cb(progress_id, "geo"))
         opt_orders = orders[use].assign(price_eur=orders.loc[use, "price_used_eur"])
         self.store.save_pool(name, opt_orders)                   # Kalkulator dodaje stąd zlecenia do tras; pula to zawsze ostatnia analiza (także pusta,
                                                                   # inaczej w Kalkulatorze zostawały zlecenia, które po zmianie ustawień już nie przechodzą)
@@ -420,7 +440,7 @@ class SimService:
 
     # ------------------------------------------------------------------ krok 3-5: warianty
     def search(self, aid: str, fmt: str | None = None, origin: dict | None = None, start_at: str | None = None,
-               banned: list[str] | None = None, points: list[dict] | None = None, progress=None,
+               banned: list[str] | None = None, points: list[dict] | None = None, progress=None, progress_id: str | None = None,
                owned: list[dict] | None = None, fixed: list[str] | None = None, manual: list[dict] | None = None, end: dict | None = None) -> dict:
         """Ranking wariantów LTL i wariantów z FTL po rzeczywistych trasach (jak zakładki 4 i 5 Symulatora w Streamlicie).
 
@@ -429,6 +449,7 @@ class SimService:
         z pozostałymi i zostają widoczne także poza pierwszymi ``top_n`` i gdy są stratne. ``end`` = ``{"country", "postal"}`` miejsca powrotu (trasa powrotna):
         po ostatnim rozładunku pojazd wraca pusty w to miejsce, a ten odcinek jest w kosztach i zysku każdego wariantu."""
         a = self._analysis(aid)
+        progress = progress or self.progress_cb(progress_id, "routes")
         p = self.params(fmt or a["fmt"])
         orders, use = a["orders"], a["use"]
         opt_orders = orders[use].assign(price_eur=orders.loc[use, "price_used_eur"]).reset_index(drop=True)

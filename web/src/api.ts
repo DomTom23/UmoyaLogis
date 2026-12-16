@@ -150,11 +150,13 @@ export const simApi = {
   example: () => req<{ text: string }>("GET", "/api/sim/example"),
   parse: (b: { format?: string; text: string; files: { name: string; data: string }[]; drop_no_price: boolean; keep_history: boolean; current?: SimOrder[]; sources?: TextSource[] }) =>
     req<ParseResult>("POST", "/api/sim/parse", b),
-  analyze: (fmt: string | undefined, orders: SimOrder[], online: boolean, removed: string[]) =>
-    req<AnalyzeResult>("POST", "/api/sim/analyze", { format: fmt, orders, online, removed }),
+  analyze: (fmt: string | undefined, orders: SimOrder[], online: boolean, removed: string[], progressId?: string) =>
+    req<AnalyzeResult>("POST", "/api/sim/analyze", { format: fmt, orders, online, removed, progress_id: progressId }),
+  /** Postęp długich obliczeń pod identyfikatorem nadanym przez przeglądarkę: ``geo`` = ustalanie położenia kodów, ``routes`` = trasy po drogach dla wariantów. */
+  progress: (pid: string) => req<{ phase?: "geo" | "routes"; done?: number; total?: number }>("GET", `/api/sim/progress/${encodeURIComponent(pid)}`),
   search: (fmt: string | undefined, analysisId: string, origin: Origin | null, startAt: string | null, banned: string[], points: PointRow[],
-           owned: OwnedRow[] = [], fixed: string[] = [], manual: ManualVariant[] = [], end: Origin | null = null) =>
-    req<SearchResult>("POST", "/api/sim/search", { format: fmt, analysis_id: analysisId, origin, start_at: startAt, banned, points, owned, fixed, manual, end }),
+           owned: OwnedRow[] = [], fixed: string[] = [], manual: ManualVariant[] = [], end: Origin | null = null, progressId?: string) =>
+    req<SearchResult>("POST", "/api/sim/search", { format: fmt, analysis_id: analysisId, origin, start_at: startAt, banned, points, owned, fixed, manual, end, progress_id: progressId }),
   /** Szczegóły wariantu (trasa z punktami pośrednimi, koszty, krok po kroku); ``event`` = zmiana punktów pośrednich z mapy, ``recalc`` = trasa od nowa. */
   detail: (aid: string, kind: string, key: string, vias: Via[], event?: { action: string; leg?: number; id?: number; lat?: number; lon?: number }, recalc = false) =>
     req<VariantDetail>("POST", `/api/sim/analysis/${aid}/detail`, { kind, key, vias, event: event ?? null, recalc }),

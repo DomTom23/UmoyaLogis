@@ -36,7 +36,28 @@ def test_calculator_pool_react_streamlit_workspace_and_back_buttons(make_stack, 
     # przycisk powrotu do Symulatora w React prowadzi pod adres Streamlita (z formatem ustawień)
     rx.reload()
     rx.get_by_role("button", name="Symulator", exact=True).click()                           # Symulator w React; stąd link do pełnego (Streamlit)
-    rx.get_by_role("link", name="Pełny Symulator (Streamlit)").click()
+    rx.get_by_role("link", name="Stary Symulator (Streamlit)").click()
     rx.wait_for_url(s.st_url + "/**")
     assert "f=" in rx.url
+    ctx.close()
+
+
+def test_streamlit_points_to_the_new_simulator_and_keeps_the_old_one_behind_a_link(make_stack, browser):
+    """React jest podstawowym Symulatorem: pod adresem Streamlita jest tablica z przejściem do nowego, a stary działa świadomie (?stary=1)."""
+    s = make_stack(streamlit=True, seed=False, landing=True)
+    ctx = browser.new_context(viewport={"width": 1300, "height": 900})
+    st = ctx.new_page()
+    st.goto(s.st_url)
+    st.get_by_role("link", name="Otwórz nowy Symulator").wait_for(timeout=60000)
+    assert st.get_by_role("link", name="Otwórz nowy Symulator").get_attribute("href") == s.api_url + "/symulator"
+    assert st.locator("textarea").count() == 0                                             # na tablicy nie ma starego interfejsu
+    with st.expect_popup() as pop:                                                         # przycisk-link Streamlita otwiera nową kartę
+        st.get_by_role("link", name="Użyj starego Symulatora (tymczasowo)").click()
+    old = pop.value
+    old.wait_for_selector("textarea", timeout=60000)                                       # stary Symulator po świadomym wyborze
+    assert "stary=1" in old.url
+    nw = ctx.new_page()
+    nw.goto(s.api_url + "/symulator")
+    nw.wait_for_selector(".sim-layout")
+    assert "stary=1" in nw.get_by_role("link", name="Stary Symulator (Streamlit)").get_attribute("href")                  # link do starego jest świadomy
     ctx.close()

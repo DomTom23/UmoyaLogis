@@ -1,6 +1,6 @@
 import { DebouncedInput } from "../DebouncedInput";
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Download, Info, MapPin, Plus, RefreshCw, RotateCcw, Save, Search, X } from "lucide-react";
+import { AlertTriangle, Download, Info, MapPin, Plus, RefreshCw, RotateCcw, Save, Search, Trash2, X } from "lucide-react";
 import { simApi } from "../api";
 import { fmtDec1, fmtInt, heavyTitle, plural } from "../format";
 import { PlaceEditor } from "../PlaceEditor";
@@ -58,10 +58,10 @@ function UnlocatedPanel({ codes, onRetry, onSaved, notify }: { codes: Unlocated[
   );
 }
 
-export function OrdersStage({ result, loading, removed, source, fxNotice, tpl, onReparse, onEdit, onEditMany, onRemove, onRestore, onAdd, onSaveTable, onRetryGeo, onTranseu, onNext, notify }: {
-  result: AnalyzeResult | undefined; loading: boolean; removed: string[]; source: string; tpl?: number;
+export function OrdersStage({ result, loading, progress, removed, source, fxNotice, tpl, onReparse, onEdit, onEditMany, onRemove, onDelete, onRestore, onAdd, onSaveTable, onRetryGeo, onTranseu, onNext, notify }: {
+  result: AnalyzeResult | undefined; loading: boolean; progress?: string; removed: string[]; source: string; tpl?: number;
   fxNotice: string; onReparse: (() => void) | null;
-  onEdit: (id: string, field: string, value: number | string | null) => void; onEditMany: (id: string, patch: Record<string, string | number | null>) => void; onRemove: (id: string) => void; onRestore: () => void;
+  onEdit: (id: string, field: string, value: number | string | null) => void; onEditMany: (id: string, patch: Record<string, string | number | null>) => void; onRemove: (id: string) => void; onDelete: (id: string) => void; onRestore: () => void;
   onAdd: (o: Partial<SimOrder>) => void; onSaveTable: (name: string, overwrite: boolean) => Promise<void>; onRetryGeo: () => void; onTranseu: (orders: SimOrder[]) => void; onNext: () => void; notify: Notify;
 }) {
   const [q, setQ] = useState("");
@@ -109,7 +109,7 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, tpl, o
   if (!orders.length) {
     return (
       <div className="card"><div className="empty">
-        {loading ? "Przeliczanie zleceń…" : removed.length
+        {loading ? `Przeliczanie zleceń…${progress ? ` (${progress})` : ""}` : removed.length
           ? <>Wszystkie zlecenia usunięto z wyszukiwania. <button className="link-btn" onClick={onRestore}><RotateCcw size={12} /> Przywróć wszystkie</button></>
           : "Brak zleceń. Wczytaj oferty w zakładce „Dane”."}
       </div></div>
@@ -178,7 +178,7 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, tpl, o
           <label className="check-l"><input type="checkbox" checked={details} onChange={(e) => setDetails(e.target.checked)} />Szczegóły ofert</label>
         </div>
         <div className="sim-toolbar">
-          <span className="small muted">{rows.length} z {orders.length} zleceń{loading ? " · przeliczanie…" : ""}. Zleceniodawcę, daty, LDM, wagę, dystans i cenę można poprawić w tabeli; filtry zmieniają tylko widok.</span>
+          <span className="small muted">{rows.length} z {orders.length} zleceń{loading ? ` · przeliczanie…${progress ? ` ${progress}` : ""}` : ""}. Zleceniodawcę, daty, LDM, wagę, dystans i cenę można poprawić w tabeli; filtry zmieniają tylko widok.</span>
           <span className="toolbar">
             <button className="btn-sm" onClick={() => setAdding(true)}><Plus size={14} /> Dodaj zlecenie</button>
             <button className="btn-sm" onClick={() => downloadCsv("zlecenia.csv", ["Nr", "Zleceniodawca", "Kraj zał.", "Kod zał.", "Miasto zał.", "Kraj rozł.", "Kod rozł.", "Miasto rozł.", "Data zał.", "Data rozł.", "LDM", "Waga t", "Km", "Cena oferty", "Cena użyta", "Cena z", "Reguła szacunku", "Opis szacunku", "Zysk samodzielnie", "Powód wykluczenia"],
@@ -238,7 +238,9 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, tpl, o
                     <td className="small desc"><TextCell value={String(o.description ?? "")} label={`Opis oferty ${o.id}`} onCommit={(v) => onEdit(o.id, "description", v)} /></td>
                     <td className="small desc" title={o.defaults_used}>{o.defaults_used || "—"}</td></>}
                   <td className="actions"><button className="icon-btn sm" title="Znajdź na Trans.eu: kryteria do skopiowania" aria-label={`Znajdź ${o.id} na Trans.eu`} onClick={() => onTranseu([o])}><Search size={14} /></button>
-                    <button className="icon-btn sm" title="Usuń z wyszukiwania" aria-label={`Usuń ${o.id} z wyszukiwania`} onClick={() => onRemove(o.id)}><X size={14} /></button></td>
+                    <button className="icon-btn sm" title="Usuń z wyszukiwania" aria-label={`Usuń ${o.id} z wyszukiwania`} onClick={() => onRemove(o.id)}><X size={14} /></button>
+                    <button className="icon-btn sm" title="Usuń z tabeli (bezpowrotnie): wiersz znika z wczytanych ofert i z zapisywanej tabeli; w historii ofert zostaje" aria-label={`Usuń ${o.id} z tabeli`}
+                            onClick={() => { if (window.confirm(`Usunąć zlecenie ${o.id} z tabeli bezpowrotnie? (W historii ofert zostanie.)`)) onDelete(o.id); }}><Trash2 size={14} /></button></td>
                 </tr>
               ))}
               {!rows.length && <tr><td colSpan={details ? 22 : 15} className="empty">Brak zleceń spełniających filtr.</td></tr>}

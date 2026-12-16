@@ -38,7 +38,8 @@ notepad .env                 # ustaw APP_PASSWORD (hasło serwera do założenia
 docker compose up -d --build
 ```
 
-Sprawdź: `docker compose ps` (stan `healthy`) i otwórz `http://localhost:8501`.
+Sprawdź: `docker compose ps` (stan `healthy`) i otwórz `http://localhost:8501`. Adres 8501 pokazuje tablicę z przyciskiem „Otwórz nowy Symulator”
+(Symulator w React: `http://localhost:8502/symulator`); stary Symulator (Streamlit) jest tymczasowo pod `http://localhost:8501/?stary=1` i zostanie usunięty.
 
 **Konta użytkowników.** Przy pierwszym wejściu aplikacja poprosi o założenie konta administratora (kliknij „Utwórz konto
 administratora”; potrzebne jest hasło z `APP_PASSWORD` w pliku `.env`). Potem administrator dodaje kolejne osoby w

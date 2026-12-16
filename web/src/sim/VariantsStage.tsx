@@ -45,10 +45,17 @@ function MultiPick({ label, options, value, onChange, help }: { label: string; o
 
 type Col = { id: string; head: string; title?: string; all?: boolean; r?: boolean; cls?: (v: SimVariant) => string; cell: (v: SimVariant) => ReactNode; tip?: (v: SimVariant) => string; skip?: (vs: SimVariant[]) => boolean };
 
-export function VariantsStage({ kind, ranking, meta, loading, error, analysis, aid, banned, removed, origin, onOrigin, returnTo, onReturn, startManual, startAt, onStart, points, onPoints, owned, onOwned,
+/** Wartości, po których sortuje się tabelę rankingu po kliknięciu nagłówka (liczby malejąco od pierwszego kliknięcia, tekst rosnąco). */
+const SORT: Record<string, (v: SimVariant) => number | string> = {
+  "#": (v) => v.rank, zlecenia: (v) => v.order_ids.join(" + "), liczba: (v) => v.order_ids.length, klienci: (v) => v.clients.join(", "), zysk: (v) => v.profit,
+  firm: (v) => v.profit_firm ?? v.profit, dzien: (v) => v.profit_per_day, przychod: (v) => v.revenue, koszty: (v) => v.cost, km: (v) => v.km, puste: (v) => v.empty_km,
+  ckm: (v) => v.eur_per_km, dni: (v) => v.days, ldm: (v) => v.ldm, t: (v) => v.weight_t, harm: (v) => v.schedule, koniec: (v) => v.end || "",
+};
+
+export function VariantsStage({ kind, ranking, meta, loading, progress, error, analysis, aid, banned, removed, origin, onOrigin, returnTo, onReturn, startManual, startAt, onStart, points, onPoints, owned, onOwned,
                                 fixed, fixedApplied, hasManual, onFixed, onRecompute, vias, onVias, onBan, onBanWithOrders, onRemoveOrders, onRestore, onRestoreSome, onSend, onTranseu,
                                 onEdit, onEditOrder, notify, tpl }: {
-  kind: "ltl" | "ftl"; ranking: Ranking | undefined; meta: SearchResult | undefined; loading: boolean; error: string;
+  kind: "ltl" | "ftl"; ranking: Ranking | undefined; meta: SearchResult | undefined; loading: boolean; progress?: string; error: string;
   analysis: AnalyzeResult | undefined; aid: string | null; banned: string[]; removed: string[]; origin: Origin; onOrigin: (o: Origin) => void;
   returnTo: Origin | null; onReturn: (r: Origin | null) => void;
   startManual: boolean; startAt: string; onStart: (manual: boolean, at: string) => void; points: PointRow[]; onPoints: (p: PointRow[]) => void;
@@ -64,6 +71,7 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
   const [fText, setFText] = useState("");
   const [fCodes, setFCodes] = useState("");
   const [allCols, setAllCols] = useState(false);
+  const [sort, setSort] = useState<{ id: string; desc: boolean } | null>(null);                 // sortowanie klikiem w nagłówek (jak w tabelach Streamlita); bez niego kolejność rankingu
   const [pickOrders, setPickOrders] = useState<Set<string>>(new Set());
   const [pickVariants, setPickVariants] = useState<Set<string>>(new Set());
   const variants = useMemo(() => ranking?.variants ?? [], [ranking]);
@@ -79,6 +87,12 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
   const filterMiss = ranked.length > 0 && filtered.length === 0;
   const shown = filterMiss ? ranked : filtered;                         // żaden wariant nie pasuje do filtra = pokazujemy wszystkie (jak w Streamlicie)
   const sel = shown.find((v) => v.key === selKey) ?? shown[0];
+  const sorted = useMemo(() => {
+    const get = sort ? SORT[sort.id] : undefined;
+    if (!sort || !get) return shown;
+    const dir = sort.desc ? -1 : 1;
+    return [...shown].sort((a, b) => { const x = get(a), y = get(b); return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "pl", { numeric: true })) * dir || a.rank - b.rank; });
+  }, [shown, sort]);
   useEffect(() => { if (selKey && !pool.some((v) => v.key === selKey)) setSelKey(null); }, [pool, selKey]);
 
   const pend = fixed.filter((i) => usable.some((o) => o.id === i));
@@ -119,7 +133,7 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
   let body;
   if (error) body = <div className="alert warn">{error}</div>;
   else if (!aid) body = <div className="card"><div className="empty">Najpierw wczytaj oferty w zakładce „Dane”.</div></div>;
-  else if (loading && !ranking) body = <div className="card"><div className="empty">Szukanie najlepszych doładunków i wyznaczanie tras po drogach…</div></div>;
+  else if (loading && !ranking) body = <div className="card"><div className="empty">Szukanie najlepszych doładunków i wyznaczanie tras po drogach…{progress && <div className="small muted">{progress}</div>}</div></div>;
   else if (!variants.length) {
     body = (
       <div className="card"><div className="empty">
@@ -173,10 +187,14 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
           {!filterMiss && shown.length < ranked.length && <div className="small muted rank-view-note">Widok: {shown.length} z {ranked.length} wariantów.</div>}
           <div className="table-scroll">
             <table className="grid sim-grid ranking">
-              <thead><tr>{visible.map((c) => <th key={c.id} title={c.title} className={`${c.r ? "r" : ""} ${c.id === "zysk" ? "profit-col" : ""}`}>{c.head}</th>)}</tr></thead>
+              <thead><tr>{visible.map((c) => SORT[c.id]
+                  ? <th key={c.id} title={c.title ? `${c.title} Kliknij, aby posortować.` : "Kliknij, aby posortować."} className={`sortable ${c.r ? "r" : ""} ${c.id === "zysk" ? "profit-col" : ""}`} aria-sort={sort?.id === c.id ? (sort.desc ? "descending" : "ascending") : "none"}
+                        onClick={() => setSort((p) => (p?.id !== c.id ? { id: c.id, desc: c.r === true } : p.desc === (c.r === true) ? { id: c.id, desc: !(c.r === true) } : null))}>
+                      {c.head}{sort?.id === c.id && <span className="sort-ind"> {sort.desc ? "▼" : "▲"}</span>}</th>
+                  : <th key={c.id} title={c.title} className={`${c.r ? "r" : ""} ${c.id === "zysk" ? "profit-col" : ""}`}>{c.head}</th>)}</tr></thead>
               <tbody>
                 {shown.length === 0 && <tr><td colSpan={visible.length} className="empty">Brak wariantów w tym podglądzie - wszystkie sprawdzone warianty mają ceny szacunkowe albo są stratne.</td></tr>}
-                {shown.map((v) => (
+                {sorted.map((v) => (
                   <tr key={v.key} className={v.key === sel?.key ? "sel" : ""} onClick={() => setSelKey(v.key)} tabIndex={0} aria-selected={v.key === sel?.key}
                       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelKey(v.key); } }}>
                     {visible.map((c) => <td key={c.id} className={`${c.r ? "r" : ""} ${c.cls?.(v) ?? ""}`} title={c.tip?.(v)}>{c.cell(v)}</td>)}

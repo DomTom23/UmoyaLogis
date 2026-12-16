@@ -29,6 +29,7 @@ const setKey = (ids: string[]) => [...ids].sort().join("+");
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Pola zlecenia, które poprawka z tabeli zapisuje też w jednej bazie zleceń (reszta pól - okna, typ, opis - zostaje tylko w stanie roboczym). */
 const DB_FIELDS = new Set(["client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city", "load_date", "unload_date", "ldm", "weight_t", "price_eur", "distance_km"]);
+const newProgressId = () => `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;       // identyfikator postępu: nadaje go przeglądarka, serwer pod nim trzyma stan
 const FX_LABEL: Record<keyof Fx, string> = { pln: "PLN", gbp: "GBP", chf: "CHF" };
 
 export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator }: {
@@ -64,10 +65,13 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
   const manualRef = useRef(manual);
   manualRef.current = manual;                                              // ręczne warianty biorą udział w rankingu przy jego liczeniu, ale nie wywołują go same
 
+  const [progressId, setProgressId] = useState("");
+  const [progressOn, setProgressOn] = useState(false);
+  const progress = useQuery({ queryKey: ["sim-progress", progressId], queryFn: () => simApi.progress(progressId), enabled: !!progressId && progressOn, refetchInterval: 400, staleTime: 0, retry: 0, gcTime: 0 });
   // kwalifikacja zleceń: od nowa po zmianie danych, usunięciach albo ustawień wpływających na wyniki
   const analysis = useQuery({
     queryKey: ["sim-analyze", effFmt, work.dataRev, online, sim.serverSig],
-    queryFn: () => simApi.analyze(effFmt, base, online, removed),
+    queryFn: () => { const id = newProgressId(); setProgressId(id); return simApi.analyze(effFmt, base, online, removed, id); },
     enabled: !!settings && !!ws && base.length > 0, staleTime: Infinity, placeholderData: keepPreviousData, retry: 0,
   });
   const aid = analysis.data?.analysis_id ?? null;
@@ -79,9 +83,13 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
   const searchKey = ["sim-search", aid, originSent?.country, originSent?.postal, startAt, banned.join(","), pointsKey, ownedKey, fixedApplied.join(","), recompute, returnTo?.country, returnTo?.postal];
   const search = useQuery({
     queryKey: searchKey,
-    queryFn: () => simApi.search(effFmt, aid!, originSent, startAt, banned, points, owned, fixedApplied, manualRef.current, returnTo?.postal.trim() && returnTo.country.length === 2 ? returnTo : null),
+    queryFn: () => { const id = newProgressId(); setProgressId(id); return simApi.search(effFmt, aid!, originSent, startAt, banned, points, owned, fixedApplied, manualRef.current, returnTo?.postal.trim() && returnTo.country.length === 2 ? returnTo : null, id); },
     enabled: !!aid && (stage === "ltl" || stage === "ftl") && !analysis.isPlaceholderData, staleTime: Infinity, retry: 0,
   });
+  const busyCalc = analysis.isFetching || search.isFetching;
+  useEffect(() => { setProgressOn(busyCalc); }, [busyCalc]);
+  const pr = progress.data;
+  const progressText = busyCalc && pr?.total ? `${pr.phase === "geo" ? "Kody pocztowe" : "Trasy po drogach"}: ${pr.done ?? 0}/${pr.total}` : "";
   // sesja wygasła (401): wróć do ekranu logowania zamiast pokazywać błąd w widoku
   useEffect(() => {
     const e = [analysis.error, search.error].find((x) => x instanceof ApiError && x.status === 401);
@@ -169,6 +177,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
   };
   const edit = (id: string, field: string, value: number | string | null) => { work.update((w) => ({ base: w.base.map((r) => (r.id === id ? { ...r, [field]: value } : r)) })); writeThrough(id, { [field]: value }); };
   const editMany = (id: string, patch: Record<string, string | number | null>) => { work.update((w) => ({ base: w.base.map((r) => (r.id === id ? { ...r, ...patch } : r)) })); writeThrough(id, patch); };      // kilka pól naraz = jedno przeliczenie
+  const deleteOrder = (id: string) => work.update((w) => ({ base: w.base.filter((r) => r.id !== id), removed: w.removed.filter((x) => x !== id), fixed: w.fixed.filter((x) => x !== id) }));      // jak usunięcie wiersza w edytorze Streamlita
   const addOrder = (o: Partial<SimOrder>) => work.update((w) => {
     let n = 1;
     const taken = new Set(w.base.map((r) => r.id));
@@ -235,7 +244,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
         <div><h1>Symulator</h1><p>Wklej oferty z giełdy, a aplikacja znajdzie najbardziej opłacalne doładunki: zestaw do {String(settings.values.s_maxldm ?? 15.6).replace(".", ",")} LDM / {String(settings.values.s_maxt ?? 26).replace(".", ",")} t, terminy i trasy po drogach.</p></div>
         <div className="head-actions">
           <button className="btn sim-settings-toggle" onClick={() => setSettingsOpen(!settingsOpen)} aria-expanded={settingsOpen}><SlidersHorizontal size={16} /> Ustawienia</button>
-          <a className="btn" href={streamlitUrl} title="Dotychczasowy Symulator (Streamlit)."><ExternalLink size={16} /> Pełny Symulator (Streamlit)</a>
+          <a className="btn" href={streamlitUrl} title="Dotychczasowy Symulator (Streamlit) - zostanie wkrótce usunięty; poprawki zleceń zrobione w nim nie trafiają do jednej bazy zleceń."><ExternalLink size={16} /> Stary Symulator (Streamlit)</a>
         </div>
       </div>
       <div className={`sim-layout ${settingsOpen ? "settings-open" : ""}`}>
@@ -262,12 +271,12 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
               <HistoryPanel notify={toast} refreshKey={work.dataRev} />
             </>
           )}
-          {stage === "zlecenia" && <OrdersStage result={analysis.data} loading={analysis.isFetching} removed={removed} source={source} fxNotice={fxNotice} tpl={Number(settings.values.s_tpl) || 1.75}
-                                                 onReparse={ws.reparsable && ws.sources.length ? reparse : null} onEdit={edit} onEditMany={editMany} onAdd={addOrder} onSaveTable={saveTable} onNext={() => go("ltl")}
+          {stage === "zlecenia" && <OrdersStage result={analysis.data} loading={analysis.isFetching} progress={progressText} removed={removed} source={source} fxNotice={fxNotice} tpl={Number(settings.values.s_tpl) || 1.75}
+                                                 onReparse={ws.reparsable && ws.sources.length ? reparse : null} onEdit={edit} onEditMany={editMany} onDelete={deleteOrder} onAdd={addOrder} onSaveTable={saveTable} onNext={() => go("ltl")}
                                                  onRemove={(id) => work.update((w) => ({ removed: [...new Set([...w.removed, id])] }))}
                                                  onRestore={() => work.update({ removed: [] })} onRetryGeo={retryGeo} onTranseu={(o) => setTranseuFor(o)} notify={toast} />}
           {(stage === "ltl" || stage === "ftl") && (
-            <VariantsStage kind={stage} ranking={search.data?.[stage]} meta={search.data} loading={search.isFetching || analysis.isFetching} error={searchError}
+            <VariantsStage kind={stage} ranking={search.data?.[stage]} meta={search.data} loading={search.isFetching || analysis.isFetching} progress={progressText} error={searchError}
                            analysis={analysis.data} aid={aid} banned={banned} removed={removed} origin={origin}
                            onOrigin={(o) => sim.change({ origin_country: o.country, origin_postal: o.postal })}
                            startManual={ws.startManual} startAt={ws.startAt} onStart={(manual, at) => work.update({ startManual: manual, startAt: at }, false)}

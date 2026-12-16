@@ -1676,3 +1676,22 @@ def test_corrected_offer_returns_with_its_corrections_when_pasted_again(sim_clie
     assert again["recorded"] == {"new": 0, "repeated": len(again["orders"])} and store.history_count() == n_hist       # ta sama oferta, bez duplikatu w historii
     untouched = next(o for o in again["orders"] if o["uid"] != row["uid"])
     assert "poprawione ręcznie" not in str(untouched["defaults_used"])
+
+
+def test_long_calculations_report_progress_under_the_browser_id(sim_client, monkeypatch):
+    """Pasek postępu jak w Streamlicie: przeglądarka nadaje identyfikator, serwer pod nim trzyma „zrobione / razem” (tu: ustalanie położenia kodów)."""
+    from ltl import sim_service
+
+    class SlowGeo(FakeGeo):
+        def prefetch(self, pairs, progress=None):
+            for i in range(1, 4):
+                progress and progress(i, 3)
+            return {"missing": 0}
+    monkeypatch.setattr(sim_service, "Geocoder", SlowGeo)
+    c = sim_client[0]
+    assert c.get("/api/sim/progress/nic").json() == {}                              # nic się nie liczy pod tym identyfikatorem
+    r = c.post("/api/sim/analyze", json={"orders": _sim_rows(), "online": False, "progress_id": "p1"})
+    assert r.status_code == 200 and r.json()["analysis_id"]
+    assert c.get("/api/sim/progress/p1").json() == {"phase": "geo", "done": 3, "total": 3}
+    assert c.post("/api/sim/search", json={"analysis_id": r.json()["analysis_id"], "progress_id": "p2"}).status_code == 200     # pole opcjonalne
+    assert c.post("/api/sim/analyze", json={"orders": _sim_rows(), "online": False}).status_code == 200                           # bez identyfikatora też działa
