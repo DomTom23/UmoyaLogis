@@ -2601,6 +2601,38 @@ def test_timocom_uklad_pionowy_jedno_pole_na_linie():
     assert (df.unload_date >= df.load_date).all()
 
 
+def test_timocom_uklad_data_przed_miejscem_i_ldm_przed_waga():
+    """Kopia z Timocom w układzie „data, miejsce, data, miejsce, km, cena, n/m, LDM, waga, nadwozie”: data stoi PRZED swoim miejscem, a LDM przed wagą.
+    Dawny parser brał takie pole za układ ogólny - daty rozładunku lądowały przed załadunkiem, LDM i waga były zamienione, a klientem było „Nie”."""
+    from datetime import date
+    from pathlib import Path
+    from ltl import parsers as P
+    txt = (Path(__file__).parent / "data" / "timocom_data_przed_miejscem.txt").read_text(encoding="utf-8")
+    lines = [ln.strip() for ln in txt.split("\n") if ln.strip()]
+    assert P._is_timocom_vertical(lines)                                                  # „n/m” i 5 linii do „Nie” (dawniej wymagane dokładnie 2)
+    raw = P._parse_timocom_vertical(lines, ref=date(2026, 12, 16))
+    assert len(raw) == 14 and all(o.row for o in raw)
+    a, ycl, grupa, magnus, maplog = raw[0], raw[6], raw[8], raw[12], raw[10]
+    assert a.client == "Tovar-Log sp. z o.o." and (a.start, a.end) == (("PL", "00-002", "Warszawa"), ("PL", "81-364", "Gdynia"))      # ocena „4,9” nie wchodzi do nazwy
+    assert (a.load_date, a.unload_date) == (date(2026, 12, 8), date(2026, 12, 8)) and (a.load_to - a.load_from).days == 22 and (a.unload_to - a.unload_from).days == 23
+    assert (a.ldm, a.weight_t, a.distance_km, a.price_eur, a.negotiable) == (11.25, 27.6, 373.0, None, True)
+    assert a.body.startswith("Niskopodwoziówka") and not a.extras
+    assert (ycl.price_eur, ycl.extras, ycl.end) == (2200.0, "Lokalizacja GPS", ("CH", "8001", "Zürich")) and ycl.body == "Plandeka, Firanka (Tautliner)"
+    assert grupa.client == '"Grupa Transportowa" sp. z o.o.'                              # ocena „–” (brak) też nie wchodzi do nazwy
+    assert (maplog.ldm, maplog.weight_t, maplog.price_eur) == (0.5, 0.04, 120.0)
+    assert (magnus.load_date, magnus.unload_date) == (date(2026, 12, 31), date(2027, 1, 5))   # oferta na styczeń wklejona w grudniu to następny rok
+    assert raw[3].start[0:2] == ("PL", "00-002") and raw[3].end == ("GB", "PE34 3AB", "King's Lynn")
+    from ltl.ingest import parse_sources_report
+    df, _ = parse_sources_report([("Timocom", txt)])                                       # cały potok: powtórzone oferty zostają jedną (×2), kolejność pól poprawna
+    assert len(P.parse_orders(txt)) == 14 and len(df) == 12 and (df["source"] == "Timocom").all() and "Nie" not in set(df.client)
+    assert (df.unload_date >= df.load_date).all()
+    ycl_row = df[df.client == "YCL sp. z o.o."].iloc[0]
+    assert (ycl_row.ldm, ycl_row.weight_t, ycl_row.price_eur) == (7.0, 7.0, 2200.0) and "×2" in ycl_row.defaults_used
+    full = df[df.client == "Villart Logistic SL"].iloc[0]
+    assert (full.ldm, full.weight_t, full.price_eur) == (13.6, 24.0, 3000.0)                # pełna naczepa: LDM 13,6 / 24 t (nie 24 LDM / 13,6 t)
+    assert (df.ldm <= 15.6).all()                                                          # żadnego „24 LDM” z zamienionych kolumn
+
+
 def test_ustawienia_wspolne_dla_wszystkich_formatow(tmp_path):
     """Koszty, kursy walut i reguły cen są jedne dla wszystkich kont i formatów (także w Kalkulatorze)."""
     from ltl import runtime
