@@ -227,16 +227,21 @@ def validate_rows(rows: list[Row], max_group_km: float = 350.0) -> tuple[list[Ro
     return [r for r in good if id(r) not in out_of_line], bad
 
 
-def check_points(db_path: Path, tolerance_km: float = 40.0) -> list[str]:
-    """Kontrola punktów kontrolnych: lista opisów kodów, które baza zna za daleko od właściwego miejsca (albo wcale)."""
+def check_points(db_path: Path, tolerance_km: float = 40.0, prefix_tolerance_km: float = 60.0) -> list[str]:
+    """Kontrola punktów kontrolnych: lista opisów kodów, które baza zna za daleko od właściwego miejsca (albo wcale).
+    Gdy samego kodu kontrolnego nie ma w danych GeoNames (np. PL 00-001, LU 1111 - zdarza się, że zbiór go nie zawiera), sprawdzamy średnią sąsiednich kodów z tym
+    samym początkiem (``nearest_prefix``, luźniejsza tolerancja): brak kodu to nie błąd danych, błędem jest dopiero brak jakichkolwiek kodów z tym początkiem
+    albo współrzędne daleko od miasta."""
     from .geo import postal_candidates                         # import tutaj: geo importuje ten moduł
     db, problems = PostalDB(db_path), []
     for country, code, city, lat, lon in CHECKPOINTS:
-        hit = db.lookup(country, postal_candidates(country, code))
+        hit, tol, label = db.lookup(country, postal_candidates(country, code)), tolerance_km, ""
+        if hit is None:
+            hit, tol, label = db.nearest_prefix(country, code), prefix_tolerance_km, " (średnia sąsiednich kodów, bo samego kodu nie ma w danych)"
         if hit is None:
             problems.append(f"{country} {code} ({city}): brak w bazie")
-        elif float(haversine_km(hit.lat, hit.lon, lat, lon)) > tolerance_km:
-            problems.append(f"{country} {code} ({city}): baza ma {hit.lat:.3f}, {hit.lon:.3f} - za daleko od {lat}, {lon}")
+        elif float(haversine_km(hit.lat, hit.lon, lat, lon)) > tol:
+            problems.append(f"{country} {code} ({city}): baza ma {hit.lat:.3f}, {hit.lon:.3f}{label} - za daleko od {lat}, {lon}")
     db.close()
     return problems
 

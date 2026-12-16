@@ -116,3 +116,15 @@ def test_build_script_end_to_end_and_refuses_to_replace_db_when_checkpoints_fail
     (src / "FR.txt").unlink()
     (src / "FR.zip").unlink(missing_ok=True)
     assert b.main(["--from-dir", str(src), "--out", str(out), "--quiet"]) == 2                                     # brak danych kraju
+
+
+def test_checkpoint_missing_in_the_dump_passes_through_neighbouring_codes_but_wrong_neighbours_fail(tmp_path):
+    """GeoNames nie ma kodu kontrolnego (np. PL 00-001, LU 1111), ale ma sąsiednie z tym samym początkiem: kontrola przechodzi; sąsiednie kody daleko od miasta - nie."""
+    rows = [postal.Row("PL", "00-002", "Warszawa", 52.24, 21.0), postal.Row("PL", "00-003", "Warszawa", 52.25, 21.01), postal.Row("LU", "1110", "Luxembourg", 49.61, 6.13)]
+    path = tmp_path / "p.db"
+    postal.write_db(path, rows, "x")
+    problems = postal.check_points(path)
+    assert not any(p.startswith(("PL 00-001", "LU 1111")) for p in problems)                  # kodu kontrolnego brak, sąsiedzi dobrzy
+    far = [postal.Row("PL", "00-002", "Warszawa", 50.06, 19.94), postal.Row("LU", "1110", "Luxembourg", 49.61, 6.13)]            # „Warszawa” w Krakowie
+    postal.write_db(path, far, "x")
+    assert any(p.startswith("PL 00-001") and "za daleko" in p for p in postal.check_points(path))
