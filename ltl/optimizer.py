@@ -56,10 +56,13 @@ class TimeCtx:
     windows: dict            # numer zlecenia -> {"L": (od_h, do_h) | None, "U": ...}
 
 
+END = -1000            # węzeł „powrót” w planerze trasy (po ostatnim rozładunku)
+
+
 @dataclass
 class Stop:
     order_id: str
-    kind: str          # "L" załadunek | "U" rozładunek | "S" start pojazdu | "W" punkt dodatkowy (bez zlecenia)
+    kind: str          # "L" załadunek | "U" rozładunek | "S" start pojazdu | "W" punkt dodatkowy (bez zlecenia) | "R" powrót (miejsce, do którego pojazd wraca po ostatnim rozładunku)
     country: str
     postal: str
     city: str
@@ -261,7 +264,8 @@ def find_best_combinations(
     orders: pd.DataFrame, cost: CostParams, opt: OptimizerParams, origin: Optional["Stop"] = None,
     waypoints: tuple = (),
     forced_ids: tuple = (),
-    time_ctx: Optional[TimeCtx] = None
+    time_ctx: Optional[TimeCtx] = None,
+    end: Optional["Stop"] = None
 ) -> tuple[list[Variant], dict]:
     """Zwraca (TOP warianty, statystyki). `orders` musi mieć kolumny współrzędnych (ltl.geo.add_coordinates).
 
@@ -275,6 +279,8 @@ def find_best_combinations(
     nie liczą się do limitu zleceń w wariancie, a limit odchylenia mierzony jest od trasy bazowej z nimi.
     `time_ctx` = okna czasowe ofert i zasady jazdy: kolejność punktów musi dać harmonogram mieszczący się w oknach
     (prędkość z ustawień, dzień pracy 9 h, odpoczynki); punkty dodatkowe trafiają w najtańsze miejsce, które się mieści.
+    `end` = miejsce powrotu (Stop typu "R"): po ostatnim rozładunku pojazd jedzie pusty do tego miejsca; ten odcinek wchodzi do kosztów i zysku
+    (kolejność punktów wybierana jest jak bez powrotu, ale zestawy oceniane są razem z powrotem). Bez `end` wynik jest taki jak dotąd.
     """
     stats = {"candidates": 0, "eligible": 0, "evaluated": 0, "truncated": False}
     forced_ids = set(forced_ids)
@@ -321,7 +327,7 @@ def find_best_combinations(
         pspec = [StopSpec("L" if p % 2 == 0 else "U", ids[p // 2],
                           (time_ctx.windows.get(ids[p // 2]) or {}).get("L" if p % 2 == 0 else "U"), hp.handling_h)
                  for p in range(2 * n)]
-    plan = _Planner(D, lats, lons, d0, origin, tuple(waypoints), time_ctx if time_on else None, pspec)
+    plan = _Planner(D, lats, lons, d0, origin, tuple(waypoints), time_ctx if time_on else None, pspec, end)
     ok_seq = plan.seq_feasible if time_on else None
     wp_h = cost.waypoint_stop_h * len(waypoints)
     ldates = list(df["load_date"])
@@ -526,19 +532,32 @@ class _Planner:
 
     Węzły: p >= 0 = punkt zlecenia (2i załadunek, 2i+1 rozładunek), -1 = start, -2-k = k-ty punkt dodatkowy."""
 
-    def __init__(self, D, lats, lons, d0, origin, waypoints, tctx=None, pspec=None):
-        self.D, self.d0, self.origin, self.wps = D, d0, origin, waypoints
+    def __init__(self, D, lats, lons, d0, origin, waypoints, tctx=None, pspec=None, end=None):
+        self.D, self.d0, self.origin, self.wps, self.end = D, d0, origin, waypoints, end
         self.tctx, self.pspec = tctx, pspec
-        self.trivial = origin is None and not waypoints and tctx is None
+        self.trivial = origin is None and not waypoints and tctx is None and end is None
         self.dw = [haversine_km(w.lat, w.lon, lats, lons) * ROAD_FACTOR for w in waypoints]
-        pts = ([(origin.lat, origin.lon)] if origin else []) + [(w.lat, w.lon) for w in waypoints]
-        ids = ([-1] if origin else []) + [-2 - k for k in range(len(waypoints))]
+        self.de = None if end is None else haversine_km(end.lat, end.lon, lats, lons) * ROAD_FACTOR       # od punktów zleceń do miejsca powrotu
+        pts = ([(origin.lat, origin.lon)] if origin else []) + [(w.lat, w.lon) for w in waypoints] + ([(end.lat, end.lon)] if end else [])
+        ids = ([-1] if origin else []) + [-2 - k for k in range(len(waypoints))] + ([END] if end else [])
         self.sp = {(a, b): float(haversine_km(*pa, *pb)) * ROAD_FACTOR
                    for a, pa in zip(ids, pts) for b, pb in zip(ids, pts)}
+
+    def spec(self, n, hp):
+        """Opis przystanku dla harmonogramu: punkt zlecenia, start, punkt dodatkowy albo powrót (bez obsługi)."""
+        if n >= 0:
+            return self.pspec[n]
+        if n == -1:
+            return StopSpec("S", "START")
+        if n == END:
+            return StopSpec("W", "RETURN", None, 0.0)
+        return StopSpec("W", self.wps[-n - 2].order_id, None, hp.waypoint_h)
 
     def dist(self, a, b):
         if a >= 0 and b >= 0:
             return float(self.D[a, b])
+        if b == END and a >= 0:
+            return float(self.de[a])
         if a >= 0 or b >= 0:
             p, sp = (a, b) if a >= 0 else (b, a)
             return float(self.d0[p]) if sp == -1 else float(self.dw[-sp - 2][p])
@@ -552,14 +571,7 @@ class _Planner:
         if self.tctx is None:
             return True
         hp = self.tctx.params
-        specs = []
-        for n in nodes:
-            if n >= 0:
-                specs.append(self.pspec[n])
-            elif n == -1:
-                specs.append(StopSpec("S", "START"))
-            else:
-                specs.append(StopSpec("W", self.wps[-n - 2].order_id, None, hp.waypoint_h))
+        specs = [self.spec(n, hp) for n in nodes]
         legs = [self.dist(a, b) / hp.speed_kmh for a, b in zip(nodes, nodes[1:])]
         return simulate(legs, specs, hp, fast=True).feasible
 
@@ -584,6 +596,8 @@ class _Planner:
                     break
             else:
                 return None
+        if self.end is not None:
+            nodes = nodes + [END]                    # powrót po ostatnim punkcie (punkty dodatkowe wstawiono wcześniej, więc nie wejdą za niego)
         if self.tctx is not None and not self.wps and not self.feasible(nodes):
             return None
         return nodes
@@ -600,14 +614,7 @@ class _Planner:
         if self.tctx is None:
             return dist, 0.0
         hp = self.tctx.params
-        specs = []
-        for n in nodes:
-            if n >= 0:
-                specs.append(self.pspec[n])
-            elif n == -1:
-                specs.append(StopSpec("S", "START"))
-            else:
-                specs.append(StopSpec("W", self.wps[-n - 2].order_id, None, hp.waypoint_h))
+        specs = [self.spec(n, hp) for n in nodes]
         legs = [self.dist(a, b) / hp.speed_kmh for a, b in zip(nodes, nodes[1:])]
         return dist, simulate(legs, specs, hp, fast=True).total_h
 
@@ -620,6 +627,8 @@ def _build_variant(df, D, single, res, cost: CostParams, ldm=None, wt=None, plan
     for step, p in enumerate(nodes):
         if p == -1:
             stops.append(plan.origin)
+        elif p == END:
+            stops.append(plan.end)
         elif p <= -2:
             stops.append(plan.wps[-p - 2])
         else:

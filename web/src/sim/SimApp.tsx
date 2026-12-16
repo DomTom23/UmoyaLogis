@@ -9,6 +9,7 @@ import { SendDialog } from "./SendDialog";
 import { SettingsPanel } from "./SettingsPanel";
 import { TablesPanel } from "./TablesPanel";
 import { TranseuDialog } from "./TranseuDialog";
+import { FromCalculatorBanner } from "./FromCalculatorBanner";
 import { PostalCheckPanel } from "./PostalCheckPanel";
 import { VariantsStage } from "./VariantsStage";
 import { useSimSettings } from "./useSimSettings";
@@ -27,8 +28,8 @@ const setKey = (ids: string[]) => [...ids].sort().join("+");
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const FX_LABEL: Record<keyof Fx, string> = { pln: "PLN", gbp: "GBP", chf: "CHF" };
 
-export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
-  fmt: string; toast: Notify; onFormatChange: (name: string) => void; streamlitUrl: string;
+export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator }: {
+  fmt: string; toast: Notify; onFormatChange: (name: string) => void; streamlitUrl: string; onCalculator: () => void;
 }) {
   const qc = useQueryClient();
   const sim = useSimSettings(fmt, true);
@@ -55,6 +56,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
   const fixedApplied = ws?.fixedApplied ?? NO_IDS;
   const manual = ws?.manual ?? NO_MANUAL;
   const vias = ws?.vias ?? NO_VIAS;
+  const returnTo = ws?.returnTo ?? null;                                   // trasa powrotna: dokąd pojazd wraca po ostatnim rozładunku
   const [recompute, setRecompute] = useState(0);                          // „Ponów obliczenia”: nowy numer = ranking liczony od nowa (z przypiętymi i ręcznymi wariantami)
   const manualRef = useRef(manual);
   manualRef.current = manual;                                              // ręczne warianty biorą udział w rankingu przy jego liczeniu, ale nie wywołują go same
@@ -71,10 +73,10 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
   const startAt = ws?.startManual && ws.startAt ? ws.startAt : null;
   const pointsKey = JSON.stringify(points);
   const ownedKey = JSON.stringify(owned);
-  const searchKey = ["sim-search", aid, originSent?.country, originSent?.postal, startAt, banned.join(","), pointsKey, ownedKey, fixedApplied.join(","), recompute];
+  const searchKey = ["sim-search", aid, originSent?.country, originSent?.postal, startAt, banned.join(","), pointsKey, ownedKey, fixedApplied.join(","), recompute, returnTo?.country, returnTo?.postal];
   const search = useQuery({
     queryKey: searchKey,
-    queryFn: () => simApi.search(effFmt, aid!, originSent, startAt, banned, points, owned, fixedApplied, manualRef.current),
+    queryFn: () => simApi.search(effFmt, aid!, originSent, startAt, banned, points, owned, fixedApplied, manualRef.current, returnTo?.postal.trim() && returnTo.country.length === 2 ? returnTo : null),
     enabled: !!aid && (stage === "ltl" || stage === "ftl") && !analysis.isPlaceholderData, staleTime: Infinity, retry: 0,
   });
   // sesja wygasła (401): wróć do ekranu logowania zamiast pokazywać błąd w widoku
@@ -221,6 +223,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
         <SettingsPanel settings={settings} saving={sim.saving} error={sim.error} onChange={(c) => sim.change(c)} onRules={(r) => sim.change({}, r)}
                        onCreateFormat={createFormat} onDeleteFormat={deleteFormat} canDelete={effFmt !== "Domyślny"} />
         <div className="sim-main">
+          {ws.fromCalculator && <FromCalculatorBanner info={ws.fromCalculator} nBase={base.length} onGo={go} onCalculator={onCalculator} onClose={() => work.update({ fromCalculator: null }, false)} />}
           <div className="sim-tabbar">
             <nav className="tabs" role="tablist" aria-label="Etapy">
               {tabs.map(([k, label]) => <button key={k} role="tab" aria-selected={stage === k} className={stage === k ? "on" : ""} onClick={() => go(k)}>{label}</button>)}
@@ -249,6 +252,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl }: {
                            analysis={analysis.data} aid={aid} banned={banned} removed={removed} origin={origin}
                            onOrigin={(o) => sim.change({ origin_country: o.country, origin_postal: o.postal })}
                            startManual={ws.startManual} startAt={ws.startAt} onStart={(manual, at) => work.update({ startManual: manual, startAt: at }, false)}
+                           returnTo={returnTo} onReturn={(r) => work.update({ returnTo: r }, false)}
                            points={points} onPoints={(p: PointRow[]) => work.update({ points: p }, false)} owned={owned} onOwned={(o: OwnedRow[]) => work.update({ owned: o }, false)}
                            fixed={fixed} fixedApplied={fixedApplied} hasManual={manual.some((m) => m.kind === stage)} onFixed={setFixed} onRecompute={recomputeNow}
                            vias={vias} onVias={setVias} onBan={banVariant} onBanWithOrders={(k, ids) => removeOrders(ids, k)} onRemoveOrders={(ids) => removeOrders(ids)}

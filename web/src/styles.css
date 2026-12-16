@@ -529,3 +529,17 @@ table.archive-grid { border-collapse: separate; border-spacing: 0; min-width: 10
 .trace { margin: 6px 0 0 18px; padding: 0; } .trace li { margin: 2px 0; }
 .owned input { min-width: 70px; } .owned td:first-child input { min-width: 130px; }
 .detail-scroll { min-height: 0; max-height: 440px; border: 1px solid var(--line); border-radius: 6px; }
+
+/* ---- zafixowane zlecenia (dawniej „przypięte”) */
+.fixed-panel { background: #fff; border: 1px solid #f6c85f; border-left: 4px solid #f59e0b; border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
+.fixed-panel ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; } .fixed-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.badge.fixed { background: #fef3c7; color: #92400e; border: 1px solid #f6c85f; border-radius: 999px; padding: 1px 8px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.badge.fixed.pending { background: #fff7ed; color: #9a3412; } .badge.fixed.release { background: #f1f5f9; color: #475569; border-color: var(--line); } .badge.fixed.own { background: #e0e7ff; color: #3730a3; border-color: #a5b4fc; }
+.fixed-cell { white-space: nowrap; } .fixed-cell .badge { margin-left: 6px; }
+.chip-add.fixed { background: #fef3c7; color: #92400e; }
+.from-calc { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; } .from-calc-text { flex: 1; min-width: 260px; }
+.from-calc-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.to-sim-dialog { width: min(640px, 94vw); } .radio-cards { display: grid; gap: 8px; margin: 10px 0; }
+.radio-card { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; cursor: pointer; } .radio-card.on { border-color: var(--blue); background: var(--blue-soft); }
+.radio-card input { margin-top: 3px; width: auto; }
+.mini input[type=checkbox] { width: auto; vertical-align: middle; } .fixed-cell { min-width: 150px; }

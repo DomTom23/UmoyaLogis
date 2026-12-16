@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Download, RefreshCw, RotateCcw } from "lucide-react";
 import { fmtDec1, fmtInt, plural } from "../format";
 import { downloadCsv } from "./csv";
+import { FIXED_LABEL, fixedState } from "./fixed";
 import { codeMatch, parseCodes } from "./filters";
 import { PointsPanel } from "./PointsPanel";
 import { SavedRankings } from "./SavedRankings";
@@ -9,7 +10,7 @@ import { VariantDetail } from "./VariantDetail";
 import type { AnalyzeResult, Origin, OwnedRow, PointRow, Ranking, SearchResult, SimOrder, SimStop, SimVariant, Via } from "./types";
 
 type Notify = (level: "ok" | "warn" | "err", text: string) => void;
-const KIND_ARROW: Record<SimStop["kind"], string> = { L: "▲", U: "▼", S: "●", W: "◆" };
+const KIND_ARROW: Record<SimStop["kind"], string> = { L: "▲", U: "▼", S: "●", W: "◆", R: "⌂" };
 const eur = (v: number) => `${fmtInt(v)} EUR`;
 const num2 = (v: number) => v.toFixed(2).replace(".", ",");
 
@@ -26,7 +27,7 @@ export function rankView(main: SimVariant[], pool: SimVariant[], view: RankView)
 
 /** Tekst, w którym szuka pole „Szukaj w wariantach”: zleceniodawcy, numery zleceń i miejscowości w wariancie. */
 const variantText = (v: SimVariant) => [...v.order_ids, ...v.clients, ...v.stops.map((s) => `${s.city} ${s.postal} ${s.country}`)].join(" ").toLowerCase();
-const routeText = (v: SimVariant) => v.stops.map((s) => `${KIND_ARROW[s.kind]} ${s.kind === "S" ? "Start" : s.order_id} ${s.country} ${s.postal}`).join(" → ");
+const routeText = (v: SimVariant) => v.stops.map((s) => `${KIND_ARROW[s.kind]} ${s.kind === "S" ? "Start" : s.kind === "R" ? "Powrót" : s.order_id} ${s.country} ${s.postal}`).join(" → ");
 
 /** Wybór wielu wartości: lista rozwijana + znaczniki do zdjęcia. */
 function MultiPick({ label, options, value, onChange, help }: { label: string; options: string[]; value: string[]; onChange: (v: string[]) => void; help?: string }) {
@@ -44,11 +45,12 @@ function MultiPick({ label, options, value, onChange, help }: { label: string; o
 
 type Col = { id: string; head: string; title?: string; all?: boolean; r?: boolean; cls?: (v: SimVariant) => string; cell: (v: SimVariant) => ReactNode; tip?: (v: SimVariant) => string; skip?: (vs: SimVariant[]) => boolean };
 
-export function VariantsStage({ kind, ranking, meta, loading, error, analysis, aid, banned, removed, origin, onOrigin, startManual, startAt, onStart, points, onPoints, owned, onOwned,
+export function VariantsStage({ kind, ranking, meta, loading, error, analysis, aid, banned, removed, origin, onOrigin, returnTo, onReturn, startManual, startAt, onStart, points, onPoints, owned, onOwned,
                                 fixed, fixedApplied, hasManual, onFixed, onRecompute, vias, onVias, onBan, onBanWithOrders, onRemoveOrders, onRestore, onRestoreSome, onSend, onTranseu,
                                 onEdit, notify, tpl }: {
   kind: "ltl" | "ftl"; ranking: Ranking | undefined; meta: SearchResult | undefined; loading: boolean; error: string;
   analysis: AnalyzeResult | undefined; aid: string | null; banned: string[]; removed: string[]; origin: Origin; onOrigin: (o: Origin) => void;
+  returnTo: Origin | null; onReturn: (r: Origin | null) => void;
   startManual: boolean; startAt: string; onStart: (manual: boolean, at: string) => void; points: PointRow[]; onPoints: (p: PointRow[]) => void;
   owned: OwnedRow[]; onOwned: (o: OwnedRow[]) => void; fixed: string[]; fixedApplied: string[]; hasManual: boolean; onFixed: (ids: string[]) => void; onRecompute: () => void;
   vias: Record<string, Via[]>; onVias: (key: string, v: Via[]) => void;
@@ -82,7 +84,7 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
   const pend = fixed.filter((i) => usable.some((o) => o.id === i));
   const pendingChanged = pend.slice().sort().join("|") !== fixedApplied.slice().sort().join("|");
   const originBar = kind === "ltl" && (
-    <PointsPanel origin={origin} onOrigin={onOrigin} startManual={startManual} startAt={startAt} onStart={onStart} points={points} onPoints={onPoints} owned={owned} onOwned={onOwned}
+    <PointsPanel origin={origin} onOrigin={onOrigin} returnTo={returnTo} onReturn={onReturn} endNote={meta?.end_note ?? ""} startManual={startManual} startAt={startAt} onStart={onStart} points={points} onPoints={onPoints} owned={owned} onOwned={onOwned}
                  originNote={meta?.origin_note ?? ""} pointNotes={meta?.point_notes ?? []} maxLdm={meta?.max_ldm ?? 15.6} maxT={meta?.max_t ?? 26} />
   );
 
@@ -127,7 +129,7 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
           : "Nie znaleziono doładunków spełniających warunki. Potrzeba co najmniej 2 ofert z ceną, a ich trasy muszą mieścić się w limicie odchylenia - spróbuj go zwiększyć w ustawieniach."
             + (meta?.windows ? " Okna czasowe są włączone: warianty muszą mieścić się w terminach z ofert, więc sprawdź datę wyjazdu (oferty z datami w przeszłości się nie zmieszczą), tolerancję spóźnienia albo wyłącz „Uwzględniaj okna czasowe ofert” w ustawieniach." : "")
             + (meta?.forced?.length ? " Masz własny ładunek albo zlecenie posiadane: jest w każdym wariancie, więc sprawdź jego datę odbioru (zlecenia z giełdy muszą mieć załadunek w limicie dni od niej), miejsce zrzutu i LDM." : "")
-            + (meta?.fixed_applied?.length ? " Przypięte zlecenia są obowiązkowe w każdym wariancie - jeśli któreś się nie mieści z resztą albo nie ma pasujących zleceń, odepnij je (📌 w tabeli „Zlecenia w wariancie”) i kliknij „Ponów obliczenia”." : "")}
+            + (meta?.fixed_applied?.length ? " Zafixowane zlecenia są obowiązkowe w każdym wariancie - jeśli któreś się nie mieści z resztą albo nie ma pasujących zleceń, odznacz zafixowanie (📌 w tabeli „Zlecenia w wariancie”) i kliknij „Ponów obliczenia”." : "")}
       </div></div>
     );
   } else {
@@ -190,7 +192,7 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
           {aid && <SavedRankings aid={aid} kind={kind} keys={shown.map((v) => v.key)} firm={view !== "all"} notify={notify} />}
         </div>
         {sel && aid && analysis && (
-          <VariantDetail v={sel} aid={aid} kind={kind} orders={orders} all={usable} mandatory={meta?.forced ?? []} fixed={fixed} onFixed={onFixed}
+          <VariantDetail v={sel} aid={aid} kind={kind} orders={orders} all={usable} mandatory={meta?.forced ?? []} fixed={fixed} fixedApplied={fixedApplied} onFixed={onFixed}
                          vias={vias[`${kind}:${sel.key}`] ?? []} onVias={(x) => onVias(`${kind}:${sel.key}`, x)} onBan={() => onBan(sel.key)} onBanWithOrders={(ids) => onBanWithOrders(sel.key, ids)}
                          onRemoveOrders={onRemoveOrders} onSend={() => onSend(sel)} onTranseu={onTranseu} notify={notify} tpl={tpl}
                          onEdit={async (ids) => { const r = await onEdit(kind, sel.key, ids); if (r.error) return r.error; if (r.key) setSelKey(r.key); return ""; }} />
@@ -221,11 +223,28 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
       )}
       {aid && (
         <div className="recompute-row">
-          <button className="btn" onClick={onRecompute} title="Liczy ranking od nowa: przypięte zlecenia (📌 w tabeli „Zlecenia w wariancie”) stają się obowiązkowe w każdym wariancie, a ręcznie zmienione warianty (✏️) są oceniane razem z pozostałymi i wchodzą na właściwe miejsce w rankingu."><RefreshCw size={15} /> Ponów obliczenia</button>
-          {pendingChanged ? <div className="alert warn" role="status">📌 Zmieniono przypięte zlecenia - kliknij <b>Ponów obliczenia</b>, żeby ranking uwzględnił je jako obowiązkowe (do czasu odznaczenia).</div>
-            : fixedApplied.length ? <span className="small muted">📌 Obowiązkowe (przypięte) zlecenia w każdym wariancie: {[...fixedApplied].sort().join(", ")}. Odznacz 📌 w tabeli „Zlecenia w wariancie” i ponów obliczenia, żeby je zwolnić.</span>
+          <button className="btn" onClick={onRecompute} title="Liczy ranking od nowa: zafixowane zlecenia (📌 w tabeli „Zlecenia w wariancie”) stają się obowiązkowe w każdym wariancie, a ręcznie zmienione warianty (✏️) są oceniane razem z pozostałymi i wchodzą na właściwe miejsce w rankingu."><RefreshCw size={15} /> Ponów obliczenia</button>
+          {pendingChanged ? <div className="alert warn" role="status">📌 Zmieniono zafixowane zlecenia - kliknij <b>Ponów obliczenia</b>, żeby ranking uwzględnił je jako obowiązkowe (do czasu odznaczenia).</div>
+            : fixedApplied.length ? <span className="small muted">📌 Obowiązkowe (zafixowane) zlecenia w każdym wariancie: {[...fixedApplied].sort().join(", ")}. Odznacz zafixowanie (📌) w tabeli „Zlecenia w wariancie” albo na liście „Zafixowane zlecenia” i ponów obliczenia, żeby je zwolnić.</span>
             : hasManual ? <span className="small muted">✏️ Ręcznie zmienione warianty zostają w rankingu; „Ponów obliczenia” przeliczy cały ranking od nowa z ich udziałem.</span> : null}
         </div>
+      )}
+      {(fixed.length > 0 || fixedApplied.length > 0) && (
+        <section className="fixed-panel" aria-label="Zafixowane zlecenia">
+          <b>📌 Zafixowane zlecenia ({[...new Set([...fixed, ...fixedApplied])].length})</b>
+          <span className="small muted"> - zostają w pamięci aplikacji (także po odświeżeniu strony) razem ze statusem; lista „Dodaj” w edycji wariantu zaczyna się od nich.</span>
+          <ul>{[...new Set([...fixed, ...fixedApplied])].map((id) => {
+            const o = orders.find((x) => x.id === id), st = fixedState(id, fixed, fixedApplied)!;
+            return (
+              <li key={id} className={`fixed-item ${st}`}>
+                <span className={`badge fixed ${st}`}>{FIXED_LABEL[st]}</span> <b>{id}</b>
+                {o ? <span className="small"> {o.client || "—"} · {o.start_country} {o.start_postal} → {o.end_country} {o.end_postal} · {fmtDec1(o.ldm)} LDM · {fmtInt(o.price_used_eur ?? o.price_eur)} EUR</span>
+                   : <span className="small neg"> (poza wyszukiwaniem - usunięte albo wykluczone)</span>}
+                {fixed.includes(id) && <button className="link-btn" onClick={() => onFixed(fixed.filter((x) => x !== id))} aria-label={`Odfixuj ${id}`} title="Zdejmuje zafixowanie (zmianę wprowadza „Ponów obliczenia”).">✕</button>}
+              </li>
+            );
+          })}</ul>
+        </section>
       )}
       {body}
     </div>

@@ -74,6 +74,7 @@ class SearchBody(BaseModel):
     owned: list[dict] = Field([], max_length=100)                      # zlecenia posiadane (obowiązkowe)
     fixed: list[str] = Field([], max_length=1000)                      # przypięte zlecenia (obowiązkowe po „Ponów obliczenia”)
     manual: list[dict] = Field([], max_length=200)                     # ręcznie zmienione warianty {"kind", "ids"}
+    end: dict | None = None                                            # miejsce powrotu {"country", "postal"} (trasa powrotna)
 
 
 class DetailBody(BaseModel):
@@ -211,7 +212,7 @@ def make_router(auth, get_store) -> APIRouter:
     def search(b: SearchBody, user: dict | None = Depends(auth)):
         try:
             return fast_json(sim().search(b.analysis_id, fmt_of(b.format, user), b.origin, b.start_at, b.banned, b.points,
-                                          owned=b.owned, fixed=b.fixed, manual=b.manual))
+                                          owned=b.owned, fixed=b.fixed, manual=b.manual, end=b.end))
         except AnalysisGone as e:
             gone(e)
 

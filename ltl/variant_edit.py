@@ -12,7 +12,7 @@ BIG_DETOUR_KM = 1_000_000.0
 
 
 def build_variant(orders: pd.DataFrame, ids: list[str], cost, opt: OptimizerParams, origin: Stop | None = None, waypoints: tuple = (),
-                  forced_ids: tuple = (), time_ctx: TimeCtx | None = None) -> tuple[Variant | None, str]:
+                  forced_ids: tuple = (), time_ctx: TimeCtx | None = None, end: Stop | None = None) -> tuple[Variant | None, str]:
     """(wariant z dokładnie tymi zleceniami, komunikat). ``orders`` = tabela zleceń wyszukiwania (z współrzędnymi i ``price_eur`` = cena użyta). Limity objazdu,
     różnicy dat załadunku i zapory przed duplikatami nie obowiązują (zestaw wybrał użytkownik), a limit zestawu na naczepie i okna czasowe - tak. ``forced_ids`` =
     zlecenia obowiązkowe (własne i posiadane), które muszą zostać w wariancie. Bez wariantu zwraca (None, powód po polsku)."""
@@ -33,7 +33,7 @@ def build_variant(orders: pd.DataFrame, ids: list[str], cost, opt: OptimizerPara
         sub = pd.concat([sub, extra])
     relaxed = dataclasses.replace(opt, max_detour_km=BIG_DETOUR_KM, hard_cap_orders=max(len(market), 2), max_load_date_gap_days=None, dup_radius_km=0.0,
                                   top_n=100_000, allow_single=True, candidate_limit=max(len(sub), 2), max_evaluations=2_000_000)
-    variants, _stats = find_best_combinations(sub.reset_index(drop=True), cost, relaxed, origin, waypoints, forced, time_ctx)
+    variants, _stats = find_best_combinations(sub.reset_index(drop=True), cost, relaxed, origin, waypoints, forced, time_ctx, end)
     want = set(ids)
     best = next((v for v in variants if set(v.order_ids) == want), None)
     if best is not None:

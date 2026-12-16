@@ -12,15 +12,17 @@ const same = (a: unknown[], b: unknown[]) => JSON.stringify(a) === JSON.stringif
  * własny ładunek (LDM / waga / cena) i miejsce zrzutu - taki ładunek jedzie w każdym wariancie razem ze zleceniami z giełdy.
  * Zmiany punktów wchodzą w życie po „Zastosuj” (każde zastosowanie liczy ranking od nowa).
  */
-export function PointsPanel({ origin, onOrigin, startManual, startAt, onStart, points, onPoints, owned, onOwned, originNote, pointNotes, maxLdm, maxT }: {
-  origin: Origin; onOrigin: (o: Origin) => void; startManual: boolean; startAt: string; onStart: (manual: boolean, at: string) => void;
+export function PointsPanel({ origin, onOrigin, returnTo, onReturn, endNote, startManual, startAt, onStart, points, onPoints, owned, onOwned, originNote, pointNotes, maxLdm, maxT }: {
+  origin: Origin; onOrigin: (o: Origin) => void; returnTo: Origin | null; onReturn: (r: Origin | null) => void; endNote: string; startManual: boolean; startAt: string; onStart: (manual: boolean, at: string) => void;
   points: PointRow[]; onPoints: (p: PointRow[]) => void; owned: OwnedRow[]; onOwned: (o: OwnedRow[]) => void; originNote: string; pointNotes: string[];
   maxLdm: number; maxT: number;
 }) {
   const [country, setCountry] = useState(origin.country), [postal, setPostal] = useState(origin.postal);
+  const [rCountry, setRCountry] = useState(returnTo?.country ?? ""), [rPostal, setRPostal] = useState(returnTo?.postal ?? "");
   const [draft, setDraft] = useState<PointRow[]>(points);
   const [ownDraft, setOwnDraft] = useState<OwnedRow[]>(owned);
   useEffect(() => { setCountry(origin.country); setPostal(origin.postal); }, [origin.country, origin.postal]);
+  useEffect(() => { setRCountry(returnTo?.country ?? ""); setRPostal(returnTo?.postal ?? ""); }, [returnTo?.country, returnTo?.postal]);
   useEffect(() => { setDraft(points); }, [points]);
   useEffect(() => { setOwnDraft(owned); }, [owned]);
   const cleanPoints = () => draft.filter((p) => p.country.trim() && p.postal.trim()).map((p) => ({ ...p, country: p.country.trim().toUpperCase(), postal: p.postal.trim(), drop_country: p.drop_country.trim().toUpperCase() }));
@@ -33,10 +35,15 @@ export function PointsPanel({ origin, onOrigin, startManual, startAt, onStart, p
   const apply = () => { if (dirtyPoints) onPoints(cleanPoints()); if (dirtyOwned) onOwned(cleanOwned()); };
   const ownRows = (o: OwnedRow[]) => o.filter((x) => x.postal.trim() && x.drop_postal.trim()).length;
   const commitOrigin = () => { if (country !== origin.country || postal !== origin.postal) onOrigin({ country: country.trim().toUpperCase(), postal: postal.trim() }); };
+  const commitReturn = () => {
+    const c = rCountry.trim().toUpperCase(), p = rPostal.trim();
+    if (c === (returnTo?.country ?? "") && p === (returnTo?.postal ?? "")) return;
+    onReturn(p ? { country: c || "PL", postal: p } : null);
+  };
   const hasCargo = (p: PointRow) => (p.ldm ?? 0) > 0 || (p.weight ?? 0) > 0;
   return (
-    <details className="card sim-fold" open={!!(origin.postal || points.length || owned.length || startManual)}>
-      <summary>Start pojazdu i punkty dodatkowe · zlecenia posiadane{points.length + owned.length ? ` (${points.length + owned.length})` : ""}</summary>
+    <details className="card sim-fold" open={!!(origin.postal || points.length || owned.length || startManual || returnTo)}>
+      <summary>Start pojazdu i punkty dodatkowe · zlecenia posiadane{points.length + owned.length ? ` (${points.length + owned.length})` : ""}{returnTo ? ` · powrót ${returnTo.country} ${returnTo.postal}` : ""}</summary>
       <div className="sim-fold-body">
         <p className="small muted">Wszystkie warianty liczone są od miejsca startu: dojazd na pierwszy załadunek to puste kilometry w kosztach i zysku. Bez kodu liczymy od pierwszego załadunku. Ten krok jest opcjonalny.</p>
         <div className="origin-row nopad">
@@ -49,6 +56,17 @@ export function PointsPanel({ origin, onOrigin, startManual, startAt, onStart, p
         </div>
         <p className="small muted">Bez daty pojazd rusza „automatycznie”: dokładnie tak, żeby zdążyć na początek okna pierwszego załadunku. Z datą pojazd czeka, jeśli przyjedzie za wcześnie, a warianty niemieszczące się w oknach odpadają.</p>
         {originNote && <div className="alert warn"><AlertTriangle size={14} /> {originNote}</div>}
+
+        <h4 className="h4">Powrót (trasa powrotna)</h4>
+        <p className="small muted">Opcjonalnie: po ostatnim rozładunku pojazd wraca pusty w to miejsce (np. do bazy). Ten odcinek jest w kilometrach, kosztach i zysku każdego wariantu, więc ranking
+          pokazuje najlepszą trasę <b>razem z powrotem</b>. Puste = bez powrotu (trasa kończy się na ostatnim rozładunku).</p>
+        <div className="origin-row nopad">
+          <label className="field">Kraj powrotu<input value={rCountry} maxLength={2} onChange={(e) => setRCountry(e.target.value.toUpperCase())} onBlur={commitReturn} placeholder="PL" aria-label="Kraj powrotu" /></label>
+          <label className="field">Kod pocztowy powrotu<input value={rPostal} onChange={(e) => setRPostal(e.target.value)} onBlur={commitReturn}
+                                                            onKeyDown={(e) => { if (e.key === "Enter") commitReturn(); }} placeholder="np. 62-800 (baza auta)" aria-label="Kod pocztowy powrotu" /></label>
+          {returnTo && <button className="btn-sm" onClick={() => onReturn(null)} title="Ranking przestanie liczyć powrót.">Bez powrotu</button>}
+        </div>
+        {endNote && <div className="alert warn"><AlertTriangle size={14} /> {endNote}</div>}
 
         <h4 className="h4">Punkty dodatkowe (obowiązkowe)</h4>
         <p className="small muted">Każdy trafia w najtańsze miejsce trasy: po starcie, przed ostatnim rozładunkiem. Z ładunkiem (LDM i/lub waga) i miejscem zrzutu jedzie w każdym wariancie (mieści się w limicie zestawu z ustawień: domyślnie 15,6 LDM / 26 t); cena jest opcjonalna (puste = 0 EUR). Data odbioru ogranicza daty załadunku zleceń z giełdy.</p>

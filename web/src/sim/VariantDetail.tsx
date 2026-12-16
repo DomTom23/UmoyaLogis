@@ -4,11 +4,12 @@ import { ArrowRight, RefreshCw, Save, Search, Send, Trash2 } from "lucide-react"
 import { ApiError, simApi } from "../api";
 import { fmtDec1, fmtInt, heavyTitle, plural } from "../format";
 import type { ViaEvent } from "../viaDrag";
+import { FIXED_LABEL, fixedState } from "./fixed";
 import type { SimOrder, SimStop, SimVariant, Via, VariantDetail as Detail } from "./types";
 
 const SimMap = lazy(() => import("./SimMap").then((m) => ({ default: m.SimMap })));
 
-const KIND: Record<SimStop["kind"], string> = { L: "▲", U: "▼", S: "●", W: "◆" };
+const KIND: Record<SimStop["kind"], string> = { L: "▲", U: "▼", S: "●", W: "◆", R: "⌂" };
 const eur = (v: number) => `${fmtInt(v)} EUR`;
 const pl1 = (v: number) => fmtDec1(v);
 type Notify = (level: "ok" | "warn" | "err", text: string) => void;
@@ -19,7 +20,7 @@ function Chain({ stops }: { stops: SimStop[] }) {
     <div className="chain" aria-label="Kolejność punktów">
       {stops.map((s, i) => (
         <span key={i} className={`stop k-${s.kind}`} title={`${s.country} ${s.postal} ${s.city}`}>
-          <i>{KIND[s.kind]}</i>{s.kind === "S" ? "Start" : s.order_id}<small>{s.country} {s.postal}</small>
+          <i>{KIND[s.kind]}</i>{s.kind === "S" ? "Start" : s.kind === "R" ? "Powrót" : s.order_id}<small>{s.country} {s.postal}</small>
           {i < stops.length - 1 && <ArrowRight size={12} className="arr" />}
         </span>
       ))}
@@ -85,8 +86,8 @@ function OrdersTable({ rows, flags, tpl }: { rows: Record<string, Cell>[]; flags
  * Edycja składu wariantu: 📌 = zlecenie obowiązkowe w każdym wariancie (zmianę wprowadza „Ponów obliczenia”), „Usuń” i „Dodaj” zmieniają skład tego wariantu
  * (trasa, koszty i zysk liczą się od razu, ranking nie jest przestawiany do czasu „Ponów obliczenia”). Wariant zmieniony ręcznie ma ✏️ i zostaje w rankingu.
  */
-function VariantEditor({ rows, mandatory, fixed, onFixed, others, onSave }: {
-  rows: Record<string, Cell>[]; mandatory: string[]; fixed: string[]; onFixed: (ids: string[]) => void;
+function VariantEditor({ rows, mandatory, fixed, fixedApplied, onFixed, others, onSave }: {
+  rows: Record<string, Cell>[]; mandatory: string[]; fixed: string[]; fixedApplied: string[]; onFixed: (ids: string[]) => void;
   others: SimOrder[]; onSave: (ids: string[]) => Promise<string>;
 }) {
   const ids = rows.map((r) => String(r["Zlecenie"]));
@@ -96,12 +97,14 @@ function VariantEditor({ rows, mandatory, fixed, onFixed, others, onSave }: {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const mand = new Set(mandatory);
-  const rest = others.filter((o) => !ids.includes(o.id) && !add.includes(o.id));
+  const free = others.filter((o) => !ids.includes(o.id) && !add.includes(o.id));
+  const fixedFree = free.filter((o) => fixed.includes(o.id));                 // zafixowane, których ten wariant jeszcze nie ma: lista „do wdrożenia”
+  const rest = free.filter((o) => !fixed.includes(o.id));
   const label = (o: SimOrder) => `${o.id} · ${o.client || "—"} · ${o.start_country} ${o.start_postal} → ${o.end_country} ${o.end_postal} · ${fmtInt(o.price_used_eur ?? o.price_eur)} EUR`;
   const toggleFixed = (id: string, on: boolean) => onFixed(on ? [...new Set([...fixed, id])] : fixed.filter((x) => x !== id));
   const save = async () => {
     if (ids.filter((i) => drop.has(i)).some((i) => mand.has(i))) { setErr("Własnych i posiadanych zleceń nie można usunąć z wariantu - są obowiązkowe (usuń je w „Start i punkty dodatkowe”)."); return; }
-    if (ids.filter((i) => drop.has(i)).some((i) => fixed.includes(i))) { setErr("Przypięte zlecenie jest obowiązkowe: najpierw odznacz 📌, potem je usuń."); return; }
+    if (ids.filter((i) => drop.has(i)).some((i) => fixed.includes(i))) { setErr("Zafixowane zlecenie jest obowiązkowe: najpierw odznacz zafixowanie (📌), potem je usuń."); return; }
     setBusy(true); setErr("");
     try {
       const msg = await onSave([...ids.filter((i) => !drop.has(i)), ...add]);
@@ -111,17 +114,20 @@ function VariantEditor({ rows, mandatory, fixed, onFixed, others, onSave }: {
   return (
     <div className="variant-editor">
       <h4 className="h4">Zlecenia w wariancie - edycja</h4>
-      <p className="small muted">📌 <b>Przypięte</b> zlecenie jest obowiązkowe w każdym wariancie, dopóki go nie odznaczysz (zmianę wprowadza „Ponów obliczenia” nad rankingiem). <b>Usuń</b> i <b>Dodaj</b> zmieniają skład tego wariantu:
-        trasa, koszty i zysk liczą się od razu, a ranking nie jest przestawiany, dopóki nie klikniesz „Ponów obliczenia”. Wariant zmieniony ręcznie ma ✏️ i zostaje w rankingu.</p>
+      <p className="small muted">📌 <b>Zafixowane</b> zlecenie jest obowiązkowe w każdym wariancie, dopóki go nie odznaczysz (zmianę wprowadza „Ponów obliczenia” nad rankingiem), a aplikacja pamięta je razem z jego statusem
+        (lista „Zafixowane zlecenia” nad rankingiem). <b>Usuń</b> i <b>Dodaj</b> zmieniają skład tego wariantu: trasa, koszty i zysk liczą się od razu, a ranking nie jest przestawiany, dopóki nie klikniesz „Ponów obliczenia”.
+        Wariant zmieniony ręcznie ma ✏️ i zostaje w rankingu. Lista „Dodaj” zaczyna się od zafixowanych zleceń, których ten wariant jeszcze nie ma.</p>
       <div className="table-scroll detail-scroll"><table className="mini">
-        <thead><tr><th title="Przypięte = obowiązkowe w każdym wariancie, do odznaczenia. Własne i posiadane zlecenia są obowiązkowe zawsze.">📌</th><th title="Zaznacz i kliknij „Zapisz zmiany w wariancie”.">Usuń</th>
+        <thead><tr><th title="Zafixowane = obowiązkowe w każdym wariancie, do odznaczenia. Własne i posiadane zlecenia są obowiązkowe zawsze.">📌 Zafixowane</th><th title="Zaznacz i kliknij „Zapisz zmiany w wariancie”.">Usuń</th>
           <th>Zlecenie</th><th>Zleceniodawca</th><th>Kody</th><th className="r">LDM</th><th className="r">Waga (t)</th><th className="r">Cena (EUR)</th></tr></thead>
         <tbody>{rows.map((r) => {
           const id = String(r["Zlecenie"]);
+          const st = fixedState(id, fixed, fixedApplied);
           return (
             <tr key={id}>
-              <td><input type="checkbox" checked={mand.has(id) || fixed.includes(id)} disabled={mand.has(id)} aria-label={`Przypnij ${id}`} onChange={(e) => toggleFixed(id, e.target.checked)}
-                         title={mand.has(id) ? "Własne i posiadane zlecenia są obowiązkowe zawsze." : "Obowiązkowe w każdym wariancie po „Ponów obliczenia”."} /></td>
+              <td className="fixed-cell"><input type="checkbox" checked={mand.has(id) || fixed.includes(id)} disabled={mand.has(id)} aria-label={`Zafixuj ${id}`} onChange={(e) => toggleFixed(id, e.target.checked)}
+                         title={mand.has(id) ? "Własne i posiadane zlecenia są obowiązkowe zawsze." : "Zafixowane = obowiązkowe w każdym wariancie po „Ponów obliczenia”."} />
+                {mand.has(id) ? <span className="badge fixed own">obowiązkowe</span> : st && <span className={`badge fixed ${st}`} title={FIXED_LABEL[st]}>{st === "release" ? "do zwolnienia" : "zafixowane"}</span>}</td>
               <td><input type="checkbox" checked={drop.has(id)} aria-label={`Usuń ${id} z wariantu`} onChange={(e) => setDrop((d) => { const n = new Set(d); if (e.target.checked) n.add(id); else n.delete(id); return n; })} /></td>
               <td className="strong">{id}</td><td>{text(r["Zleceniodawca"])}</td><td>{text(r["Kody do wyszukania"])}</td>
               <td className="r">{typeof r["LDM"] === "number" ? pl1(r["LDM"]) : "—"}</td><td className="r">{typeof r["Waga (t)"] === "number" ? pl1(r["Waga (t)"]) : "—"}</td>
@@ -134,9 +140,12 @@ function VariantEditor({ rows, mandatory, fixed, onFixed, others, onSave }: {
         <label className="field">➕ Dodaj zlecenia z wyszukiwania do tego wariantu
           <select value={pick} onChange={(e) => { const v = e.target.value; if (v) { setAdd((a) => [...a, v]); setPick(""); } }} aria-label="Dodaj zlecenie do wariantu">
             <option value="">— wybierz zlecenie —</option>
-            {rest.map((o) => <option key={o.id} value={o.id}>{label(o)}</option>)}
+            {fixedFree.length > 0 && <optgroup label={`📌 Zafixowane - do wdrożenia (${fixedFree.length})`}>{fixedFree.map((o) => <option key={o.id} value={o.id}>{`📌 ${label(o)}`}</option>)}</optgroup>}
+            <optgroup label="Pozostałe zlecenia z wyszukiwania">{rest.map((o) => <option key={o.id} value={o.id}>{label(o)}</option>)}</optgroup>
           </select></label>
-        {add.map((id) => <span key={id} className="chip-add">{id} <button className="link-btn" onClick={() => setAdd((a) => a.filter((x) => x !== id))} aria-label={`Nie dodawaj ${id}`}>×</button></span>)}
+        {fixedFree.length > 0 && <button className="btn" onClick={() => setAdd((a) => [...a, ...fixedFree.map((o) => o.id)])} title="Dokłada do wariantu wszystkie zafixowane zlecenia, których jeszcze w nim nie ma (limit naczepy sprawdzi „Zapisz zmiany”)."
+                                          aria-label="Wdróż zafixowane">📌 Wdróż zafixowane ({fixedFree.length})</button>}
+        {add.map((id) => <span key={id} className={`chip-add ${fixed.includes(id) ? "fixed" : ""}`}>{fixed.includes(id) ? "📌 " : ""}{id} <button className="link-btn" onClick={() => setAdd((a) => a.filter((x) => x !== id))} aria-label={`Nie dodawaj ${id}`}>×</button></span>)}
         <button className="btn primary" disabled={busy || (!drop.size && !add.length)} onClick={() => void save()}
                 title="Układa trasę dla nowego składu (limit naczepy i okna czasowe obowiązują), przelicza koszty i zapisuje zmianę na stałe."><Save size={15} /> Zapisz zmiany w wariancie</button>
       </div>
@@ -146,8 +155,8 @@ function VariantEditor({ rows, mandatory, fixed, onFixed, others, onSave }: {
 }
 
 /** Szczegóły wybranego wariantu: trasa na mapie (z edycją przebiegu), koszty, harmonogram, przeprawy, krok po kroku i zlecenia. */
-export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, onFixed, vias, onVias, onBan, onBanWithOrders, onRemoveOrders, onSend, onTranseu, onEdit, notify, tpl }: {
-  v: SimVariant; aid: string; kind: "ltl" | "ftl"; orders: SimOrder[]; all: SimOrder[]; mandatory: string[]; fixed: string[]; onFixed: (ids: string[]) => void;
+export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fixedApplied, onFixed, vias, onVias, onBan, onBanWithOrders, onRemoveOrders, onSend, onTranseu, onEdit, notify, tpl }: {
+  v: SimVariant; aid: string; kind: "ltl" | "ftl"; orders: SimOrder[]; all: SimOrder[]; mandatory: string[]; fixed: string[]; fixedApplied: string[]; onFixed: (ids: string[]) => void;
   vias: Via[]; onVias: (vias: Via[]) => void; onBan: () => void; onBanWithOrders: (ids: string[]) => void; onRemoveOrders: (ids: string[]) => void; onSend: () => void;
   onTranseu: (orders: SimOrder[]) => void; onEdit: (ids: string[]) => Promise<string>; notify: Notify; tpl: number;
 }) {
@@ -263,7 +272,7 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, onF
         {d && tab === "steps" && (
           <>
             <StepsTable rows={d.steps} />
-            <VariantEditor rows={d.orders_table} mandatory={mandatory} fixed={fixed} onFixed={onFixed} others={all} onSave={onEdit} />
+            <VariantEditor rows={d.orders_table} mandatory={mandatory} fixed={fixed} fixedApplied={fixedApplied} onFixed={onFixed} others={all} onSave={onEdit} />
           </>
         )}
         {d && tab === "orders" && (

@@ -47,7 +47,7 @@ export interface Summary {
 export interface Repriced { id: string; price_eur: number | null; price_auto: number | null; status: string; defaults_used: string }
 export interface AnalyzeResult { analysis_id: string | null; orders: SimOrder[]; summary: Summary; repriced?: Repriced[] }
 
-export interface SimStop { kind: "S" | "L" | "U" | "W"; order_id: string; country: string; postal: string; city: string }
+export interface SimStop { kind: "S" | "L" | "U" | "W" | "R"; order_id: string; country: string; postal: string; city: string }
 export interface SimVariant {
   rank: number; key: string; order_ids: string[]; clients: string[]; estimated_ids: string[];
   profit: number; profit_per_day: number; revenue: number; cost: number; km: number; empty_km: number; days: number;
@@ -64,6 +64,7 @@ export interface Ranking {
 export interface SearchResult {
   ltl: Ranking; ftl: Ranking; origin_note: string; windows: boolean; n_ftl: number; ftl_allowed: boolean; point_notes: string[]; own_orders: SimOrder[]; forced: string[];
   fixed_applied?: string[]; max_orders?: number; max_ldm?: number; max_t?: number;
+  end_note?: string; returns?: boolean;                           // miejsce powrotu (trasa powrotna): uwaga o lokalizacji i czy ranking liczy powrót
 }
 export interface SimMapData {
   stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];
@@ -94,6 +95,12 @@ export interface Workspace {
   fixedApplied: string[];                  // przypięte zlecenia użyte w ostatnim wyszukiwaniu (zmiana wchodzi po „Ponów obliczenia”)
   manual: ManualVariant[];                 // ręcznie zmienione warianty
   vias: Record<string, Via[]>;             // punkty pośrednie wybranego wariantu: klucz = rodzaj + klucz wariantu
+  returnTo: Origin | null;                 // miejsce powrotu po ostatnim rozładunku (trasa powrotna); null = bez powrotu
+  fromCalculator?: FromCalculator | null;  // praca na podstawie wariantu przekazanego z Kalkulatora
+}
+/** Skąd wzięła się bieżąca praca w Symulatorze: wariant trasy przekazany z Kalkulatora (``continue`` = dalej na jego podstawie, ``return`` = trasa powrotna). */
+export interface FromCalculator {
+  mode: "continue" | "return"; route: string; variant: string; vehicle: string; orders: string[]; origin: Origin | null; return_to: Origin | null; start_at: string | null;
 }
 export interface Crossing { kind: string; name: string; leg: number; icon: string; label: string }
 export interface DetailKpis {

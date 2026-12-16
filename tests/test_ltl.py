@@ -2432,12 +2432,12 @@ def test_streamlit_pinned_orders_become_mandatory_after_recompute_and_variants_c
     # przypięcie jeszcze niczego nie zmienia: ranking czeka na „Ponów obliczenia” (jest ostrzeżenie)
     at.session_state["fixed_pending"] = {"T3"}
     at.run()
-    assert _variant_sets(at) == [["T5", "T7"], ["T4", "T7"], ["T3", "T7"]] and any("Zmieniono przypięte zlecenia" in w.value for w in at.warning)
+    assert _variant_sets(at) == [["T5", "T7"], ["T4", "T7"], ["T3", "T7"]] and any("Zmieniono zafixowane zlecenia" in w.value for w in at.warning)
     next(b for b in at.button if "Ponów obliczenia" in (b.label or "")).click()
     at.run()
     assert not at.exception and at.session_state["fixed_applied"] == frozenset({"T3"})
     assert _variant_sets(at) and all("T3" in s for s in _variant_sets(at))                      # obowiązkowe w każdym wariancie
-    assert not any("Zmieniono przypięte zlecenia" in w.value for w in at.warning)
+    assert not any("Zmieniono zafixowane zlecenia" in w.value for w in at.warning)
     at.session_state["fixed_pending"] = set()                                                  # odznaczenie i ponowienie obliczeń zwalnia zlecenie
     at.session_state["vo_base"] = None                                                         # (tabela edytora jest odbudowywana ze stanu przypięć)
     at.run()

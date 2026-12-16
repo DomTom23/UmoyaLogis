@@ -1535,3 +1535,49 @@ def test_sim_variant_edit_pins_manual_owned_detail_and_postal_check(sim_client):
     assert "Zysk bez szac. (EUR)" in ld["columns"] and len(ld["rows"]) == len(plain["ltl"]["variants"]) and ld["rows"][0]["#"] == 1
     assert c.get("/api/sim/rankings/brak").status_code == 404
     assert c.delete("/api/sim/rankings/Tydzień 50").json()["rankings"] == []
+
+
+def test_variant_goes_from_the_calculator_to_the_simulator_and_returns(sim_client):
+    """Kalkulator -> Symulator: zlecenia wariantu jako obowiązkowe zlecenia posiadane (start, data, punkty), a po drugiej stronie trasa powrotna od końca wariantu
+    z miejscem powrotu (baza auta) liczonym w kosztach każdego wariantu."""
+    c, store, _vid = sim_client
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False, "s_gap": 0}})         # daty załadunku trasy (grudzień 1.) i ofert (10.) nie są tu tematem
+    fleet = c.get("/api/vehicles/1/fleet?scope=group").json()["routes"][0]
+    var = fleet["variant_id"]
+    # oferty wczytane wcześniej w Symulatorze: A1 to to samo zlecenie co T0 z Kalkulatora (DE 10115 -> FR 75001), więc nie może się powtórzyć
+    c.put("/api/sim/workspace", json={"data": {"base": _sim_rows3(), "removed": [], "fixed": ["A1"], "banned": ["x"]}})
+    assert c.post(f"/api/variants/{var}/to-simulator", json={"mode": "nieznany"}).status_code == 400
+    r = c.post(f"/api/variants/{var}/to-simulator", json={"mode": "continue"}).json()
+    assert r["format"] == "Domyślny" and r["hidden"] == ["A1"] and r["n_base"] == 4
+    ws = c.get("/api/sim/workspace").json()
+    assert [(o["country"], o["postal"], o["drop_country"], o["drop_postal"], o["price"]) for o in ws["owned"]] == [("DE", "10115", "FR", "75001", 1500), ("DE", "10115", "FR", "75001", 1000)]
+    assert ws["removed"] == ["A1"] and ws["fixed"] == [] and ws["banned"] == [] and ws["points"] == [] and ws["returnTo"] is None
+    assert ws["fromCalculator"]["route"] == fleet["code"] and ws["fromCalculator"]["orders"] == ["T0", "T1"] and ws["rev"]
+    s = c.get("/api/sim/settings").json()["import"]
+    assert (s["origin_country"], s["origin_postal"]) == ("PL", "62-800")                    # trasa startuje z bazy auta
+    # Symulator szuka nowych zleceń wokół wariantu: zlecenia posiadane jadą w każdym wariancie
+    an = c.post("/api/sim/analyze", json={"orders": ws["base"], "online": False, "removed": ws["removed"]}).json()
+    res = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"], "owned": ws["owned"], "points": ws["points"], "end": ws["returnTo"],
+                                          "origin": {"country": s["origin_country"], "postal": s["origin_postal"]}}).json()
+    assert res["forced"] == ["O1", "O2"] and res["ltl"]["variants"] and all({"O1", "O2"} <= set(v["order_ids"]) for v in res["ltl"]["variants"])
+    assert res["returns"] is False and all(x["kind"] != "R" for x in res["ltl"]["variants"][0]["stops"])
+
+    # trasa powrotna: start na końcu wariantu (FR 75001), po jego zakończeniu, powrót do bazy auta (PL 62-800)
+    r2 = c.post(f"/api/variants/{var}/to-simulator", json={"mode": "return"}).json()
+    ws2 = c.get("/api/sim/workspace").json()
+    assert ws2["owned"] == [] and ws2["returnTo"] == {"country": "PL", "postal": "62-800"} and ws2["startManual"] is True and ws2["startAt"][:4] == "2026"
+    assert ws2["fromCalculator"]["mode"] == "return" and r2["hidden"] == []
+    s2 = c.get("/api/sim/settings").json()["import"]
+    assert (s2["origin_country"], s2["origin_postal"]) == ("FR", "75001")
+    # własne miejsce powrotu można podać
+    c.post(f"/api/variants/{var}/to-simulator", json={"mode": "return", "return_to": {"country": "de", "postal": "10115"}})
+    assert c.get("/api/sim/workspace").json()["returnTo"] == {"country": "DE", "postal": "10115"}
+    an2 = c.post("/api/sim/analyze", json={"orders": _sim_rows3(), "online": False}).json()
+    plain = c.post("/api/sim/search", json={"analysis_id": an2["analysis_id"]}).json()
+    back = c.post("/api/sim/search", json={"analysis_id": an2["analysis_id"], "end": {"country": "PL", "postal": "62-800"}}).json()
+    assert back["returns"] is True and back["ltl"]["variants"] and all(v["stops"][-1]["kind"] == "R" and v["stops"][-1]["postal"] == "62-800" for v in back["ltl"]["variants"])
+    p_by = {v["key"]: v for v in plain["ltl"]["variants"] + plain["ltl"]["more"]}
+    for v in back["ltl"]["variants"] + back["ltl"]["more"]:
+        assert v["key"] not in p_by or (v["profit"] < p_by[v["key"]]["profit"] and v["km"] > p_by[v["key"]]["km"])         # powrót to dodatkowe puste km i koszty
+    d = c.post(f"/api/sim/analysis/{an2['analysis_id']}/detail", json={"kind": "ltl", "key": back["ltl"]["variants"][0]["key"]}).json()
+    assert d["steps"][-1]["Operacja"].endswith("Powrót") and d["map"]["stops"][-1]["kind"] == "R"

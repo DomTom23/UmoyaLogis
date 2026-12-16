@@ -229,6 +229,8 @@ def specs_for_stops(stops, windows: dict, p: ScheduleParams) -> list:
             out.append(StopSpec("S", s.order_id))
         elif s.kind == "W":
             out.append(StopSpec("W", s.order_id, None, p.waypoint_h))
+        elif s.kind == "R":                                   # powrót (po ostatnim rozładunku): sam przejazd, bez obsługi
+            out.append(StopSpec("W", s.order_id, None, 0.0))
         else:
             out.append(StopSpec(s.kind, s.order_id, (windows.get(s.order_id) or {}).get(s.kind), p.handling_h))
     return out

@@ -205,6 +205,25 @@ class SimService:
     def clear_workspace(self, fmt: str | None) -> None:
         self.store.delete_sim_workspace(self.format_name(fmt))
 
+    def apply_seed(self, fmt: str | None, seed: dict) -> dict:
+        """Stan roboczy Symulatora z wariantu przekazanego z Kalkulatora (``WorkspaceService.simulator_seed``): zlecenia posiadane, punkty dodatkowe, miejsce powrotu,
+        data wyjazdu i punkt startowy. Wczytane oferty zostają; te z nich, które są tym samym zleceniem co zlecenie posiadane (te same kraje i kody załadunku i rozładunku),
+        trafiają do „Usuniętych z wyszukiwania” (nie zdublują przychodu). Przypięte, ręczne warianty i punkty pośrednie z poprzedniej pracy są czyszczone."""
+        name = self.format_name(fmt)
+        state = dict(self.get_workspace(name) or {})
+        sq = lambda s: "".join(ch for ch in str(s or "").upper() if ch.isalnum())
+        owned = seed.get("owned") or []
+        mine = {(str(r["country"]).upper(), sq(r["postal"]), str(r.get("drop_country") or r["country"]).upper(), sq(r["drop_postal"])) for r in owned}
+        same = [o["id"] for o in state.get("base") or []
+                if (str(o.get("start_country") or "").upper(), sq(o.get("start_postal")), str(o.get("end_country") or "").upper(), sq(o.get("end_postal"))) in mine]
+        state.update(owned=owned, points=seed.get("points") or [], returnTo=seed.get("return_to"), startManual=bool(seed.get("start_at")), startAt=seed.get("start_at") or "",
+                     fixed=[], fixedApplied=[], manual=[], vias={}, banned=[], removed=sorted(set(state.get("removed") or []) | set(same)), fromCalculator=seed.get("info"))
+        state.pop("rev", None)
+        rev = self.save_workspace(name, state)
+        o = seed.get("origin") or {}
+        self.save_settings(name, {"origin_country": str(o.get("country") or "PL").upper()[:2], "origin_postal": str(o.get("postal") or "")})
+        return {"format": name, "rev": rev, "hidden": same, "n_base": len(state.get("base") or []), "info": seed.get("info")}
+
     # ------------------------------------------------------------------ zapisane tabele zleceń
     def list_tables(self) -> list[dict]:
         return frame_to_rows(self.store.list_tables("orders"))
@@ -352,12 +371,13 @@ class SimService:
     # ------------------------------------------------------------------ krok 3-5: warianty
     def search(self, aid: str, fmt: str | None = None, origin: dict | None = None, start_at: str | None = None,
                banned: list[str] | None = None, points: list[dict] | None = None, progress=None,
-               owned: list[dict] | None = None, fixed: list[str] | None = None, manual: list[dict] | None = None) -> dict:
+               owned: list[dict] | None = None, fixed: list[str] | None = None, manual: list[dict] | None = None, end: dict | None = None) -> dict:
         """Ranking wariantów LTL i wariantów z FTL po rzeczywistych trasach (jak zakładki 4 i 5 Symulatora w Streamlicie).
 
         ``owned`` = zlecenia posiadane (obowiązkowe w każdym wariancie), ``fixed`` = przypięte zlecenia (obowiązkowe, dopóki ich nie odepniesz;
         w rankingu LTL tylko te z tabeli LTL), ``manual`` = ręcznie zmienione warianty ``{"kind", "ids"}`` - biorą udział w rankingu na równi
-        z pozostałymi i zostają widoczne także poza pierwszymi ``top_n`` i gdy są stratne."""
+        z pozostałymi i zostają widoczne także poza pierwszymi ``top_n`` i gdy są stratne. ``end`` = ``{"country", "postal"}`` miejsca powrotu (trasa powrotna):
+        po ostatnim rozładunku pojazd wraca pusty w to miejsce, a ten odcinek jest w kosztach i zysku każdego wariantu."""
         a = self._analysis(aid)
         p = self.params(fmt or a["fmt"])
         orders, use = a["orders"], a["use"]
@@ -375,6 +395,14 @@ class SimService:
                 origin_note = (f"Nie udało się dokładnie zlokalizować kodu {c} {pc} - użyto "
                                f"{'środka kraju' if src == 'kraj' else 'przybliżenia z podobnych kodów'}, więc dojazd jest przybliżony.")
         geo = lambda c, pc: (geocoder.prefetch([(c, pc)]), geocoder.locate(c, pc))[1]
+        end_stop, end_note = None, ""
+        if end and str(end.get("postal", "")).strip() and len(str(end.get("country", ""))) == 2:
+            ec, epc = str(end["country"]).upper(), str(end["postal"]).strip()
+            elat, elon, esrc = geo(ec, epc)
+            end_stop = Stop(order_id="RETURN", kind="R", country=ec, postal=epc, city="", lat=float(elat), lon=float(elon))
+            if esrc in ("kraj", "prefiks"):
+                end_note = (f"Nie udało się dokładnie zlokalizować miejsca powrotu {ec} {epc} - użyto "
+                            f"{'środka kraju' if esrc == 'kraj' else 'przybliżenia z podobnych kodów'}, więc powrót jest przybliżony.")
         # punkty dodatkowe (obowiązkowe) i własne ładunki zbierane w nich: jadą w każdym wariancie
         waypoints, own_orders, point_notes = build_extra_points(
             ({"country": r.get("country"), "postal": r.get("postal"), "desc": r.get("desc"), "ldm": r.get("ldm"), "weight": r.get("weight"),
@@ -407,17 +435,17 @@ class SimService:
         opt = p.opt
         ltl_c, stats = find_best_combinations(opt_orders[~ftl_flag], p.cost,
                                               dataclasses.replace(opt, top_n=opt.top_n + len(banned_set)) if banned_set else opt,
-                                              start_stop, waypoints, forced_ids + tuple(i for i in fixed_applied if i in ltl_ids), time_ctx)
+                                              start_stop, waypoints, forced_ids + tuple(i for i in fixed_applied if i in ltl_ids), time_ctx, end_stop)
         ltl_c = [c for c in ltl_c if "+".join(sorted(c.order_ids)) not in banned_set][:opt.top_n]
         ftl_c, ftl_stats = [], {"truncated": False}
         if ftl_ids:
             ftl_c, ftl_stats = find_best_combinations(opt_orders, p.cost, dataclasses.replace(opt, top_n=opt.top_n * 4 + len(banned_set),
                                                                                                 allow_single=True),
-                                                      start_stop, waypoints, forced_ids + fixed_applied, time_ctx)
+                                                      start_stop, waypoints, forced_ids + fixed_applied, time_ctx, end_stop)
             ftl_c = [c for c in ftl_c if ftl_ids & set(c.order_ids) and "+".join(sorted(c.order_ids)) not in banned_set][:opt.top_n]
         get_route = make_route_fn(p.rcfg, ROUTE_CACHE)
         ctx = {"p": p, "time_ctx": time_ctx, "orders": opt_orders, "start": start_stop, "waypoints": waypoints, "forced": forced_ids,
-               "route": get_route, "banned": banned_set}
+               "route": get_route, "banned": banned_set, "end": end_stop}
         a["ctx"] = ctx
         out = {}
         for kind, cands, st in (("ltl", ltl_c, stats), ("ftl", ftl_c, ftl_stats)):
@@ -427,7 +455,7 @@ class SimService:
                 mkey = "+".join(sorted(ids))
                 if mkey in banned_set or any("+".join(sorted(c.order_ids)) == mkey for c in cands_run):
                     continue
-                mv, _why = build_variant(opt_orders, ids, p.cost, p.opt, start_stop, waypoints, forced_ids, time_ctx)
+                mv, _why = build_variant(opt_orders, ids, p.cost, p.opt, start_stop, waypoints, forced_ids, time_ctx, end_stop)
                 if mv is not None:
                     cands_run.append(mv)
             manual_keys = {"+".join(sorted(ids)) for ids in manual_ids}
@@ -441,6 +469,8 @@ class SimService:
             out[kind] = self.ranking_out(a, kind)
         a["search_params"] = (p, time_ctx)
         out["origin_note"] = origin_note
+        out["end_note"] = end_note
+        out["returns"] = end_stop is not None
         out["point_notes"] = list(point_notes)
         out["own_orders"] = frame_to_rows(own_orders) if len(own_orders) else []
         out["forced"] = list(forced_ids)
@@ -645,7 +675,7 @@ class SimService:
         mandatory = set(ctx["forced"])
         if mandatory - set(ids) and mandatory & set(old.variant.order_ids):
             return {"error": "Własnych i posiadanych zleceń nie można usunąć z wariantu - są obowiązkowe (usuń je w „Start i punkty dodatkowe”)."}
-        nv, why = build_variant(ctx["orders"], ids, p.cost, p.opt, ctx["start"], ctx["waypoints"], ctx["forced"], time_ctx)
+        nv, why = build_variant(ctx["orders"], ids, p.cost, p.opt, ctx["start"], ctx["waypoints"], ctx["forced"], time_ctx, ctx.get("end"))
         if nv is None:
             return {"error": why}
         route = ctx["route"](nv, [])

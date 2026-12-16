@@ -363,3 +363,25 @@ def test_timocom_wins_over_trans_eu_in_duplicates_and_takes_over_a_missing_price
     rows2 = [{"source": "Timocom", "price_eur": 1000.0, "body": "chłodnia"}, {"source": "Trans.eu", "price_eur": 800.0}]
     out2, use2, _ = analyze_orders(clean_edited(_frame(rows2)), DEFAULT_RULES, True, FleetProfile(), DupParams(enabled=True), CostParams(), 0.0, Geo(), cargo=CargoRules())
     assert use2.tolist() == [False, True]
+
+
+# ------------------------------------------------------------------ trasa powrotna: miejsce powrotu po ostatnim rozładunku
+def test_return_point_adds_an_empty_leg_to_every_variant_and_changes_nothing_without_it():
+    from ltl.optimizer import OptimizerParams, Stop, find_best_combinations
+    from ltl.geo import ROAD_FACTOR, haversine_km
+    df = _opt_orders([("A", 52.5, 13.4, 48.9, 2.35, 6.0, 8, 1500), ("B", 52.52, 13.5, 48.8, 2.40, 5.0, 7, 1200), ("C", 52.4, 13.3, 48.95, 2.30, 3.0, 4, 800)])
+    opt = OptimizerParams(max_detour_km=300, top_n=20)
+    plain, _ = find_best_combinations(df, CostParams(), opt)
+    same, _ = find_best_combinations(df, CostParams(), opt, end=None)
+    assert [(v.order_ids, round(v.profit, 6)) for v in plain] == [(v.order_ids, round(v.profit, 6)) for v in same]      # bez powrotu wynik jest taki jak dotąd
+    home = Stop(order_id="RETURN", kind="R", country="PL", postal="00-001", city="", lat=52.23, lon=21.01)                 # baza w Warszawie, ładunki kończą się pod Paryżem
+    back, _ = find_best_combinations(df, CostParams(), opt, end=home)
+    assert back and all(v.stops[-1].kind == "R" and v.stops[-1] is home for v in back)
+    by = {frozenset(v.order_ids): v for v in plain}
+    for v in back:
+        p = by[frozenset(v.order_ids)]
+        last_unload = next(s for s in reversed(v.stops) if s.kind == "U")
+        leg = float(haversine_km(last_unload.lat, last_unload.lon, home.lat, home.lon)) * ROAD_FACTOR
+        assert v.empty_km >= p.empty_km - 1e-6 and v.total_km >= p.total_km and v.profit < p.profit                      # powrót = dodatkowe puste km i koszty
+        assert abs(v.total_km - (p.total_km + leg)) < 400                                                                # dojazd do bazy (kolejność punktów może się różnić)
+    assert [s.kind for s in back[0].stops].count("R") == 1 and back[0].stops[-2].kind == "U"

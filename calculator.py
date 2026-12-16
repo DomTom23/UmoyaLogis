@@ -1436,12 +1436,12 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
         _pend, _appl = set(st.session_state["fixed_pending"]) & set(orders_opt["id"]), set(fixed_applied)
         rc1, rc2 = st.columns([1.3, 4])
         rc1.button("🔄 Ponów obliczenia", key=f"recompute_{kind}", on_click=_recompute_cb, width="stretch",
-                   help="Liczy ranking od nowa: przypięte zlecenia (📌 w tabeli „Zlecenia w wariancie”) stają się obowiązkowe w każdym wariancie, a ręcznie zmienione "
+                   help="Liczy ranking od nowa: zafixowane zlecenia (📌 w tabeli „Zlecenia w wariancie”) stają się obowiązkowe w każdym wariancie, a ręcznie zmienione "
                         "warianty (✏️) są oceniane razem z pozostałymi i wchodzą na właściwe miejsce w rankingu.")
         if _pend != _appl:
-            rc2.warning("📌 Zmieniono przypięte zlecenia - kliknij **Ponów obliczenia**, żeby ranking uwzględnił je jako obowiązkowe (do czasu odznaczenia).")
+            rc2.warning("📌 Zmieniono zafixowane zlecenia - kliknij **Ponów obliczenia**, żeby ranking uwzględnił je jako obowiązkowe (do czasu odznaczenia).")
         elif _appl:
-            rc2.caption(f"📌 Obowiązkowe (przypięte) zlecenia w każdym wariancie: {', '.join(sorted(_appl))}. Odznacz 📌 w tabeli „Zlecenia w wariancie” i ponów obliczenia, "
+            rc2.caption(f"📌 Obowiązkowe (zafixowane) zlecenia w każdym wariancie: {', '.join(sorted(_appl))}. Odznacz zafixowanie (📌) w tabeli „Zlecenia w wariancie” i ponów obliczenia, "
                         "żeby je zwolnić.")
         elif any(m["kind"] == kind for m in st.session_state["manual_variants"]):
             rc2.caption("✏️ Ręcznie zmienione warianty zostają w rankingu; „Ponów obliczenia” przeliczy cały ranking od nowa z ich udziałem.")
@@ -1458,7 +1458,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
                     + (" Masz własny ładunek w punkcie dodatkowym: jest w każdym wariancie, więc sprawdź jego datę "
                        "odbioru (zlecenia z giełdy muszą mieć załadunek w limicie dni od niej), miejsce zrzutu i LDM."
                        if forced_ids else "")
-                    + (" Przypięte zlecenia są obowiązkowe w każdym wariancie - jeśli któreś się nie mieści z resztą albo nie ma pasujących zleceń, odepnij je "
+                    + (" Zafixowane zlecenia są obowiązkowe w każdym wariancie - jeśli któreś się nie mieści z resztą albo nie ma pasujących zleceń, odznacz zafixowanie "
                        "(📌 w tabeli „Zlecenia w wariancie”) i kliknij „Ponów obliczenia”." if fixed_applied else ""))
             return None
 
@@ -1778,7 +1778,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
 
             # ---- edycja zleceń wariantu: 📌 = zlecenie obowiązkowe (do odznaczenia), „Usuń” / „Dodaj” zmieniają skład wariantu na stałe (ranking liczy „Ponów obliczenia”)
             st.markdown("**Zlecenia w wariancie - edycja**")
-            st.caption("📌 **Przypięte** zlecenie jest obowiązkowe w każdym wariancie, dopóki go nie odznaczysz (zmianę wprowadza „Ponów obliczenia” nad rankingiem). "
+            st.caption("📌 **Zafixowane** zlecenie jest obowiązkowe w każdym wariancie, dopóki go nie odznaczysz (zmianę wprowadza „Ponów obliczenia” nad rankingiem). "
                        "**Usuń** i **Dodaj** zmieniają skład tego wariantu: trasa, koszty i zysk liczą się od razu, a ranking nie jest przestawiany, dopóki nie klikniesz "
                        "„Ponów obliczenia”. Wariant zmieniony ręcznie ma ✏️ i zostaje w rankingu.")
             _mandatory = set(forced_ids)
@@ -1792,7 +1792,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
             _edited = st.data_editor(
                 _vb[1], key=f"vo_{vkey_ui}_{kind}_{_base_key[1]}", hide_index=True, width="stretch", num_rows="fixed",
                 disabled=[c for c in _vb[1].columns if c not in ("📌", "Usuń")],
-                column_config={"📌": st.column_config.CheckboxColumn("📌", width=45, help="Przypięte = obowiązkowe w każdym wariancie, do odznaczenia. "
+                column_config={"📌": st.column_config.CheckboxColumn("📌 Zafixowane", width=105, help="Zafixowane = obowiązkowe w każdym wariancie, do odznaczenia. "
                                                                                            "Własne i posiadane zlecenia są obowiązkowe zawsze."),
                                "Usuń": st.column_config.CheckboxColumn("Usuń", width=55, help="Zaznacz i kliknij „Zapisz zmiany w wariancie”."),
                                "Zlecenie": st.column_config.TextColumn("Zlecenie", width=70),
@@ -1804,17 +1804,19 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
             _here = [str(i) for i in _edited["Zlecenie"]]
             st.session_state["fixed_pending"] = (set(st.session_state["fixed_pending"]) - set(_here)) | {i for i, f in zip(_here, _edited["📌"]) if f and i not in _mandatory}
             _to_remove = [i for i, f in zip(_here, _edited["Usuń"]) if f]
+            _fixed_now = set(st.session_state["fixed_pending"])
             _others = [i for i in orders_opt["id"] if i not in set(v.order_ids)]
+            _others = [i for i in _others if i in _fixed_now] + [i for i in _others if i not in _fixed_now]          # najpierw zafixowane (do wdrożenia), potem reszta
             _by_id = orders_opt.set_index("id")
-            _add = st.multiselect("➕ Dodaj zlecenia z wyszukiwania do tego wariantu", _others, key=f"vo_add_{vkey_ui}_{kind}_{_base_key[1]}",
-                                  format_func=lambda i: f"{i} · {client_map.get(i) or '—'} · {_by_id.at[i, 'start_country']} {_by_id.at[i, 'start_postal']} → "
+            _add = st.multiselect("➕ Dodaj zlecenia z wyszukiwania do tego wariantu (zafixowane 📌 są na początku listy)", _others, key=f"vo_add_{vkey_ui}_{kind}_{_base_key[1]}",
+                                  format_func=lambda i: f"{'📌 zafixowane · ' if i in _fixed_now else ''}{i} · {client_map.get(i) or '—'} · {_by_id.at[i, 'start_country']} {_by_id.at[i, 'start_postal']} → "
                                                         f"{_by_id.at[i, 'end_country']} {_by_id.at[i, 'end_postal']} · {_by_id.at[i, 'price_eur']:.0f} EUR")
             if st.button("💾 Zapisz zmiany w wariancie", key=f"vo_apply_{vkey_ui}_{kind}_{_base_key[1]}", disabled=not (_to_remove or _add),
                          help="Układa trasę dla nowego składu (limit naczepy i okna czasowe obowiązują), przelicza koszty i zapisuje zmianę na stałe."):
                 if set(_to_remove) & _mandatory:
                     st.error("Własnych i posiadanych zleceń nie można usunąć z wariantu - są obowiązkowe (usuń je w zakładce „Start i punkty dodatkowe”).")
                 elif set(_to_remove) & set(st.session_state["fixed_pending"]):
-                    st.error("Przypięte zlecenie jest obowiązkowe: najpierw odznacz 📌, potem je usuń.")
+                    st.error("Zafixowane zlecenie jest obowiązkowe: najpierw odznacz zafixowanie (📌), potem je usuń.")
                 else:
                     _new_ids = [i for i in v.loading_order() if i not in _to_remove] + [i for i in _add if i not in v.order_ids]
                     _nv, _why = build_variant(orders_opt, _new_ids, cost, opt, origin, waypoints, forced_ids, time_ctx)

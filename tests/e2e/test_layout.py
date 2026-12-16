@@ -1,4 +1,5 @@
 """Układ Kalkulatora: brak poziomego przewijania strony i ucinania tekstu w typowych szerokościach okna (telefon, tablet, laptop)."""
+import re
 
 OVERFLOW_JS = """() => {
   const vw = window.innerWidth, bad = [];
@@ -43,6 +44,12 @@ def test_workspace_has_no_clipped_text_or_horizontal_scroll(make_stack, browser)
         check("zakończenie trasy")
         p.keyboard.press("Escape")
         p.get_by_role("dialog", name="Zakończ trasę").wait_for(state="hidden")
+        p.locator("tr.row-route").first.get_by_title("Więcej").click()        # okno „Pracuj dalej w Symulatorze”: układ i Esc
+        p.get_by_role("button", name=re.compile("Pracuj dalej w Symulatorze")).click()
+        p.get_by_role("dialog", name="Pracuj dalej w Symulatorze").wait_for()
+        check("pracuj dalej w Symulatorze")
+        p.keyboard.press("Escape")
+        p.get_by_role("dialog", name="Pracuj dalej w Symulatorze").wait_for(state="hidden")
         p.get_by_title("Szczegóły trasy").first.click()
         p.wait_for_selector(".drawer")
         for t in ("Podsumowanie", "Przebieg trasy", "Dane zleceń", "Ustawienia"):
