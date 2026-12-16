@@ -51,7 +51,7 @@ export function SavedRankings({ aid, kind, keys, firm, notify }: { aid: string; 
               <button className="btn" onClick={() => void remove()}><Trash2 size={15} /> Usuń ten ranking</button>
             </div>
             {view.data && (
-              <div className="table-scroll"><table className="mini">
+              <div className="table-scroll detail-scroll"><table className="mini">
                 <thead><tr>{view.data.columns.map((c) => <th key={c}>{c}</th>)}</tr></thead>
                 <tbody>{view.data.rows.map((r, i) => <tr key={i}>{view.data!.columns.map((c) => <td key={c}>{typeof r[c] === "number" && !c.includes("/") && c !== "#" ? fmtInt(r[c] as number) : String(r[c] ?? "—")}</td>)}</tr>)}</tbody>
               </table></div>

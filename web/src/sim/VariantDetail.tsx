@@ -1,4 +1,4 @@
-import { Suspense, lazy, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, RefreshCw, Save, Search, Send, Trash2 } from "lucide-react";
 import { ApiError, simApi } from "../api";
@@ -39,11 +39,11 @@ function StepsTable({ rows }: { rows: Record<string, Cell>[] }) {
     "Na naczepie po": "Zajęte miejsce i masa po tej operacji.", "Do następnego": "Odcinek po drogach do kolejnego punktu.", Ładunek: "Ile ładunku zlecenia jest brane lub zostawiane w tym punkcie.",
   };
   return (
-    <div className="table-scroll"><table className="mini steps">
+    <div className="table-scroll detail-scroll"><table className="mini steps">
       <thead><tr>{cols.map((c) => <th key={c} title={help[c]} className={c.includes("(km)") ? "r" : ""}>{c}</th>)}</tr></thead>
       <tbody>{rows.map((r, i) => (
         <tr key={i}>{cols.map((c) => {
-          const v = text(r[c]);
+          const v = ["Ładunek", "Na naczepie po", "Do następnego"].includes(c) ? text(r[c]).replace(/(\d)\.(\d)/g, "$1,$2") : text(r[c]);      // liczby po polsku (przecinek), daty dd.mm zostają
           return <td key={c} className={`${c === "Krok" || c === "Zlecenie" ? "strong" : ""} ${c.includes("(km)") ? "r" : ""} ${c === "Status" && v.includes("⚠") ? "neg" : ""}`}>{v}</td>;
         })}</tr>
       ))}</tbody>
@@ -64,7 +64,7 @@ function OrdersTable({ rows, flags, tpl }: { rows: Record<string, Cell>[]; flags
   const num = new Set(["LDM", "Waga (t)", "Cena (EUR)", "Km", "EUR/km", "EUR/LDM", "t/LDM"]);
   const fmt = (c: string, v: Cell) => (v === null ? "—" : typeof v === "number" ? (c === "EUR/km" || c === "t/LDM" ? v.toFixed(2).replace(".", ",") : c === "LDM" || c === "Waga (t)" ? pl1(v) : fmtInt(v)) : v);
   return (
-    <div className="table-scroll"><table className="mini orders-tab">
+    <div className="table-scroll detail-scroll"><table className="mini orders-tab">
       <thead><tr>{cols.map((c) => <th key={c} title={help[c]} className={num.has(c) ? "r" : ""}>{c}</th>)}</tr></thead>
       <tbody>{rows.map((r) => {
         const f = flags[String(r["Zlecenie"])] ?? [];
@@ -113,7 +113,7 @@ function VariantEditor({ rows, mandatory, fixed, onFixed, others, onSave }: {
       <h4 className="h4">Zlecenia w wariancie - edycja</h4>
       <p className="small muted">📌 <b>Przypięte</b> zlecenie jest obowiązkowe w każdym wariancie, dopóki go nie odznaczysz (zmianę wprowadza „Ponów obliczenia” nad rankingiem). <b>Usuń</b> i <b>Dodaj</b> zmieniają skład tego wariantu:
         trasa, koszty i zysk liczą się od razu, a ranking nie jest przestawiany, dopóki nie klikniesz „Ponów obliczenia”. Wariant zmieniony ręcznie ma ✏️ i zostaje w rankingu.</p>
-      <div className="table-scroll"><table className="mini">
+      <div className="table-scroll detail-scroll"><table className="mini">
         <thead><tr><th title="Przypięte = obowiązkowe w każdym wariancie, do odznaczenia. Własne i posiadane zlecenia są obowiązkowe zawsze.">📌</th><th title="Zaznacz i kliknij „Zapisz zmiany w wariancie”.">Usuń</th>
           <th>Zlecenie</th><th>Zleceniodawca</th><th>Kody</th><th className="r">LDM</th><th className="r">Waga (t)</th><th className="r">Cena (EUR)</th></tr></thead>
         <tbody>{rows.map((r) => {
@@ -160,6 +160,8 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, onF
   const detail = useQuery({ queryKey: ["sim-detail", aid, kind, v.key, viasKey], queryFn: () => simApi.detail(aid, kind, v.key, vias), staleTime: Infinity, retry: 0 });
   const ghosts = useQuery({ queryKey: ["sim-ghosts", aid, kind, v.key], queryFn: () => simApi.ghosts(aid, kind, v.key), staleTime: Infinity, enabled: showGhosts });
   const d: Detail | undefined = detail.data;
+  // analiza wygasła na serwerze (restart, nowsza analiza): przeliczamy dane od nowa zamiast zostawiać błąd w widoku
+  useEffect(() => { if (detail.error instanceof ApiError && detail.error.status === 410) qc.invalidateQueries({ queryKey: ["sim-analyze"] }); }, [detail.error, qc]);
   const rows = v.order_ids.map((id) => orders.find((o) => o.id === id)).filter(Boolean) as SimOrder[];
   const k = d?.kpis;
   const removable = v.order_ids.filter((i) => !mandatory.includes(i));
