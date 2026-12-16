@@ -84,18 +84,18 @@ def test_pin_recompute_and_manual_variant_edit_survive_refresh(make_stack, page)
     assert len(ids) >= 2
     keep = ids[0]
     # przypięcie: ostrzeżenie do czasu „Ponów obliczenia”, potem zlecenie jest w każdym wariancie
-    page.get_by_label(f"Przypnij {keep}").check()
-    page.wait_for_selector("text=Zmieniono przypięte zlecenia")
+    page.get_by_label(f"Zafixuj {keep}").check()
+    page.wait_for_selector("text=Zmieniono zafixowane zlecenia")
     page.get_by_role("button", name="Ponów obliczenia").click()
     assert until(page, lambda: bool(log) and log[-1].json().get("fixed_applied") == [keep], 60)
     page.wait_for_selector(".ranking tbody tr")
     assert all(keep in r.locator("td").nth(1).inner_text() for r in page.locator(".ranking tbody tr").all())
-    page.wait_for_selector("text=Obowiązkowe (przypięte) zlecenia")
+    page.wait_for_selector("text=Obowiązkowe (zafixowane) zlecenia")
     # przypięte nie da się usunąć z wariantu, dopóki nie zostanie odpięte
     page.locator(".ranking tbody tr").first.click()
     page.get_by_label(f"Usuń {keep} z wariantu").check()
     page.get_by_role("button", name="Zapisz zmiany w wariancie").click()
-    page.wait_for_selector("text=najpierw odznacz")
+    page.wait_for_selector("text=najpierw odznacz zafixowanie")
     page.get_by_label(f"Usuń {keep} z wariantu").uncheck()
     # dodanie zlecenia zmienia wariant w miejscu i oznacza go ✏️; ranking nie jest przestawiany
     ids = [r.locator("td").nth(2).inner_text() for r in page.locator(".variant-editor tbody tr").all()]
@@ -116,7 +116,7 @@ def test_pin_recompute_and_manual_variant_edit_survive_refresh(make_stack, page)
     assert page.locator(".ranking tbody tr:has-text('✏️')").count() == 1
     # odpięcie i ponowienie obliczeń zwalnia zlecenie
     page.locator(".ranking tbody tr").first.click()
-    page.get_by_label(f"Przypnij {keep}").uncheck()
+    page.get_by_label(f"Zafixuj {keep}").uncheck()
     page.get_by_role("button", name="Ponów obliczenia").click()
     assert until(page, lambda: log[-1].json().get("fixed_applied") == [], 60)
 
@@ -145,7 +145,7 @@ def test_owned_orders_are_mandatory_in_every_variant(make_stack, page):
     # zlecenie posiadane jest obowiązkowe: przypięcie jest zaznaczone i zablokowane, a w puli Kalkulatora jest jego numer
     page.locator(".ranking tbody tr").first.click()
     page.wait_for_selector(".variant-editor tbody tr")
-    assert page.get_by_label("Przypnij O1").is_checked() and page.get_by_label("Przypnij O1").is_disabled()
+    assert page.get_by_label("Zafixuj O1").is_checked() and page.get_by_label("Zafixuj O1").is_disabled()
     assert "O1" in {o["id"] for o in s.api("/api/pool")["orders"]}
     # po odświeżeniu zlecenie posiadane zostaje (stan roboczy na serwerze)
     page.reload()

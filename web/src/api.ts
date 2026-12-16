@@ -136,6 +136,11 @@ export const api = {
 
 // ------------------------------------------------------------------ Symulator
 
+/** Kalkulator -> Symulator: wariant trasy jako podstawa dalszej pracy (``continue``) albo trasa powrotna od jego końca (``return``). */
+export interface ToSimResult { format: string; rev: string; hidden: string[]; n_base: number }
+export const toSimulator = (variantId: number, b: { mode: "continue" | "return"; format?: string; return_to?: { country: string; postal: string } | null }) =>
+  req<ToSimResult>("POST", `/api/variants/${variantId}/to-simulator`, b);
+
 export const simApi = {
   settings: (fmt?: string) => req<SimSettings>("GET", "/api/sim/settings" + q({ fmt })),
   saveSettings: (fmt: string | undefined, values: Record<string, unknown>, rules?: Rule[]) =>
@@ -148,8 +153,8 @@ export const simApi = {
   analyze: (fmt: string | undefined, orders: SimOrder[], online: boolean, removed: string[]) =>
     req<AnalyzeResult>("POST", "/api/sim/analyze", { format: fmt, orders, online, removed }),
   search: (fmt: string | undefined, analysisId: string, origin: Origin | null, startAt: string | null, banned: string[], points: PointRow[],
-           owned: OwnedRow[] = [], fixed: string[] = [], manual: ManualVariant[] = []) =>
-    req<SearchResult>("POST", "/api/sim/search", { format: fmt, analysis_id: analysisId, origin, start_at: startAt, banned, points, owned, fixed, manual }),
+           owned: OwnedRow[] = [], fixed: string[] = [], manual: ManualVariant[] = [], end: Origin | null = null) =>
+    req<SearchResult>("POST", "/api/sim/search", { format: fmt, analysis_id: analysisId, origin, start_at: startAt, banned, points, owned, fixed, manual, end }),
   /** Szczegóły wariantu (trasa z punktami pośrednimi, koszty, krok po kroku); ``event`` = zmiana punktów pośrednich z mapy, ``recalc`` = trasa od nowa. */
   detail: (aid: string, kind: string, key: string, vias: Via[], event?: { action: string; leg?: number; id?: number; lat?: number; lon?: number }, recalc = false) =>
     req<VariantDetail>("POST", `/api/sim/analysis/${aid}/detail`, { kind, key, vias, event: event ?? null, recalc }),

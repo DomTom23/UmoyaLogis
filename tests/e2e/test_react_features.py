@@ -42,7 +42,7 @@ def test_map_vias_add_drag_remove(make_stack, page):
     vias = lambda: s.api(f"/api/variants/{var}/map")["vias"]
     page.get_by_role("button", name="Mapa").click()
     page.wait_for_selector(".leaflet-container")
-    page.locator(".map-bar select").select_option(index=1)
+    assert page.locator(".map-bar select option").count() >= 1 and page.locator(".leaflet-overlay-pane path").count() >= 1      # mapa pokazuje jedną (wybraną) trasę
     page.get_by_role("button", name="Edytuj drogi na mapie").click()      # edytor przebiegu trasy (okno z mapą)
     page.wait_for_selector(".route-editor path.leaflet-interactive")
     pt = None

@@ -808,6 +808,51 @@ class WorkspaceService:
                  "prev_end": {k: prev[k] for k in ("country", "postal", "city")} if prev else None}
         return jsonable({"stops": rows, "problems": problems, "evaluated": e is not None, "why": why, "start": start})
 
+    def simulator_seed(self, ctx: WsCtx, vehicle: dict, vrow: dict, routes: list[dict] | None, route: dict | None, mode: str = "continue",
+                       return_to: dict | None = None) -> dict:
+        """Dane do przekazania wariantu z Kalkulatora do Symulatora (praca dalej na jego podstawie).
+
+        ``mode="continue"``: zlecenia wariantu (bez anulowanych) idą do Symulatora jako **zlecenia posiadane** (obowiązkowe w każdym wariancie), punkty dodatkowe jako
+        punkty dodatkowe, a start i data wyjazdu są takie jak trasy - Symulator dobiera do nich nowe zlecenia z giełdy i liczy nowy ranking.
+        ``mode="return"``: **trasa powrotna** - start w miejscu ostatniego rozładunku wariantu (i po jego zakończeniu), bez zleceń posiadanych, z miejscem powrotu
+        (``return_to`` albo baza pojazdu, a bez niej start trasy). Miejsce powrotu można dodać też do ``continue``. Zwraca słownik do ``SimService.apply_seed``."""
+        if mode not in ("continue", "return"):
+            raise ValueError("Nieznany tryb przekazania do Symulatora.")
+        plan = self._plan(vrow)
+        active = [o for o in plan["orders"] if not o.get("cancelled")]
+        if not active:
+            raise ValueError("Wariant nie ma zleceń (poza anulowanymi), więc nie ma na czym oprzeć wyszukiwania w Symulatorze.")
+        chain = self._chain(ctx, vehicle, routes, route, plan)
+        e, _why, _ = evaluate_plan(ctx, plan, vehicle, chain)
+        s0 = e.v.stops[0] if e is not None and e.v.stops and e.v.stops[0].kind == "S" else None
+        own = plan.get("start") or {}
+        route_start = ({"country": s0.country, "postal": s0.postal} if s0 else
+                       {"country": own["country"], "postal": own["postal"]} if own.get("country") and own.get("postal") else None)
+        end = end_point(plan, ctx.geocode)
+        base = ({"country": str(vehicle.get("start_country") or "").upper(), "postal": str(vehicle.get("start_postal") or "")}
+                if vehicle.get("start_country") and vehicle.get("start_postal") else route_start)
+        day = lambda x: str(x)[:10] if x else ""
+        owned, points = [], []
+        if mode == "continue":
+            owned = [{"client": o.get("client") or "", "country": o.get("start_country") or "", "postal": o.get("start_postal") or "", "city": o.get("start_city") or "",
+                      "drop_country": o.get("end_country") or "", "drop_postal": o.get("end_postal") or "", "drop_city": o.get("end_city") or "",
+                      "ldm": o.get("ldm"), "weight": o.get("weight_t"), "price": ws.order_revenue(o) or None,
+                      "date": day(o.get("load_date")), "unload_date": day(o.get("unload_date"))} for o in active]
+            points = [{"country": s["country"], "postal": s["postal"], "desc": s.get("city") or s.get("note") or "", "ldm": None, "weight": None, "price": None, "date": "",
+                       "drop_country": "", "drop_postal": "", "drop_desc": ""} for s in plan["stops"] if s["kind"] == "W" and s.get("country") and s.get("postal")]
+            origin = route_start
+            start_at = plan.get("start_at") or None
+            back = return_to
+        else:
+            origin = {"country": end["country"], "postal": end["postal"]} if end else None
+            last = max((day(o.get("unload_date")) for o in active), default="")
+            start_at = from_h(e.sch.end_h).isoformat(timespec="minutes") if e is not None else (f"{last}T08:00" if last else None)
+            back = return_to or base
+        back = {"country": str(back["country"]).upper(), "postal": str(back["postal"]).strip()} if back and back.get("country") and back.get("postal") else None
+        return jsonable({"mode": mode, "owned": owned, "points": points, "origin": origin, "start_at": start_at, "return_to": back,
+                         "info": {"mode": mode, "route": route["code"] if route else "", "variant": vrow.get("label") or "", "vehicle": vehicle.get("name") or "",
+                                  "orders": [o["id"] for o in active], "origin": origin, "return_to": back, "start_at": start_at}})
+
     def optimize_stops(self, ctx: WsCtx, vehicle: dict, vrow: dict, routes: list[dict] | None = None, route: dict | None = None) -> dict:
         """Układa kolejność punktów trasy (bez zapisu): kandydatów szuka po odległościach z macierzy, a wybiera po prawdziwych trasach
         (zysk, a przy włączonych oknach czasowych także mieszczenie się w terminach). Zwraca ``order`` w postaci jak w ``PUT /stops``

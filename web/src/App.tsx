@@ -7,6 +7,7 @@ import { AddDialog } from "./AddDialog";
 import { SuggestDialog } from "./SuggestDialog";
 import { CostsDialog } from "./CostsDialog";
 import { DriversDialog } from "./DriversDialog";
+import { ToSimDialog } from "./ToSimDialog";
 import { AuthScreen, nextUrl } from "./AuthScreen";
 import { CalendarTab } from "./CalendarTab";
 import { OffersTab } from "./OffersTab";
@@ -59,6 +60,8 @@ export default function App() {
   const [vehicleId, setVehicleId] = usePersisted<number | null>("ltl_vehicle", null);
   const [tab, setTab] = useState<Tab>("lista");
   const [drawerRoute, setDrawerRoute] = useState<number | null>(null);
+  const [mapRoute, setMapRoute] = useState<number | null>(null);                  // trasa pokazana na mapie: ostatnio otwarta w tabeli albo wybrana na samej mapie
+  useEffect(() => { if (drawerRoute !== null) setMapRoute(drawerRoute); }, [drawerRoute]);
   const [drawerVariant, setDrawerVariant] = useState<number | null>(null);          // wariant pokazany w szufladzie (null = wybrany wariant trasy)
   const [statusFor, setStatusFor] = useState<{ mode: "start" | "finish"; routeId: number } | null>(null);   // okno rozpoczęcia / zakończenia trasy
   const [addFor, setAddFor] = useState<number | "new" | null>(null);
@@ -68,6 +71,7 @@ export default function App() {
   const [suggestFor, setSuggestFor] = useState<number | null>(null);             // „Znajdź doładunek do tej trasy”
   const [costsOpen, setCostsOpen] = useState(false);                              // okno „Koszty i czas”
   const [driversOpen, setDriversOpen] = useState(false);                          // okno „Kierowcy”
+  const [toSim, setToSim] = useState<{ variantId: number; code: string; label: string } | null>(null);          // okno „Pracuj dalej w Symulatorze”
   const [vehiclesOpen, setVehiclesOpen] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [accountsOpen, setAccountsOpen] = useState(false);
@@ -302,6 +306,7 @@ export default function App() {
       else if (statusFor !== null) setStatusFor(null);
       else if (editRoute !== null) setEditRoute(null);
       else if (compareRoute !== null) setCompareRoute(null);
+      else if (toSim !== null) setToSim(null);
       else if (driversOpen) setDriversOpen(false);
       else if (costsOpen) setCostsOpen(false);
       else if (suggestFor !== null) setSuggestFor(null);
@@ -313,7 +318,7 @@ export default function App() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [helpOpen, statusFor, editRoute, compareRoute, addFor, suggestFor, costsOpen, driversOpen, vehiclesOpen, accountsOpen, passwordOpen, drawerRoute]);
+  }, [helpOpen, statusFor, editRoute, compareRoute, addFor, suggestFor, costsOpen, driversOpen, toSim, vehiclesOpen, accountsOpen, passwordOpen, drawerRoute]);
 
   useEffect(() => { if (addFor === null) setPasteText(undefined); }, [addFor]);          // zamknięcie okna (też Esc) zapomina wklejony tekst
 
@@ -323,7 +328,7 @@ export default function App() {
     const onPaste = (e: ClipboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
-      if (helpOpen || statusFor !== null || addFor !== null || suggestFor !== null || costsOpen || driversOpen || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
+      if (helpOpen || statusFor !== null || addFor !== null || suggestFor !== null || costsOpen || driversOpen || toSim !== null || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
       const text = e.clipboardData?.getData("text") ?? "";
       if (text.trim().length < 25 || !vid) return;
       void api.parseOrderText(text, effFmt).then((r) => {
@@ -332,7 +337,7 @@ export default function App() {
     };
     document.addEventListener("paste", onPaste);
     return () => document.removeEventListener("paste", onPaste);
-  }, [mode, authed, vid, effFmt, helpOpen, statusFor, addFor, suggestFor, costsOpen, driversOpen, editRoute, compareRoute, vehiclesOpen, accountsOpen, passwordOpen]);
+  }, [mode, authed, vid, effFmt, helpOpen, statusFor, addFor, suggestFor, costsOpen, driversOpen, toSim, editRoute, compareRoute, vehiclesOpen, accountsOpen, passwordOpen]);
 
   // Skróty klawiszowe Kalkulatora (poza polami tekstowymi): ? pomoc, / szukaj, N nowa trasa, A dodaj zlecenie, 1-4 zakładki, Ctrl+Z cofnij
   useEffect(() => {
@@ -344,7 +349,7 @@ export default function App() {
         if (typing) return;                                         // w polu tekstowym Ctrl+Z cofa wpisywanie
         e.preventDefault(); void undoLast(); return;
       }
-      if (typing || e.ctrlKey || e.metaKey || e.altKey || helpOpen || statusFor !== null || addFor !== null || suggestFor !== null || costsOpen || driversOpen || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
+      if (typing || e.ctrlKey || e.metaKey || e.altKey || helpOpen || statusFor !== null || addFor !== null || suggestFor !== null || costsOpen || driversOpen || toSim !== null || editRoute !== null || compareRoute !== null || vehiclesOpen || accountsOpen || passwordOpen) return;
       const k = e.key;
       if (k === "?") { e.preventDefault(); setHelpOpen(true); }
       else if (k === "/") { e.preventDefault(); setTab("lista"); setTimeout(() => document.getElementById("global-search")?.focus(), 0); }
@@ -434,6 +439,7 @@ export default function App() {
         !v.chosen ? item("Wybierz ten wariant (⭐)", () => void run(() => api.activate(r.route_id, v.id), `Wybrano wariant „${v.label}”.`)) : null,
         item("Nowy wariant (kopia tego)", () => void run(() => api.addVariant(r.route_id, v.id, scope), "Dodano wariant.")),
         (base?.variants.length ?? 0) > 1 ? item("Porównaj warianty", () => setCompareRoute(r.route_id)) : null,
+        item("Pracuj dalej w Symulatorze…", () => setToSim({ variantId: v.id, code: r.code, label: v.label })),
         (base?.variants.length ?? 0) > 1 ? item("Usuń ten wariant", () => confirm(`Usunąć wariant „${v.label}”?`) && void run(() => api.deleteVariant(v.id), "Usunięto wariant."), true) : null,
       ];
     }
@@ -445,6 +451,7 @@ export default function App() {
         item("Wznów trasę (wróć do „W trakcie”)", () => reopenRoute(r, "active")),
         item("Cofnij do roboczych (wznów edycję)", () => reopenRoute(r, "draft")),
         item("Kopiuj jako nową trasę roboczą", () => void run(() => api.copyVariant(r.variant_id, scope, scope), "Skopiowano do nowej trasy roboczej.")),
+        item("Pracuj dalej w Symulatorze… (trasa powrotna)", () => setToSim({ variantId: r.variant_id, code: r.code, label: r.label })),
       ];
     }
     return [
@@ -452,6 +459,7 @@ export default function App() {
       item("Dodaj zlecenie do tej trasy", () => setAddFor(r.route_id)),
       item("Optymalizuj trasę (kolejność punktów)", () => void optimizeRoute(r)),
       item("Znajdź doładunek do tej trasy", () => setSuggestFor(r.route_id)),
+      r.children.length ? item("Pracuj dalej w Symulatorze… (zlecenia z trasy, trasa powrotna)", () => setToSim({ variantId: r.variant_id, code: r.code, label: r.label })) : null,
       item("Edytuj przebieg trasy (drogi na mapie)", () => setEditRoute(r.route_id)),
       r.status === "draft" && r.variants.length > 1 ? item("Porównaj warianty", () => setCompareRoute(r.route_id)) : null,
       r.status === "draft" ? item("Nowy wariant (kopia wybranego)", () => void run(() => api.addVariant(r.route_id, r.variant_id, scope), "Dodano wariant.")) : null,
@@ -511,7 +519,7 @@ export default function App() {
 
       {mode === "sim" ? (
         <Suspense fallback={<main className="page"><Loading /></main>}>
-          <ErrorBoundary><SimApp fmt={effFmt} toast={toast} onFormatChange={setFmt} streamlitUrl={calcUrl} /></ErrorBoundary>
+          <ErrorBoundary><SimApp fmt={effFmt} toast={toast} onFormatChange={setFmt} streamlitUrl={calcUrl} onCalculator={() => goMode("calc")} /></ErrorBoundary>
         </Suspense>
       ) : (
       <main className="page">
@@ -575,7 +583,7 @@ export default function App() {
               )}
               {tab === "zlecenia" && <OffersTab routes={routes} fmt={effFmt} busy={!vehicle} onAdd={addFromPool} notify={toast} />}
               {tab === "kalendarz" && <CalendarTab routes={[...routes, ...doneRoutes]} />}
-              {tab === "mapa" && <Suspense fallback={<Loading />}><MapTab routes={routes} fmt={effFmt} onEdit={setEditRoute} /></Suspense>}
+              {tab === "mapa" && <Suspense fallback={<Loading />}><MapTab routes={routes} fmt={effFmt} selectedId={mapRoute} onSelect={setMapRoute} onEdit={setEditRoute} /></Suspense>}
               {tab === "archiwum" && <ArchiveTab scope={scope} vehicles={vehicleList} vehicleId={vid} notify={toast} />}
             </>
           )}
@@ -606,6 +614,16 @@ export default function App() {
       )}
       {costsOpen && <CostsDialog fmt={effFmt} onClose={() => setCostsOpen(false)} />}
       {driversOpen && <DriversDialog onClose={() => setDriversOpen(false)} />}
+      {toSim && <ToSimDialog variantId={toSim.variantId} code={toSim.code} label={toSim.label} fmt={effFmt} onClose={() => setToSim(null)}
+                             onDone={(res, mode) => {
+                               setToSim(null);
+                               try { sessionStorage.setItem("ltl_sim_stage", res.n_base > 0 ? "ltl" : "dane"); } catch { /* brak dostępu do pamięci karty */ }
+                               for (const k of ["sim-ws", "sim-settings"]) qc.invalidateQueries({ queryKey: [k] });
+                               for (const k of ["sim-analyze", "sim-search"]) qc.removeQueries({ queryKey: [k] });
+                               if (res.format !== effFmt) setFmt(res.format);
+                               goMode("sim");
+                               toast("ok", mode === "return" ? "Trasa powrotna: Symulator startuje w miejscu ostatniego rozładunku." : `Zlecenia trasy są w Symulatorze obowiązkowe w każdym wariancie${res.hidden.length ? ` (${res.hidden.length} powtarzających się ofert ukryto)` : ""}.`);
+                             }} />}
       {suggestFor !== null && (() => {
         const r = routes.find((x) => x.route_id === suggestFor);
         return r ? <SuggestDialog route={r} fmt={effFmt} onClose={() => setSuggestFor(null)} onAdd={(s, ver) => void addSuggested(r, s, ver)} /> : null;

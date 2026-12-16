@@ -5,7 +5,7 @@ import type { Workspace } from "./types";
 
 export const EMPTY_WORKSPACE: Workspace = {
   base: [], removed: [], banned: [], sources: [], reparsable: true, fx: null, points: [], startManual: false, startAt: "",
-  owned: [], fixed: [], fixedApplied: [], manual: [], vias: {},
+  owned: [], fixed: [], fixedApplied: [], manual: [], vias: {}, returnTo: null, fromCalculator: null,
 };
 
 /**

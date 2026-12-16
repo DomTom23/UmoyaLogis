@@ -11,8 +11,8 @@ function Fit({ points, token }: { points: [number, number][]; token: string }) {
   return null;
 }
 
-const KIND = { L: "załadunek", U: "rozładunek", S: "start", W: "punkt" } as const;
-const COLOR = { L: "#16a34a", U: "#dc2626", S: "#0f172a", W: "#d97706" } as const;
+const KIND = { L: "załadunek", U: "rozładunek", S: "start", W: "punkt", R: "powrót" } as const;
+const COLOR = { L: "#16a34a", U: "#dc2626", S: "#0f172a", W: "#d97706", R: "#7c3aed" } as const;
 
 /**
  * Trasa jednego wariantu (linia przerywana = odcinek liczony jako linia prosta, bo serwer tras go nie wyznaczył). Z ``onVia`` mapa jest edytowalna jak w Streamlicie:

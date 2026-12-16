@@ -763,6 +763,27 @@ def suggest_for_variant(variant_id: int, request: Request, fmt: str | None = Non
     return jsonable(svc.suggest_orders(svc.ctx(fmt), vehicle, vrow, routes, route, scope, owner, max(0.0, min(detour, 1000.0)), max(1, min(limit, 20))))
 
 
+class ToSimBody(BaseModel):
+    mode: str = "continue"                # continue = dalej na podstawie wariantu (zlecenia jako posiadane) | return = trasa powrotna od końca wariantu
+    format: str | None = None
+    return_to: dict | None = None         # {"country", "postal"}: dokąd pojazd ma wrócić po ostatnim rozładunku (puste = baza auta w trybie „return”)
+
+
+@app.post("/api/variants/{variant_id}/to-simulator", dependencies=[Depends(auth)])
+def variant_to_simulator(variant_id: int, b: ToSimBody, request: Request, user: dict | None = Depends(auth)):
+    """Przekazuje wariant z Kalkulatora do Symulatora: ustawia stan roboczy Symulatora (zlecenia posiadane, start, data, miejsce powrotu), a wyszukiwanie nowych
+    zleceń i ranking robi Symulator. Konto zwykłe pracuje zawsze na własnym formacie (jak stan roboczy Symulatora)."""
+    from ltl.sim_service import SimService
+    svc = service()
+    vrow, route, routes, vehicle = _context(variant_id, request)
+    fmt = user["format_name"] if user is not None and user.get("role") != "admin" else (b.format or (user["format_name"] if user else None))
+    try:
+        seed = svc.simulator_seed(svc.ctx(fmt), vehicle, vrow, routes, route, b.mode, b.return_to)
+    except ValueError as e:
+        raise HTTPException(400, {"code": "seed", "message": str(e)})
+    return SimService(svc.store).apply_seed(fmt, seed)
+
+
 @app.post("/api/variants/{variant_id}/recalc", dependencies=[Depends(auth)])
 def recalc(variant_id: int, request: Request):
     """„Przelicz trasę ponownie": pomija zapamiętane trasy (też te policzone linią prostą po awarii serwera tras)."""

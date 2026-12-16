@@ -74,6 +74,7 @@ def route_map(variant: Variant, route: RouteResult, vias: list[Via], *, map_id: 
               "tag": s.order_id,
               "label": (f"Start pojazdu · {s.country} {s.postal}" if s.kind == "S" else
                         f"Punkt dodatkowy {s.order_id} · {s.country} {s.postal} {s.city}" if s.kind == "W" else
+                        f"Powrót · {s.country} {s.postal} {s.city}" if s.kind == "R" else
                         f"{s.order_id} · {s.country} {s.postal} {s.city}").strip()} for s in variant.stops]
     if not route.has_real:
         banner = "Trasa orientacyjna - brak routingu po drogach"
