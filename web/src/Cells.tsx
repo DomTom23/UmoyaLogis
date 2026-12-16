@@ -178,7 +178,10 @@ export function CellView({ col, row }: { col: Col; row: TRow }) {
     node = typeof v === "number"
       ? <span className={v >= 0 ? "pos" : "neg"}>{fmtMoney(v)}</span> : <span className="muted">—</span>;
   } else if (col.kind === "term") node = v ? displayText(v) : <span className="muted">—</span>;
-  else if (col.kind !== "money" && col.kind !== "pay" && col.kind !== "person") node = displayText(v) || <span className="muted">—</span>;      // kwoty zostają sformatowane (fmtMoney)
+  else if (col.kind !== "money" && col.kind !== "pay" && col.kind !== "person") {      // kwoty zostają sformatowane (fmtMoney)
+    const txt = displayText(v);
+    node = !txt ? <span className="muted">—</span> : col.key === "Zleceniodawca" ? <span className="clamp2" title={txt}>{txt}</span> : txt;     // długa nazwa firmy: najwyżej 2 wiersze, całość w podpowiedzi
+  }
 
   if (isOrder && col.data && !readOnly) {                                          // liczba lub data zlecenia: edycja w komórce, zapis i przeliczenie trasy od razu
     const o = orderOf(row);
