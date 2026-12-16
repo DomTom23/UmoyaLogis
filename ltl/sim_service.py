@@ -594,10 +594,11 @@ class SimService:
         price = dict(zip(orders["id"], orders["price_eur"]))
         steps = stop_table(v, route, orders, sch)
         otab = order_table(v, orders, est_ids)
-        flags = {}
+        flags: dict[str, list[str]] = {}                          # znaczniki jakości danych tylko dla zleceń tego wariantu (nie całej analizy)
+        mine = orders[orders["id"].isin(set(v.order_ids))]
         for col in ("heavy", "swapped", "date_issue"):
-            if col in orders.columns:
-                for i in orders.loc[orders[col].fillna(False).astype(bool), "id"]:
+            if col in mine.columns:
+                for i in mine.loc[mine[col].fillna(False).astype(bool), "id"]:
                     flags.setdefault(i, []).append(col)
         est_in = [i for i in v.loading_order() if i in est_ids]
         late = [f"{x.order_id} {'załadunek' if x.kind == 'L' else 'rozładunek'} (+{x.late_h:.1f} h)" for x in sch.stops if x.late_h > 1e-9]

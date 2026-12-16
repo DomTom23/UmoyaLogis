@@ -205,3 +205,24 @@ def test_route_via_on_map_saved_rankings_and_postal_check(make_stack, page):
     page.get_by_role("button", name="Sprawdź", exact=True).click()
     page.wait_for_selector("[aria-label='Wynik diagnostyki kodu']")
     assert "62-800" in page.locator("[aria-label='Wynik diagnostyki kodu']").inner_text()
+
+
+def test_real_timocom_paste_in_react_matches_the_parser_and_quality_rules(make_stack, page):
+    """Prawdziwa wklejka z Timocom (85 ofert): wszystkie rozpoznane, powtórzenia zwinięte (56), ciężkie oferty zaznaczone, a Symulator pokazuje te same liczby co Streamlit."""
+    from pathlib import Path
+    txt = (Path(__file__).resolve().parent.parent / "data" / "timocom_wklejka_85.txt").read_text(encoding="utf-8")
+    s = make_stack()
+    page.goto(s.api_url + "/symulator")
+    page.wait_for_selector(".sim-layout")
+    page.get_by_role("tab", name="1 · Dane").click()
+    page.get_by_label("Ustal położenie kodów pocztowych przez internet").uncheck()
+    page.get_by_label("Wklejone oferty").fill(txt)
+    page.get_by_role("button", name="Szukaj doładunków").click()
+    page.wait_for_selector(".sim-grid tbody tr")
+    page.get_by_role("tab", name="2 · Zlecenia (7/56)").wait_for()                 # 56 różnych ofert, 7 spełnia warunki floty (reszta: chłodnie, FTL bez ceny, kabotaż…)
+    assert page.locator(".sim-grid tbody tr").count() == 56
+    assert page.locator(".heavy-cell").count() >= 3 and page.locator(".warn-cell").count() == 0   # ciężkie (t/LDM) zaznaczone; żadnego „rozładunku przed załadunkiem” (parser czyta układ poprawnie)
+    assert s.api("/api/sim/history/count")["total"] == 56                                           # historia dostaje oferty bez powtórzeń
+    page.get_by_role("tab", name=re.compile(r"4 · Warianty FTL")).click()
+    page.wait_for_selector(".ranking tbody tr", timeout=60000)
+    assert page.locator(".ranking tbody tr").count() >= 1

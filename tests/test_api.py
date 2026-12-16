@@ -1476,6 +1476,7 @@ def test_sim_variant_edit_pins_manual_owned_detail_and_postal_check(sim_client):
     # szczegóły wariantu: trasa, koszty, harmonogram, krok po kroku (S, 1, 2, ...) i tabela zleceń
     d = c.post(f"/api/sim/analysis/{aid}/detail", json={"kind": "ltl", "key": "A1+B2+D4"}).json()
     assert d["vias"] == [] and len(d["map"]["legs"]) == len(d["map"]["stops"]) - 1 and d["kpis"]["revenue"] == 3700
+    assert set(d["flags"]) <= {"A1", "B2", "D4"}                                  # znaczniki jakości tylko dla zleceń wariantu
     assert d["steps"][-1]["Zlecenie"] and [x["Zlecenie"] for x in d["orders_table"]] == [x["order_id"] for x in d["map"]["stops"] if x["kind"] == "L"]
     assert d["route"]["has_real"] is False and d["schedule"]["auto_start"] is True and d["kpis"]["day_cost"] > 0
     # punkt pośredni: dodanie, przesunięcie i usunięcie na wskazanym odcinku zmienia trasę i koszty

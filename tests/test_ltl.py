@@ -3150,3 +3150,54 @@ def test_route_order_cheapest_insertion_matches_full_search():
     ins = ro.cheapest_insertion(plan, huge, start, 13.6, 24.0)
     assert ins is not None and ins[1] == ins[2] and ins[1] in (0, 3, 5)
     assert ro.cheapest_insertion(plan, dict(new, ldm=14.0), start, 13.6, 24.0) is None                        # 14 LDM nie zmieści się nigdzie
+
+
+def test_timocom_full_paste_is_read_completely_and_repeats_are_collapsed():
+    """Prawdziwa wklejka z Timocom (85 ofert, układ „data przed miejscem”): wszystkie oferty rozpoznane, powtórzenia (to samo ogłoszenie do 8 razy) zostają jedną ofertą z liczbą powtórzeń,
+    daty rozładunku nie są przed załadunkiem, LDM i waga w kolejności, klient zawsze podany."""
+    from pathlib import Path
+    from ltl.ingest import parse_sources_report
+    txt = (Path(__file__).parent / "data" / "timocom_wklejka_85.txt").read_text(encoding="utf-8")
+    df, report = parse_sources_report([("Wklejony tekst", txt)], keep_fx=True, t_per_ldm=1.75, max_ldm=15.6, max_weight_t=26)
+    assert report[0]["found"] == 85 and report[0]["kept"] == len(df) == 56 and (df["source"] == "Timocom").all()
+    assert (df.unload_date >= df.load_date).all() and (df.client.fillna("") != "").all() and "Nie" not in set(df.client)
+    assert (df.ldm <= 15.6).all() and (df.weight_t <= 28).all()                                   # żadnego „24 LDM / 13,6 t” z zamienionych kolumn
+    le_meux = df[(df.client == '"Grupa Transportowa" sp. z o.o.') & (df.end_city == "Le Meux")]
+    assert len(le_meux) == 1 and "×8 w danych" in le_meux.iloc[0].defaults_used                  # to samo ogłoszenie 8 razy = jedno zlecenie
+    big = df[df.client == "Tovar-Log sp. z o.o."]
+    assert len(big) == 2 and (big.status == "Za duże dla naczepy").all() and (big.weight_t > 26).all()      # 27,6 t nie mieści się w 26 t
+    assert int(df.price_eur.notna().sum()) == 6 and df[df.client == "YCL sp. z o.o."].iloc[0].price_eur == 2200.0
+
+
+def test_streamlit_and_react_simulators_agree_on_the_timocom_paste(tmp_path, monkeypatch):
+    """Ten sam tekst z giełdy w Symulatorze Streamlit i w Symulatorze React (SimService): te same zlecenia, te same powody odrzuceń i te same warianty z tym samym zyskiem."""
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from ltl import sim_service
+    from ltl.ingest import parse_sources_report
+    from ltl.storage import Store
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    monkeypatch.setenv("VALHALLA_URL", "http://127.0.0.1:9")                                       # brak silnika tras: oba interfejsy liczą ranking szacunkowo i szybko
+    import streamlit as st
+    st.cache_resource.clear()                                                                      # baza i geokoder z poprzednich testów (st.cache_resource żyje w procesie)
+    st.cache_data.clear()
+    txt = (Path(__file__).parent / "data" / "timocom_wklejka_85.txt").read_text(encoding="utf-8")
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=300)
+    at.query_params["w"] = "agree1234567"
+    at.run()
+    at.checkbox(key="opt_online").uncheck()
+    at.text_area(key="raw_text").set_value(txt)
+    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    st_orders = at.session_state["current_orders"]
+    df, _ = parse_sources_report([("Wklejony tekst", txt)], keep_fx=True, t_per_ldm=1.75, max_ldm=15.6, max_weight_t=26)
+    assert len(st_orders) == len(df) == 56 and list(st_orders["id"]) == list(df["id"])          # to samo wczytanie
+    svc = sim_service.SimService(Store(str(tmp_path / "t.db")), "http://127.0.0.1:9")
+    an = svc.analyze(None, sim_service.frame_to_rows(df), online=False)
+    assert an["summary"]["used"] == 7 and an["summary"]["excluded"] == 49
+    res = svc.search(an["analysis_id"])
+    got = {k: [("+".join(sorted(v["order_ids"])), round(v["profit"])) for v in res[k]["variants"]] for k in ("ltl", "ftl")}
+    want_ftl = [("+".join(sorted(r.variant.order_ids)), round(r.ev["profit"])) for r in at.session_state["ranked_ftl"]["ranked"]]
+    assert got["ftl"] == want_ftl and got["ftl"] and got["ltl"] == []
