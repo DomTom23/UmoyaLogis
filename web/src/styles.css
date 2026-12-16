@@ -542,3 +542,4 @@ table.archive-grid { border-collapse: separate; border-spacing: 0; min-width: 10
 .to-sim-dialog { width: min(640px, 94vw); } .radio-cards { display: grid; gap: 8px; margin: 10px 0; }
 .radio-card { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; cursor: pointer; } .radio-card.on { border-color: var(--blue); background: var(--blue-soft); }
 .radio-card input { margin-top: 3px; width: auto; }
+.mini input[type=checkbox] { width: auto; vertical-align: middle; } .fixed-cell { min-width: 150px; }
