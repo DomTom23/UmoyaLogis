@@ -508,3 +508,23 @@ table.archive-grid { border-collapse: separate; border-spacing: 0; min-width: 10
 .drivers-add { display: flex; gap: 8px; margin: 10px 0; } .drivers-add input { flex: 1; }
 .drivers-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 44vh; overflow: auto; }
 .drivers-list li { display: flex; justify-content: space-between; align-items: center; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+
+/* ---- Symulator (React): parytet ze Streamlitem - filtry rankingu, edycja wariantu, punkty posiadane, krok po kroku */
+.alert.bad { background: #fdecec; color: #991b1b; border: 1px solid #f1a3a3; }
+.best-banner { background: #eef2ff; border: 1px solid #8fa5ee; border-radius: 8px; padding: 10px 14px; margin: 8px 0; } .best-banner .big { font-weight: 700; font-size: 15px; }
+.sim-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 4px 14px; padding: 0 14px 6px; align-items: start; }
+.sim-filters .field { margin: 4px 0; }
+.multi-pick .chips, .editor-add .chip-add { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip-add { display: inline-flex; align-items: center; gap: 4px; background: var(--blue-soft); color: var(--blue); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+.chip-add .link-btn { color: inherit; font-size: 14px; line-height: 1; padding: 0 2px; }
+.recompute-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 8px 0; } .recompute-row .alert { margin: 0; flex: 1; min-width: 260px; }
+.removed-box > summary { cursor: pointer; font-weight: 600; } .restore-group { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin: 8px 0; }
+.variant-editor { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; } .editor-add { align-items: flex-end; } .editor-add .field { min-width: 280px; margin: 0; }
+.remove-box { margin-top: 8px; } .remove-box > summary { cursor: pointer; font-weight: 600; padding: 6px 0; } .remove-list { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 6px 0 10px; }
+.map-actions { align-items: center; margin-top: 6px; }
+.tabs.sub { margin: 4px 0 10px; gap: 18px; }
+.steps td, .steps th { white-space: nowrap; } .steps td:nth-child(n+5) { white-space: normal; }
+.ranking .route-col { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-chip { background: #f1f4f8; border: 1px solid #e4e8ef; border-radius: 4px; padding: 1px 6px; margin-right: 4px; font-size: 12px; }
+.trace { margin: 6px 0 0 18px; padding: 0; } .trace li { margin: 2px 0; }
+.owned input { min-width: 70px; } .owned td:first-child input { min-width: 130px; }

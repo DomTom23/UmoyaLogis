@@ -71,6 +71,39 @@ class SearchBody(BaseModel):
     start_at: str | None = None
     banned: list[str] = Field([], max_length=1000)
     points: list[dict] = Field([], max_length=100)
+    owned: list[dict] = Field([], max_length=100)                      # zlecenia posiadane (obowiązkowe)
+    fixed: list[str] = Field([], max_length=1000)                      # przypięte zlecenia (obowiązkowe po „Ponów obliczenia”)
+    manual: list[dict] = Field([], max_length=200)                     # ręcznie zmienione warianty {"kind", "ids"}
+
+
+class DetailBody(BaseModel):
+    kind: str = Field(pattern="^(ltl|ftl)$")
+    key: str = Field(max_length=4000)
+    vias: list[dict] = Field([], max_length=60)
+    event: dict | None = None
+    recalc: bool = False
+
+
+class EditVariantBody(BaseModel):
+    kind: str = Field(pattern="^(ltl|ftl)$")
+    key: str = Field(max_length=4000)
+    ids: list[str] = Field(max_length=100)
+
+
+class PostalBody(BaseModel):
+    country: str = Field(max_length=2)
+    postal: str = Field(max_length=20)
+    city: str = Field("", max_length=100)
+    online: bool = True
+
+
+class RankingSaveBody(BaseModel):
+    analysis_id: str
+    kind: str = Field(pattern="^(ltl|ftl)$")
+    keys: list[str] = Field(max_length=1000)
+    name: str = Field(max_length=200)
+    overwrite: bool = False
+    firm: bool = False
 
 
 class WorkspaceBody(BaseModel):
@@ -177,9 +210,61 @@ def make_router(auth, get_store) -> APIRouter:
     @router.post("/search")
     def search(b: SearchBody, user: dict | None = Depends(auth)):
         try:
-            return fast_json(sim().search(b.analysis_id, fmt_of(b.format, user), b.origin, b.start_at, b.banned, b.points))
+            return fast_json(sim().search(b.analysis_id, fmt_of(b.format, user), b.origin, b.start_at, b.banned, b.points,
+                                          owned=b.owned, fixed=b.fixed, manual=b.manual))
         except AnalysisGone as e:
             gone(e)
+
+    @router.post("/analysis/{aid}/detail")
+    def variant_detail(aid: str, b: DetailBody):
+        try:
+            return fast_json(sim().variant_detail(aid, b.kind, b.key, b.vias, b.event, b.recalc))
+        except AnalysisGone as e:
+            gone(e)
+        except ValueError as e:
+            raise HTTPException(400, {"code": "route", "message": str(e)})
+
+    @router.post("/analysis/{aid}/variant")
+    def edit_variant(aid: str, b: EditVariantBody):
+        try:
+            return fast_json(sim().edit_variant(aid, b.kind, b.key, b.ids))
+        except AnalysisGone as e:
+            gone(e)
+
+    @router.post("/geo/check")
+    def check_postal(b: PostalBody):
+        return fast_json(sim().check_postal(b.country, b.postal, b.city, b.online))
+
+    @router.get("/geo/status")
+    def postal_status(online: bool = True):
+        return fast_json(sim().postal_status(online))
+
+    @router.get("/rankings")
+    def rankings():
+        return {"rankings": sim().list_rankings()}
+
+    @router.post("/rankings")
+    def save_ranking(b: RankingSaveBody):
+        try:
+            name = sim().save_ranking(b.analysis_id, b.kind, b.keys, b.name, b.overwrite, b.firm)
+        except AnalysisGone as e:
+            gone(e)
+        except NameExists:
+            raise HTTPException(409, {"code": "exists", "message": f"Ranking „{b.name.strip()}” już istnieje - zaznacz „Nadpisz” albo zmień nazwę."})
+        except InvalidName as e:
+            raise HTTPException(400, {"code": "name", "message": str(e)})
+        return {"name": name, "rankings": sim().list_rankings()}
+
+    @router.get("/rankings/{name}")
+    def load_ranking(name: str):
+        try:
+            return fast_json(sim().load_ranking(name))
+        except KeyError:
+            raise HTTPException(404, {"code": "missing", "message": f"Nie znaleziono rankingu „{name}”."})
+
+    @router.delete("/rankings/{name}")
+    def delete_ranking(name: str):
+        return {"deleted": sim().delete_ranking(name), "rankings": sim().list_rankings()}
 
     @router.get("/analysis/{aid}/map")
     def variant_map(aid: str, kind: str, key: str):

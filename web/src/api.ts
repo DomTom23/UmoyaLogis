@@ -1,5 +1,5 @@
 import type { Account, ArchiveData, CompareData, Config, LdmRecalc, MapData, ParsedOffer, PoolOrder, RegistrationMode, RegistrationSettings, RouteBrief, RouteSheet, RouteStatus, SavedView, Scope, SessionInfo, StopsData, SuggestResult, TableView, Vehicle } from "./types";
-import type { AnalyzeResult, Ghost, HistoryFilter, HistoryResult, Origin, ParseResult, PointRow, Rule, SavedTable, SearchResult, SimMapData, SimOrder, SimSettings, TextSource, Workspace } from "./sim/types";
+import type { AnalyzeResult, Ghost, HistoryFilter, HistoryResult, ManualVariant, Origin, OwnedRow, ParseResult, PointRow, PostalCheck, Ranking, Rule, SavedRanking, SavedTable, SearchResult, SimMapData, SimOrder, SimSettings, TextSource, Via, VariantDetail, Workspace } from "./sim/types";
 
 export class ApiError extends Error {
   constructor(public status: number, public data: any) {
@@ -147,8 +147,22 @@ export const simApi = {
     req<ParseResult>("POST", "/api/sim/parse", b),
   analyze: (fmt: string | undefined, orders: SimOrder[], online: boolean, removed: string[]) =>
     req<AnalyzeResult>("POST", "/api/sim/analyze", { format: fmt, orders, online, removed }),
-  search: (fmt: string | undefined, analysisId: string, origin: Origin | null, startAt: string | null, banned: string[], points: PointRow[]) =>
-    req<SearchResult>("POST", "/api/sim/search", { format: fmt, analysis_id: analysisId, origin, start_at: startAt, banned, points }),
+  search: (fmt: string | undefined, analysisId: string, origin: Origin | null, startAt: string | null, banned: string[], points: PointRow[],
+           owned: OwnedRow[] = [], fixed: string[] = [], manual: ManualVariant[] = []) =>
+    req<SearchResult>("POST", "/api/sim/search", { format: fmt, analysis_id: analysisId, origin, start_at: startAt, banned, points, owned, fixed, manual }),
+  /** Szczegóły wariantu (trasa z punktami pośrednimi, koszty, krok po kroku); ``event`` = zmiana punktów pośrednich z mapy, ``recalc`` = trasa od nowa. */
+  detail: (aid: string, kind: string, key: string, vias: Via[], event?: { action: string; leg?: number; id?: number; lat?: number; lon?: number }, recalc = false) =>
+    req<VariantDetail>("POST", `/api/sim/analysis/${aid}/detail`, { kind, key, vias, event: event ?? null, recalc }),
+  /** Zmiana składu wariantu w miejscu (lista nowych zleceń); odpowiedź ma ``error``, gdy nie da się ułożyć trasy. */
+  editVariant: (aid: string, kind: string, key: string, ids: string[]) =>
+    req<{ ranking?: Ranking; key?: string; ids?: string[]; error?: string }>("POST", `/api/sim/analysis/${aid}/variant`, { kind, key, ids }),
+  checkPostal: (country: string, postal: string, city: string, online: boolean) => req<PostalCheck>("POST", "/api/sim/geo/check", { country, postal, city, online }),
+  postalStatus: (online: boolean) => req<{ db: PostalCheck["db"]; cache_report: PostalCheck["cache_report"] }>("GET", "/api/sim/geo/status" + q({ online: String(online) })),
+  rankings: () => req<{ rankings: SavedRanking[] }>("GET", "/api/sim/rankings"),
+  saveRanking: (b: { analysis_id: string; kind: string; keys: string[]; name: string; overwrite: boolean; firm: boolean }) =>
+    req<{ name: string; rankings: SavedRanking[] }>("POST", "/api/sim/rankings", b),
+  loadRanking: (name: string) => req<{ columns: string[]; rows: Record<string, string | number | null>[] }>("GET", `/api/sim/rankings/${encodeURIComponent(name)}`),
+  deleteRanking: (name: string) => req<{ deleted: boolean; rankings: SavedRanking[] }>("DELETE", `/api/sim/rankings/${encodeURIComponent(name)}`),
   ghosts: (aid: string, kind: string, key: string) => req<{ ghosts: Ghost[] }>("GET", `/api/sim/analysis/${aid}/ghosts` + q({ kind, key })),
   workspace: (fmt?: string) => req<Partial<Workspace>>("GET", "/api/sim/workspace" + q({ fmt })),
   saveWorkspace: (fmt: string | undefined, data: Workspace) => req<{ rev: string }>("PUT", "/api/sim/workspace", { format: fmt, data }),
