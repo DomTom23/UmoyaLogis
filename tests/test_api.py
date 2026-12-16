@@ -303,7 +303,7 @@ def test_export_xlsx_layout_and_views(client):
     ws = wb["Trasy i zlecenia"]
     header = [c_.value for c_ in ws[1]]
     from ltl.route_sheet import COLUMNS
-    assert header == COLUMNS and len(header) == 27
+    assert header == COLUMNS and len(header) == 28
     assert ws.cell(row=2, column=1).value.startswith("TR-") and ws.cell(row=3, column=1).value.endswith("-01")
     assert ws.cell(row=2, column=1).font.bold and not ws.cell(row=3, column=1).font.bold          # wiersz trasy pogrubiony
     col = {name: i for i, name in enumerate(header, start=1)}
@@ -1404,3 +1404,48 @@ def test_pool_orders_are_editable_in_the_table_and_saved_in_the_simulator_too(si
     assert c.patch("/api/pool/orders/A1", json={"expect": new_expect, "fields": {"nieznane": 1}}).status_code == 400
     assert c.patch("/api/pool/orders/A1", json={"expect": expect, "fields": {"client": "Stare kody"}}).status_code == 400       # kody się zmieniły: to już inne zlecenie
     assert c.patch("/api/pool/orders/ZZ", json={"expect": expect, "fields": {"client": "X"}}).status_code == 400
+
+
+# ------------------------------------------------------------------ kierowca trasy (lista rozwijana) i jedna dniówka, gdy trasy auta stykają się tego samego dnia
+def _second_route_plan(start_day="2026-12-03", unload="2026-12-05"):
+    p = w.new_plan()
+    p["start_at"] = f"{start_day}T06:00:00"
+    p["orders"].append(w.clean_order({
+        "id": "N0", "client": "Klient", "start_country": "DE", "start_postal": "10115", "end_country": "FR", "end_postal": "75001", "ldm": 4, "weight_t": 6,
+        "price_eur": 1200, "distance_km": 1000, "start_lat": 52.5, "start_lon": 13.4, "end_lat": 48.86, "end_lon": 2.35,
+        "load_date": start_day, "unload_date": unload}))
+    p["stops"] += [{"kind": "L", "order_id": "N0"}, {"kind": "U", "order_id": "N0"}]
+    return p
+
+
+def test_driver_day_is_charged_once_when_routes_meet_on_the_same_day_and_drivers_are_chosen_per_route(client):
+    c, store, vid = client
+    day = 300.0                                                                                           # s_day (domyślna dniówka kierowcy)
+    rid2, _ = store.create_route("group", "", vid, _second_route_plan("2026-12-03"), by="Jan")           # pierwsza trasa kończy się 03.12, ta zaczyna się 03.12
+    r1, r2 = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]
+    assert r1["cost"].get("shared_day_credit") in (None, 0)
+    assert r2["cost"]["shared_day_credit"] == day                                                        # jedna dniówka kierowcy (s_day) mniej
+    assert abs(r2["cost"]["labor"] + day - r2["cost"]["days"] * day) < 0.01 and abs(r2["cost"]["profit"] - (r2["row"]["Łącznie (€)"] - r2["cost"]["total"])) < 0.01
+    assert r2["row"]["Koszt razem (€)"] == round(r2["cost"]["total"], 2)                                  # arkusz pokazuje koszt już po uldze
+    # inny dzień: pełny koszt pracy
+    store.create_route("group", "", vid, _second_route_plan("2026-12-04", "2026-12-06"), by="Jan")
+    r3 = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][2]
+    assert r3["cost"].get("shared_day_credit") in (None, 0) and abs(r3["cost"]["labor"] - r3["cost"]["days"] * day) < 0.01
+    # kierowcy: lista, wybór na trasie, dwóch różnych = dwie dniówki, ten sam (bez względu na wielkość liter) = jedna
+    assert c.get("/api/drivers").json()["drivers"] == [] and c.get("/api/config").json()["drivers"] == []
+    assert c.put(f"/api/routes/{r1['route_id']}/driver", json={"driver": "Jan Kowalski"}).json()["driver"] == "Jan Kowalski"
+    assert c.put(f"/api/routes/{rid2}/driver", json={"driver": "Adam Nowak"}).status_code == 200
+    assert [d["name"] for d in c.get("/api/drivers").json()["drivers"]] == ["Adam Nowak", "Jan Kowalski"] and c.get("/api/config").json()["drivers"] == ["Adam Nowak", "Jan Kowalski"]
+    r1, r2, _ = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"]
+    assert r1["driver"] == "Jan Kowalski" and r1["row"]["Kierowca"] == "Jan Kowalski" and r2["driver"] == "Adam Nowak"
+    assert r2["cost"].get("shared_day_credit") in (None, 0) and abs(r2["cost"]["labor"] - r2["cost"]["days"] * day) < 0.01          # dwóch kierowców: bez ulgi
+    c.put(f"/api/routes/{rid2}/driver", json={"driver": "jan  kowalski"})
+    r2 = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][1]
+    assert r2["driver"] == "jan kowalski" and r2["cost"]["shared_day_credit"] == day                       # ten sam kierowca (spacje i wielkość liter bez znaczenia): ulga wraca
+    assert [d["name"] for d in c.get("/api/drivers").json()["drivers"]] == ["Adam Nowak", "Jan Kowalski"]     # nazwa z innej wielkości liter nie tworzy duplikatu
+    # usunięcie z listy nie kasuje kierowcy na trasie; pusty wybór = brak kierowcy
+    adam = next(d["id"] for d in c.get("/api/drivers").json()["drivers"] if d["name"] == "Adam Nowak")
+    assert [d["name"] for d in c.delete(f"/api/drivers/{adam}").json()["drivers"]] == ["Jan Kowalski"]
+    assert c.put(f"/api/routes/{rid2}/driver", json={"driver": ""}).json()["driver"] == "" and store.get_route(rid2)["driver"] == ""
+    assert c.put("/api/routes/9999/driver", json={"driver": "X"}).status_code in (403, 404)
+    assert c.post("/api/drivers", json={"name": "   "}).status_code == 422

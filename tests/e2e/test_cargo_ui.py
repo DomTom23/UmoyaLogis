@@ -96,6 +96,10 @@ def test_simulator_marks_heavy_orders_and_profit_column_is_red_only_when_negativ
     assert profit_bg != first.locator("td").nth(4).evaluate("e => getComputedStyle(e).backgroundColor") and profit_bg != RED_BG
     assert page.locator(".ranking td.profit-col.neg").count() == 0 and page.locator(".ranking td.neg").count() == 0
     assert page.locator(".sim-detail .kpi.profit b.neg").count() == 0
+    # dodatni zysk jest zielony (kolumna „Zysk” i „Zysk/dzień”)
+    green = first.locator("td.profit-col.pos")
+    assert green.count() == 1 and green.evaluate("e => getComputedStyle(e).backgroundColor") in ("rgb(227, 245, 231)", "rgb(196, 232, 205)", "rgb(213, 239, 219)")
+    assert green.evaluate("e => getComputedStyle(e).color") == "rgb(21, 128, 61)" and first.locator("td.pos").count() >= 2
 
 
 def test_all_loss_variants_are_red_in_the_profit_column(make_stack, page):

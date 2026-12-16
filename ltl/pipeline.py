@@ -5,6 +5,8 @@ kwalifikacja i duplikaty byłyby liczone od nowa mimo niezmienionych danych.
 """
 from __future__ import annotations
 
+import re
+
 import pandas as pd
 
 from .cargo import CargoRules, apply_cargo_rules
@@ -23,6 +25,22 @@ def mark_duplicates(orders: pd.DataFrame, dup_of: dict) -> pd.DataFrame:
         orders["exclusion"] = [(f"{e}, " if e else "") + f"duplikat {dup_of[i]}" if i in dup_of else e
                                for i, e in zip(orders.index, orders["exclusion"])]
     return orders
+
+
+_DUP_ID_RE = re.compile(r"duplikat ([^\s,]+)")
+
+
+def add_dup_sources(orders: pd.DataFrame) -> pd.DataFrame:
+    """Kolumna ``dup_also``: przy ofercie, która ZOSTAŁA, wypisuje oferty wykluczone jako jej duplikaty razem ze źródłem (np. „Trans.eu T45”) - widać, że ta sama
+    oferta jest też na drugiej giełdzie (np. wygrywa Timocom, a Trans.eu jest duplikatem). Pusta, gdy oferta nie ma duplikatów. Niczego nie wyklucza."""
+    src = dict(zip(orders["id"], orders["source"])) if "source" in orders.columns else {}
+    also: dict[str, list[str]] = {}
+    for oid, why in zip(orders["id"], orders["exclusion"]):
+        for m in _DUP_ID_RE.finditer(str(why or "")):
+            also.setdefault(m.group(1), []).append(f"{src.get(oid, '')} {oid}".strip())
+    out = orders.copy()
+    out["dup_also"] = [", ".join(dict.fromkeys(also.get(i, []))) for i in out["id"]]
+    return out
 
 
 def dup_priority(orders: pd.DataFrame) -> pd.Series:
@@ -110,4 +128,6 @@ def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet
         use = orders["exclusion"] == ""
     orders["profit_single_eur"] = [round(profit(p, d, 2, cost)["profit"], 0) if (pd.notna(p) and pd.notna(d)) else None
                                    for p, d in zip(orders["price_used_eur"], dist_used)]
+    if cargo is not None:                                   # (tak samo jak ostrzeżenia o jakości danych: bez ``cargo`` tabela jest identyczna jak we wzorcu ``ref_analysis``)
+        orders = add_dup_sources(orders)                    # „też na”: duplikaty z drugiej giełdy przy ofercie, która została
     return orders, use, geo_stats

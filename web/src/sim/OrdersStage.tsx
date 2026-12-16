@@ -219,7 +219,8 @@ export function OrdersStage({ result, loading, removed, source, fxNotice, tpl, o
             <tbody>
               {rows.slice(0, limit).map((o) => (
                 <tr key={o.id} className={o.exclusion ? "excluded" : ""}>
-                  <td className="strong">{o.id}{o.load_type === "FTL" && <span className="badge ftl">FTL</span>}</td>
+                  <td className="strong">{o.id}{o.load_type === "FTL" && <span className="badge ftl">FTL</span>}
+                    {o.dup_also && <div className="dup-also" title="Ta sama oferta jest też na drugiej giełdzie; wykluczono ją jako duplikat (powód widać w jej wierszu), żeby przychód nie liczył się dwa razy.">też: {o.dup_also}</div>}</td>
                   <td><TextCell value={o.client ?? ""} label={`Zleceniodawca ${o.id}`} onCommit={(v) => onEdit(o.id, "client", v)} /></td>
                   <td><PlaceEditor label={`Załadunek ${o.id}`} value={{ country: o.start_country, postal: o.start_postal, city: o.start_city ?? "" }}
                                    onSave={(p) => onEditMany(o.id, { start_country: p.country, start_postal: p.postal, start_city: p.city })}>{place(o.start_country, o.start_postal, o.start_city)}</PlaceEditor></td>

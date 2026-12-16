@@ -11,7 +11,7 @@ import json
 import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -130,6 +130,13 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS idx_history_client ON offer_history(client);
                 CREATE INDEX IF NOT EXISTS idx_history_seen ON offer_history(first_seen_at);
+                -- kierowcy do wyboru z listy rozwijanej na trasie (``routes.driver`` trzyma nazwę, więc usunięcie z listy nie kasuje historii)
+                CREATE TABLE IF NOT EXISTS drivers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS vehicles (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT NOT NULL UNIQUE,
@@ -291,13 +298,20 @@ class Store:
 
             have = {r[1] for r in c.execute("PRAGMA table_info(routes)")}                      # status trasy: robocza / w trakcie / zakończona
             for col, ddl in (("status", "TEXT NOT NULL DEFAULT 'draft'"), ("started_at", "TEXT"), ("finished_at", "TEXT"),
-                             ("finished_by", "TEXT NOT NULL DEFAULT ''")):
+                             ("finished_by", "TEXT NOT NULL DEFAULT ''"), ("driver", "TEXT NOT NULL DEFAULT ''")):
                 if col not in have:
                     try:
                         c.execute(f"ALTER TABLE routes ADD COLUMN {col} {ddl}")
                     except sqlite3.OperationalError as e:                    # drugi proces (Streamlit i API startują razem) zdążył pierwszy
                         if "duplicate column" not in str(e).lower():
                             raise
+
+            if "driver" not in {r[1] for r in c.execute("PRAGMA table_info(archive_routes)")}:       # kierowca trasy zapisany w archiwum
+                try:
+                    c.execute("ALTER TABLE archive_routes ADD COLUMN driver TEXT NOT NULL DEFAULT ''")
+                except sqlite3.OperationalError as e:
+                    if "duplicate column" not in str(e).lower():
+                        raise
 
         self._migrate_plans_to_routes()
         self._migrate_vehicle_limits()
@@ -738,6 +752,12 @@ class Store:
                       (f"sim_ws:{key}", payload))
         return rev
 
+    def prune_sim_workspaces(self, prefix: str, max_age_days: int = 14) -> int:
+        """Usuwa stany robocze Symulatora (Streamlit, klucze ``prefix...``) nieruszane od ``max_age_days`` dni (każda karta przeglądarki ma własny)."""
+        cutoff = (datetime.now() - timedelta(days=max_age_days)).isoformat(timespec="seconds")
+        with self._conn() as c:
+            return c.execute("DELETE FROM meta WHERE key LIKE ? AND json_extract(value, '$.saved_at') < ?", (f"sim_ws:{prefix}%", cutoff)).rowcount
+
     def delete_sim_workspace(self, key: str) -> None:
         with self._conn() as c:
             c.execute("DELETE FROM meta WHERE key=?", (f"sim_ws:{key}",))
@@ -748,21 +768,52 @@ class Store:
         (koniec poprzedniej). ``status`` zawęża do jednego statusu."""
         owner = owner if scope == "personal" else ""
         with self._conn() as c:
-            rows = c.execute("SELECT id, code, seq, active_variant_id, note, created_at, status, started_at, finished_at, finished_by FROM routes "
+            rows = c.execute("SELECT id, code, seq, active_variant_id, note, created_at, status, started_at, finished_at, finished_by, driver FROM routes "
                              "WHERE scope=? AND owner=? AND vehicle_id=?" + (" AND status=?" if status else "") + f" ORDER BY {CHAIN_ORDER}",
                              (scope, owner, int(vehicle_id)) + ((status,) if status else ())).fetchall()
         return [{"id": r[0], "code": r[1], "seq": r[2], "active_variant_id": r[3], "note": r[4], "created_at": r[5], "status": r[6],
-                 "started_at": r[7], "finished_at": r[8], "finished_by": r[9] or ""} for r in rows]
+                 "started_at": r[7], "finished_at": r[8], "finished_by": r[9] or "", "driver": r[10] or ""} for r in rows]
 
     def get_route(self, route_id: int) -> dict | None:
         """Jedna trasa (z zakresem i pojazdem) albo None."""
         with self._conn() as c:
-            r = c.execute("SELECT id, scope, owner, vehicle_id, code, seq, active_variant_id, note, created_at, status, started_at, finished_at, finished_by "
+            r = c.execute("SELECT id, scope, owner, vehicle_id, code, seq, active_variant_id, note, created_at, status, started_at, finished_at, finished_by, driver "
                           "FROM routes WHERE id=?", (int(route_id),)).fetchone()
         if r is None:
             return None
         return {"id": r[0], "scope": r[1], "owner": r[2], "vehicle_id": r[3], "code": r[4], "seq": r[5], "active_variant_id": r[6], "note": r[7],
-                "created_at": r[8], "status": r[9], "started_at": r[10], "finished_at": r[11], "finished_by": r[12] or ""}
+                "created_at": r[8], "status": r[9], "started_at": r[10], "finished_at": r[11], "finished_by": r[12] or "", "driver": r[13] or ""}
+
+    # ------------------------------------------------------------ kierowcy
+    def list_drivers(self, active_only: bool = True) -> list[dict]:
+        with self._conn() as c:
+            rows = c.execute("SELECT id, name, active FROM drivers" + (" WHERE active=1" if active_only else "") + " ORDER BY name COLLATE NOCASE").fetchall()
+        return [{"id": r[0], "name": r[1], "active": bool(r[2])} for r in rows]
+
+    def add_driver(self, name: str) -> dict:
+        """Dodaje kierowcę do listy (ta sama nazwa bez względu na wielkość liter = ten sam kierowca; usunięty wraca na listę)."""
+        name = " ".join(str(name or "").split())
+        if not name or len(name) > 60:
+            raise ValueError("Podaj imię i nazwisko kierowcy (do 60 znaków).")
+        with self._conn() as c:
+            c.execute("INSERT INTO drivers (name, active, created_at) VALUES (?, 1, ?) ON CONFLICT(name) DO UPDATE SET active=1",
+                      (name, datetime.now().isoformat(timespec="seconds")))
+            r = c.execute("SELECT id, name, active FROM drivers WHERE name=?", (name,)).fetchone()
+        return {"id": r[0], "name": r[1], "active": bool(r[2])}
+
+    def remove_driver(self, driver_id: int) -> bool:
+        """Zdejmuje kierowcę z listy wyboru; trasy, na których był wybrany, zachowują jego nazwę."""
+        with self._conn() as c:
+            return c.execute("UPDATE drivers SET active=0 WHERE id=?", (int(driver_id),)).rowcount > 0
+
+    def set_route_driver(self, route_id: int, name: str) -> bool:
+        """Kierowca trasy (puste = nie wybrano). Zmienia też wpis w archiwum, gdy trasa jest zakończona (kierowcę wolno poprawić po zakończeniu)."""
+        name = " ".join(str(name or "").split())[:60]
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            n = c.execute("UPDATE routes SET driver=?, updated_at=? WHERE id=?", (name, datetime.now().isoformat(timespec="seconds"), int(route_id))).rowcount
+            c.execute("UPDATE archive_routes SET driver=? WHERE route_id=?", (name, int(route_id)))
+        return n > 0
 
     def create_route(self, scope: str, owner: str, vehicle_id: int, data: dict | None = None, by: str = "") -> tuple[int, int]:
         """Nowa trasa pojazdu z pierwszym wariantem. -> (id trasy, id wariantu)."""
@@ -960,7 +1011,7 @@ class Store:
                           "finished_at", "finished_by", "start_date", "end_date", "from_place", "to_place", "n_orders", "n_cancelled", "days", "km",
                           "loaded_km", "empty_km", "drive_h", "freight_eur", "extra_eur", "revenue_eur", "cost_eur", "fuel_eur", "tolls_eur",
                           "labor_eur", "fees_eur", "idle_eur", "profit_eur", "margin_pct", "profit_per_km", "profit_per_day", "peak_ldm",
-                          "peak_weight_t", "max_ldm", "max_weight_t", "evaluated", "routing_ok", "in_windows", "late_h")
+                          "peak_weight_t", "max_ldm", "max_weight_t", "evaluated", "routing_ok", "in_windows", "late_h", "driver")
     ARCHIVE_ORDER_COLS = ("pos", "order_code", "order_id", "client", "dispatcher", "from_country", "from_postal", "from_city", "to_country", "to_postal",
                           "to_city", "load_date", "unload_date", "ldm", "weight_t", "km", "price_eur", "extra_eur", "total_eur", "cancelled", "estimated",
                           "cost_eur", "fuel_eur", "tolls_eur", "fees_eur", "margin_eur", "margin_per_km", "rate_per_km", "pay_status", "pay_term_days",

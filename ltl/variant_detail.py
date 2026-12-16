@@ -132,6 +132,7 @@ def order_table(variant: Variant, orders: pd.DataFrame, estimated: set | None = 
             "EUR/LDM": round(float(price) / ldm, 1) if ldm > 0 else None,
             "t/LDM": round(weight / ldm, 2) if ldm > 0 else None,
             "Cena z": "szacunek" if oid in estimated else "oferty",
+            "Też na": o.get("dup_also") or "—",
             "🟢▲ Załadunek": f"{a} · {_fmt_date(o['load_date']) or '—'}",
             "🔴▼ Rozładunek": f"{b} · {_fmt_date(o['unload_date']) or '—'}",
         })

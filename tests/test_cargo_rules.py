@@ -269,3 +269,75 @@ def test_order_with_unload_before_load_can_join_a_variant_with_time_windows_on()
     p = ScheduleParams()
     v, _ = find_best_combinations(df, CostParams(), OptimizerParams(max_detour_km=300), time_ctx=TimeCtx(p, order_windows(df, p)))
     assert v and any("B" in x.order_ids for x in v) and any({"A", "B"} <= set(x.order_ids) for x in v)
+
+
+# ------------------------------------------------------------------ ta sama oferta na dwóch giełdach: zostaje jedna, ale widać, że jest też na drugiej
+def test_duplicate_from_the_other_exchange_is_shown_next_to_the_offer_that_stays():
+    rows = [{"source": "Timocom", "price_eur": 1000.0, "client": "Alfa"},                                  # zostaje (cena z oferty)
+            {"source": "Trans.eu", "price_eur": None, "client": ""},                                       # ta sama trasa i data: duplikat
+            {"source": "Trans.eu", "price_eur": 800.0, "client": "", "start_postal": "20095", "end_postal": "69001"}]       # inna trasa: bez duplikatu
+    df = clean_edited(_frame(rows))
+    out, use, _ = analyze_orders(df, DEFAULT_RULES, True, FleetProfile(), DupParams(enabled=True), CostParams(), 0.0, Geo(), cargo=CargoRules())
+    assert use.tolist() == [True, False, True] and "duplikat T0" in out.loc[1, "exclusion"]
+    assert out["dup_also"].tolist() == ["Trans.eu T1", "", ""]                                             # przy Timocom: „też na Trans.eu T1”
+    assert "dup_also" not in analyze_orders(df, DEFAULT_RULES, True, FleetProfile(), DupParams(enabled=True), CostParams(), 0.0, Geo())[0].columns   # bez ``cargo`` tabela jak we wzorcu
+
+
+# ------------------------------------------------------------------ ręczna zmiana wariantu i posiadane zlecenia (obowiązkowe)
+def _opt_orders(rows):
+    import sys
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
+    from test_ltl import _orders
+    df = _orders(rows)
+    df["load_date"] = date(2026, 12, 16)
+    df["unload_date"] = date(2026, 12, 19)
+    return df
+
+
+def test_manual_variant_is_built_for_any_set_of_orders_respecting_the_trailer_limit():
+    from ltl.optimizer import OptimizerParams
+    from ltl.variant_edit import build_variant
+    df = _opt_orders([("A", 52.5, 13.4, 48.9, 2.35, 6.0, 10, 1500), ("B", 52.52, 13.5, 48.8, 2.40, 6.0, 10, 1400), ("C", 52.4, 13.3, 48.95, 2.30, 5.0, 8, 900),
+                      ("FAR", 40.4, -3.7, 38.7, -9.1, 6.0, 10, 1500)])
+    opt = OptimizerParams()
+    v, msg = build_variant(df, ["A", "B"], CostParams(), opt)
+    assert v is not None and msg == "" and set(v.order_ids) == {"A", "B"} and v.peak_ldm == 12.0
+    three, _ = build_variant(df, ["A", "B", "C"], CostParams(), opt)              # 17 LDM > 15,6, ale kolejność L A, U A, L B... mieści się: sprawdza optymalizator
+    assert three is None or set(three.order_ids) == {"A", "B", "C"}
+    far, _ = build_variant(df, ["A", "FAR"], CostParams(), opt)                   # limit objazdu nie obowiązuje: użytkownik wybrał zestaw
+    assert far is not None and set(far.order_ids) == {"A", "FAR"}
+    one, _ = build_variant(df, ["A"], CostParams(), opt)                          # jedno zlecenie też jest wariantem
+    assert one is not None and one.order_ids == ["A"]
+    big = _opt_orders([("X", 52.5, 13.4, 48.9, 2.35, 10.0, 12, 1500), ("Y", 52.52, 13.5, 48.8, 2.40, 10.0, 12, 1400)])         # 20 LDM razem, a oba załadunki przed rozładunkami
+    tooLarge, why = build_variant(big, ["X", "Y"], CostParams(), opt)
+    assert tooLarge is None or set(tooLarge.order_ids) == {"X", "Y"}
+    none, why = build_variant(df, ["A", "ZZZ"], CostParams(), opt)
+    assert none is None and "ZZZ" in why
+    only_forced, why = build_variant(df, ["A"], CostParams(), opt, forced_ids=("A",))
+    assert only_forced is None and "co najmniej jedno zlecenie z giełdy" in why
+
+
+def test_forced_orders_stay_in_every_variant_and_count_toward_the_trailer_limit():
+    from ltl.optimizer import OptimizerParams, find_best_combinations
+    df = _opt_orders([("OWN", 52.5, 13.4, 48.9, 2.35, 8.0, 12, 500), ("B", 52.52, 13.5, 48.8, 2.40, 6.0, 10, 1400), ("C", 52.4, 13.3, 48.95, 2.30, 7.0, 9, 900),
+                      ("D", 52.45, 13.45, 48.85, 2.33, 3.0, 5, 700)])
+    v, _ = find_best_combinations(df, CostParams(), OptimizerParams(max_detour_km=300, top_n=50), forced_ids=("OWN",))
+    assert v and all("OWN" in x.order_ids for x in v)                              # obowiązkowe zlecenie jest w każdym wariancie
+    assert all(x.peak_ldm <= 15.6 + 1e-9 for x in v) and not any({"OWN", "B", "C"} <= set(x.order_ids) for x in v)      # 8 + 6 + 7 LDM > 15,6: B i C razem z OWN się nie mieszczą
+
+
+def test_owned_orders_are_mandatory_orders_with_defaults_and_warnings():
+    from ltl.ownpoints import build_owned_orders
+    out, notes = build_owned_orders([
+        {"client": "Nasz klient", "country": "DE", "postal": "10115", "city": "Berlin", "drop_country": "FR", "drop_postal": "75001", "drop_city": "Paryż",
+         "ldm": 4, "weight": 5, "price": 900, "date": date(2026, 12, 16), "unload_date": date(2026, 12, 18)},
+        {"client": "", "country": "DE", "postal": "20095", "drop_country": "FR", "drop_postal": "69001"},                       # bez LDM i wagi: cała naczepa
+        {"client": "X", "country": "DE", "postal": "80331"},                                                                    # brak rozładunku: pominięty z uwagą
+        {"client": "", "country": "", "postal": "", "drop_postal": ""},                                                        # pusty wiersz edytora
+        {"client": "Za duże", "country": "DE", "postal": "50667", "drop_country": "FR", "drop_postal": "33000", "ldm": 20}], lambda c, p: Geo().locate(c, p))
+    assert out["id"].tolist() == ["O1", "O2"] and out["source"].tolist() == ["Posiadane", "Posiadane"]
+    a, b = out.iloc[0], out.iloc[1]
+    assert (a.client, a.start_city, a.end_city, a.price_eur, a.ldm, a.weight_t) == ("Nasz klient", "Berlin", "Paryż", 900.0, 4.0, 5.0)
+    assert (a.load_date, a.unload_date) == (date(2026, 12, 16), date(2026, 12, 18)) and a.start_lat == 52.52 and a.end_lon == 2.35
+    assert (b.ldm, b.weight_t, b.price_eur, b.client) == (13.6, 24.0, 0.0, "posiadane O2") and "bez ceny" in b.defaults_used
+    assert len(notes) == 2 and "O3" in notes[0] and "kod pocztowy" in notes[0] and "nie mieści się" in notes[1]

@@ -49,6 +49,10 @@ export const api = {
   /** Zmiana statusu trasy: ``active`` = rozpocznij / wznów, ``done`` = zakończ (zamraża liczby, zapis do archiwum), ``draft`` = cofnij do roboczych. */
   setStatus: (rid: number, status: RouteStatus, o: { variantId?: number; force?: boolean; fmt?: string } = {}) =>
     req<{ status: RouteStatus; route_id: number; active_variant_id: number | null }>("POST", `/api/routes/${rid}/status`, { status, variant_id: o.variantId ?? null, force: !!o.force, format: o.fmt || null }),
+  setRouteDriver: (rid: number, driver: string) => req<{ ok: boolean; driver: string; drivers: { id: number; name: string; active: boolean }[] }>("PUT", `/api/routes/${rid}/driver`, { driver }),
+  drivers: () => req<{ drivers: { id: number; name: string; active: boolean }[] }>("GET", "/api/drivers"),
+  addDriver: (name: string) => req<{ drivers: { id: number; name: string; active: boolean }[] }>("POST", "/api/drivers", { name }),
+  removeDriver: (id: number) => req<{ drivers: { id: number; name: string; active: boolean }[] }>("DELETE", `/api/drivers/${id}`),
   renameVariant: (id: number, label: string) => req<{ label: string }>("PUT", `/api/variants/${id}/label`, { label }),
   archive: (f: { vehicleId?: number | null; from?: string; to?: string; orders?: boolean }, scope: Scope) =>
     req<ArchiveData>("GET", "/api/archive" + q({ scope, vehicle_id: f.vehicleId ? String(f.vehicleId) : undefined, date_from: f.from, date_to: f.to, orders: f.orders ? "true" : undefined })),

@@ -2018,7 +2018,7 @@ def test_sheet_rows_sums_and_margins():
     assert orders[0]["Marża €/km"] == round(orders[0]["Marża łącznie (€)"] / 600, 2)
     assert orders[0]["Płatność do"] == "04.12.2026" and orders[0]["Termin płatności"] == "30 dni"
     assert orders[0]["Skąd"] == "GB · Londyn" and orders[0]["Koszt razem (€)"] == round(1200 / 1100 * 600, 2)       # koszty zlecenia: udział wg km (patrz test niżej)
-    assert not {"Status", "Tagi", "Odcinki", "Pojazd (zestaw)", "Kierowca"} & set(rs.COLUMNS) and "Marża łącznie (€)" in rs.COLUMNS
+    assert not {"Status", "Tagi", "Odcinki", "Pojazd (zestaw)"} & set(rs.COLUMNS) and "Marża łącznie (€)" in rs.COLUMNS and "Kierowca" in rs.COLUMNS     # kierowca trasy: kolumna z listą rozwijanej
 
 
 def test_order_rows_get_their_share_of_route_costs_consistent_with_order_margin():
@@ -2347,6 +2347,138 @@ def test_streamlit_ranking_preview_without_estimates_is_a_view_only(tmp_path, mo
         assert not at.exception, (view, [e.value for e in at.exception])
         assert [r.variant.order_ids for r in at.session_state["ranked"]["ranked"]] == checked      # podgląd niczego nie przelicza
         assert any("Podgląd:" in (c.value or "") for c in at.caption) == (view != "Zysk z szacunkami")
+
+
+def test_old_streamlit_workspaces_are_pruned_but_react_ones_and_fresh_ones_stay(tmp_path):
+    from ltl.storage import Store
+    st_ = Store(tmp_path / "w.db")
+    st_.save_sim_workspace("st:old", {"saved_at": "2020-01-01T00:00:00"})
+    st_.save_sim_workspace("st:new", {"saved_at": "2099-01-01T00:00:00"})
+    st_.save_sim_workspace("Domyślny", {"saved_at": "2020-01-01T00:00:00"})                  # stan Symulatora w React (inny klucz) zostaje
+    assert st_.prune_sim_workspaces("st:") == 1
+    assert st_.get_sim_workspace("st:old") is None and st_.get_sim_workspace("st:new") and st_.get_sim_workspace("Domyślny")
+
+
+def _streamlit_with_example(tmp_path, monkeypatch, token="abc123def456", before=None):
+    """Symulator w Streamlicie z wczytanym przykładem i wyszukanymi wariantami (adres ze znacznikiem stanu roboczym ``?w=``)."""
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    if token:
+        at.query_params["w"] = token
+    if before:
+        before(at)
+    at.run()
+    at.checkbox(key="opt_online").uncheck()
+    next(b for b in at.button if "przykład" in (b.label or "")).click()
+    at.run()
+    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def _variant_sets(at, key="ranked"):
+    return [sorted(r.variant.order_ids) for r in at.session_state[key]["ranked"]]
+
+
+def test_streamlit_state_survives_page_refresh_and_a_new_tab_starts_clean(tmp_path, monkeypatch):
+    """F5 w Symulatorze (Streamlit) zaczyna nową sesję, ale adres ma znacznik stanu roboczego (?w=): zlecenia z poprawkami, usunięcia, przypięcia i ręczne warianty wracają."""
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    at = _streamlit_with_example(tmp_path, monkeypatch)
+    tok = at.query_params["w"]
+    assert len(tok) >= 6 and at.session_state["ws_sig"]                                         # stan zapisany w bazie
+    n_orders = len(at.session_state["current_orders"])
+    at.session_state["fixed_pending"] = {"T3"}
+    at.run()
+    next(b for b in at.button if "Ponów obliczenia" in (b.label or "")).click()
+    at.run()
+    victim = at.session_state["ranked"]["ranked"][0].variant.order_ids[-1]
+    at.multiselect[next(i for i, m in enumerate(at.multiselect) if (m.label or "") == "Zlecenia do usunięcia")].select(victim)
+    at.run()
+    next(b for b in at.button if (b.label or "").startswith("🗑️ Usuń zaznaczone zlecenia")).click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    before = _variant_sets(at)
+    # odświeżenie strony: nowa sesja z tym samym znacznikiem
+    f5 = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    f5.query_params["w"] = tok
+    f5.run()
+    assert not f5.exception, [e.value for e in f5.exception]
+    assert len(f5.session_state["current_orders"]) == n_orders and f5.session_state["analysis"]["id"] == 1
+    assert f5.session_state["removed"]["orders"] == [victim] and f5.session_state["fixed_applied"] == frozenset({"T3"}) and f5.session_state["fixed_pending"] == {"T3"}
+    assert any("Przywrócono dane po odświeżeniu strony" in (x.value or "") for x in f5.success)
+    assert _variant_sets(f5) == before                                                           # te same warianty (tabela, usunięcia i przypięcie)
+    # nowa karta bez znacznika: czysty widok (stan nie miesza się między osobami)
+    fresh = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    fresh.run()
+    assert not fresh.exception and not fresh.session_state["analysis"] if "analysis" in fresh.session_state else True
+    assert fresh.query_params["w"] != tok
+    # „Wyczyść” kasuje też zapis (po F5 nie wraca)
+    next(b for b in at.button if "Wyczyść" in (b.label or "")).click()
+    at.run()
+    gone = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
+    gone.query_params["w"] = tok
+    gone.run()
+    assert not gone.exception and not ("analysis" in gone.session_state and gone.session_state["analysis"])
+
+
+def test_streamlit_pinned_orders_become_mandatory_after_recompute_and_variants_can_be_edited(tmp_path, monkeypatch):
+    at = _streamlit_with_example(tmp_path, monkeypatch, token="pins12345678")
+    assert _variant_sets(at) == [["T5", "T7"], ["T4", "T7"], ["T3", "T7"]] and at.session_state["fixed_applied"] == frozenset()
+    # przypięcie jeszcze niczego nie zmienia: ranking czeka na „Ponów obliczenia” (jest ostrzeżenie)
+    at.session_state["fixed_pending"] = {"T3"}
+    at.run()
+    assert _variant_sets(at) == [["T5", "T7"], ["T4", "T7"], ["T3", "T7"]] and any("Zmieniono przypięte zlecenia" in w.value for w in at.warning)
+    next(b for b in at.button if "Ponów obliczenia" in (b.label or "")).click()
+    at.run()
+    assert not at.exception and at.session_state["fixed_applied"] == frozenset({"T3"})
+    assert _variant_sets(at) and all("T3" in s for s in _variant_sets(at))                      # obowiązkowe w każdym wariancie
+    assert not any("Zmieniono przypięte zlecenia" in w.value for w in at.warning)
+    at.session_state["fixed_pending"] = set()                                                  # odznaczenie i ponowienie obliczeń zwalnia zlecenie
+    at.session_state["vo_base"] = None                                                         # (tabela edytora jest odbudowywana ze stanu przypięć)
+    at.run()
+    next(b for b in at.button if "Ponów obliczenia" in (b.label or "")).click()
+    at.run()
+    assert at.session_state["fixed_applied"] == frozenset() and _variant_sets(at) == [["T5", "T7"], ["T4", "T7"], ["T3", "T7"]]
+    # edycja składu wariantu: zestaw, który się nie mieści, daje komunikat; mieszczący się zmienia wariant w miejscu (bez przestawiania rankingu)
+    pick = lambda oid: next(m for m in at.multiselect if (m.label or "").startswith("➕ Dodaj")).set_value([oid])
+    apply_ = lambda: next(b for b in at.button if (b.label or "").startswith("💾 Zapisz zmiany w wariancie")).click()
+    pick("T1")
+    at.run()
+    apply_()
+    at.run()
+    assert any("Nie da się ułożyć trasy dla zestawu T5 + T7 + T1" in e.value for e in at.error) and not at.session_state["manual_variants"]
+    pick("T4")
+    at.run()
+    apply_()
+    at.run()
+    assert not at.exception and at.session_state["manual_variants"] == [{"kind": "ltl", "ids": ["T4", "T5", "T7"]}]
+    assert _variant_sets(at) == [["T4", "T5", "T7"], ["T4", "T7"], ["T3", "T7"]]               # pierwszy wariant zmieniony w miejscu
+    assert any((d.value["Zlecenia"].astype(str).str.startswith("✏️")).any() for d in at.dataframe if "Zlecenia" in d.value.columns)
+    # „Ponów obliczenia”: ranking liczony od nowa, a ręczny wariant zostaje w nim (✏️) na swoim miejscu
+    next(b for b in at.button if "Ponów obliczenia" in (b.label or "")).click()
+    at.run()
+    assert not at.exception and ["T4", "T5", "T7"] in _variant_sets(at) and ["T5", "T7"] in _variant_sets(at)
+    # usunięcie wariantu usuwa też jego ręczną wersję
+    next(b for b in at.button if (b.label or "").startswith("🗑️ Usuń tylko ten wariant")).click()
+    at.run()
+    assert not at.exception
+
+
+def test_streamlit_owned_orders_are_mandatory_in_every_variant(tmp_path, monkeypatch):
+    import pandas as pd
+    from ltl.ownpoints import OWNED_ORDER_COLS, editor_frame
+    base = editor_frame(OWNED_ORDER_COLS, [{"Zleceniodawca": "Nasz klient", "Kraj zał.": "FR", "Kod zał.": "77140", "Miejscowość zał.": "Nemours", "Kraj rozł.": "GB",
+                                       "Kod rozł.": "G1 1", "Miejscowość rozł.": "Glasgow", "LDM": 3.0, "Waga (t)": 4.0, "Cena (EUR)": 500.0}])
+    at = _streamlit_with_example(tmp_path, monkeypatch, token="owned1234567", before=lambda a: a.session_state.__setitem__("owned_base", base))
+    sets = _variant_sets(at)
+    assert sets and all("O1" in s for s in sets)                                               # posiadane zlecenie jedzie w każdym wariancie
+    assert any("posiadane" in (c.value or "") and "O1" in (c.value or "") for c in at.caption)
+    assert at.session_state["owned_out"].iloc[0]["Zleceniodawca"] == "Nasz klient"
 
 
 def test_in_switzerland_bbox_prefilter_gives_same_result_as_full_ray_casting():

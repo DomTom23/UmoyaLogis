@@ -20,7 +20,7 @@ from .geo import ROAD_FACTOR, haversine_km
 from .workspace import PAY_STATUSES, PAY_TERMS, order_revenue
 
 COLUMNS = ["Nr trasy/zlecenia", "Skąd", "Dokąd", "Dni trasy", "Start/Załadunek", "Koniec/Rozładunek", "Zleceniodawca",
-           "Frachty (€)", "Anulowane", "Dodatkowe wynagrodzenie (€)", "Łącznie (€)", "Dyspozytor", "Płatność status", "Termin płatności",
+           "Frachty (€)", "Anulowane", "Dodatkowe wynagrodzenie (€)", "Łącznie (€)", "Dyspozytor", "Kierowca", "Płatność status", "Termin płatności",
            "Płatność do", "Km", "Stawka €/km", "LDM", "€/LDM", "Waga (t)", "Marża €/km", "Marża łącznie (€)",
            "Koszt razem (€)", "Koszt dzienny (€)", "Paliwo (€)", "Opłaty drogowe (€)", "Prom/tunel (€)"]
 PAID_KINDS = ("Prom", "Pociąg", "Tunel", "Inny")            # rodzaje płatnych odcinków trasy (lista rozwijana)
@@ -181,7 +181,7 @@ def build_sheet(code: str, plan: dict, ev: dict | None, km: float | None, calend
         "Start/Załadunek": fmt_date(depart or (prev_end or {}).get("date")), "Koniec/Rozładunek": fmt_date(end_date),
         "Zleceniodawca": None,
         "Frachty (€)": revenue, "Anulowane": False, "Dodatkowe wynagrodzenie (€)": extras, "Łącznie (€)": total_rev,
-        "Dyspozytor": None, "Płatność status": None, "Termin płatności": None, "Płatność do": None,
+        "Dyspozytor": None, "Kierowca": None, "Płatność status": None, "Termin płatności": None, "Płatność do": None,
         "Km": round(km) if km else None, "Stawka €/km": _ratio(total_rev, km), "LDM": ldm or None,
         "€/LDM": _ratio(total_rev, ldm), "Waga (t)": weight or None,
         "Marża €/km": _ratio(profit, km), "Marża łącznie (€)": round(profit, 2) if profit is not None else None,
@@ -192,7 +192,7 @@ def build_sheet(code: str, plan: dict, ev: dict | None, km: float | None, calend
     return route_row, order_rows, end
 
 
-TEXT_COLUMNS = ("Nr trasy/zlecenia", "Skąd", "Dokąd", "Start/Załadunek", "Koniec/Rozładunek", "Zleceniodawca", "Dyspozytor",
+TEXT_COLUMNS = ("Nr trasy/zlecenia", "Skąd", "Dokąd", "Start/Załadunek", "Koniec/Rozładunek", "Zleceniodawca", "Dyspozytor", "Kierowca",
                 "Płatność status", "Termin płatności", "Płatność do")
 
 

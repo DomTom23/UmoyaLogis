@@ -1,6 +1,6 @@
 import type { Cell } from "./types";
 
-export type Kind = "paid" | "code" | "place" | "text" | "money" | "int" | "dec1" | "rate" | "date" | "margin" | "pay" | "person" | "term" | "check";
+export type Kind = "paid" | "code" | "place" | "text" | "money" | "int" | "dec1" | "rate" | "date" | "margin" | "pay" | "person" | "term" | "check" | "driver";
 export interface Col {
   key: string;            // nazwa kolumny w tabeli z API (ltl/route_sheet.COLUMNS)
   label: string;
@@ -27,6 +27,7 @@ export const COLS: Col[] = [
   { key: "Dodatkowe wynagrodzenie (€)", label: "Dodatkowe wynagrodzenie (€)", width: 130, kind: "money", edit: "money", field: "extra_pay_eur", align: "right" },
   { key: "Łącznie (€)", label: "Łącznie (€)", width: 110, kind: "money", align: "right" },
   { key: "Dyspozytor", label: "Dyspozytor", width: 160, kind: "person", edit: "text", field: "dispatcher" },
+  { key: "Kierowca", label: "Kierowca", width: 150, kind: "driver", hint: "Kierowca trasy (lista rozwijana, listę prowadzisz w „Kierowcy…”). Przy trasach tego samego auta, z których jedna kończy się dnia, w którym zaczyna się następna, dniówka kierowcy jest naliczona raz - chyba że na trasach są dwaj różni kierowcy." },
   { key: "Płatność status", label: "Płatność status", width: 130, kind: "pay", edit: "select", field: "pay_status" },
   { key: "Termin płatności", label: "Termin płatności", width: 120, kind: "term", edit: "select", field: "pay_term_days" },
   { key: "Płatność do", label: "Płatność do", width: 110, kind: "date" },

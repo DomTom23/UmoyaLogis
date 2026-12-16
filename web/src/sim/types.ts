@@ -27,6 +27,7 @@ export interface SimOrder {
   heavy?: boolean; t_per_ldm?: number | null; ldm_orig?: number | null;
   // kontrola jakości danych: waga i LDM zamienione miejscami (poprawione) oraz rozładunek przed załadunkiem (data pomijana w oknach) - oferta zostaje, tylko zaznaczona
   swapped?: boolean; date_issue?: boolean; quality_note?: string;
+  dup_also?: string;                       // ta sama oferta na drugiej giełdzie (wykluczone duplikaty: „Trans.eu T45”) - przy ofercie, która została
   // kwota i waluta z oferty (PLN/GBP/CHF) oraz cena EUR z chwili wczytania: po nich serwer przelicza ceny po zmianie kursu
   price_orig?: number | null; price_cur?: string | null; price_auto?: number | null;
 }

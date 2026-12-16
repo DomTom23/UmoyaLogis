@@ -75,7 +75,7 @@ function Detail({ v, aid, kind, orders, onBan, onSend, onTranseu }: {
           <table className="mini">
             <thead><tr><th>Nr</th><th>Zleceniodawca</th><th>Skąd</th><th>Dokąd</th><th className="r">LDM</th><th className="r">Waga t</th><th className="r">Cena</th></tr></thead>
             <tbody>{rows.map((o) => (
-              <tr key={o.id}><td className={`strong ${o.date_issue ? "warn-cell" : ""}`} title={o.date_issue ? o.quality_note : undefined}>{o.id}</td><td>{o.client || "—"}</td><td>{o.start_country} {o.start_postal}</td><td>{o.end_country} {o.end_postal}</td>
+              <tr key={o.id}><td className={`strong ${o.date_issue ? "warn-cell" : ""}`} title={o.date_issue ? o.quality_note : undefined}>{o.id}{o.dup_also && <div className="dup-also" title="Ta sama oferta na drugiej giełdzie (wykluczony duplikat).">też: {o.dup_also}</div>}</td><td>{o.client || "—"}</td><td>{o.start_country} {o.start_postal}</td><td>{o.end_country} {o.end_postal}</td>
                 <td className={`r ${o.heavy || o.swapped ? "heavy-cell" : ""}`} title={o.swapped ? o.quality_note : o.heavy || o.ldm_orig != null ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : undefined}>{fmtDec1(o.ldm)}{o.swapped && <div className="heavy-note">zamienione z wagą</div>}{o.ldm_orig != null && <div className="heavy-note">z oferty: {fmtDec1(o.ldm_orig)}</div>}</td>
                 <td className={`r ${o.heavy || o.swapped ? "heavy-cell" : ""}`} title={o.swapped ? o.quality_note : o.heavy ? heavyTitle(o.weight_t, o.ldm, o.ldm_orig) : undefined}>{fmtDec1(o.weight_t)}</td>
                 <td className={`r ${o.price_kind === "szacunek" ? "est-cell" : ""}`} title={o.price_kind === "szacunek" ? o.price_note : undefined}>
@@ -165,9 +165,9 @@ export function VariantsStage({ kind, ranking, meta, loading, error, analysis, a
                   <tr key={v.key} className={v.key === sel?.key ? "sel" : ""} onClick={() => setSelKey(v.key)} tabIndex={0} aria-selected={v.key === sel?.key}
                       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelKey(v.key); } }}>
                     <td className="strong">{v.rank}</td><td className="strong">{v.order_ids.join(" + ")}</td><td>{v.clients.join(", ") || "—"}</td>
-                    <td className={`r profit-col ${v.profit < 0 ? "neg" : ""}`}>{fmtInt(v.profit)}
+                    <td className={`r profit-col ${v.profit < 0 ? "neg" : v.profit > 0 ? "pos" : ""}`}>{fmtInt(v.profit)}
                       {v.profit_firm != null && <span className={`profit-sub ${v.profit_firm < 0 ? "neg" : ""}`} title="Zysk po odjęciu przychodu z cen szacunkowych (tylko ceny z ofert)">bez szac. {fmtInt(v.profit_firm)}</span>}</td>
-                    <td className={`r ${v.profit_per_day < 0 ? "neg" : ""}`}>{fmtInt(v.profit_per_day)}</td>
+                    <td className={`r ${v.profit_per_day < 0 ? "neg" : v.profit_per_day > 0 ? "pos" : ""}`}>{fmtInt(v.profit_per_day)}</td>
                     <td className={`r ${v.estimated_ids.length ? "est-cell" : ""}`}
                         title={v.estimated?.length ? `Ceny szacunkowe w przychodzie: ${v.estimated.map((e) => `${e.id} ~${fmtInt(e.price)} € (${e.rule})`).join("; ")}` : undefined}>
                       {v.estimated_ids.length ? "~" : ""}{fmtInt(v.revenue)}{v.estimated_ids.length > 0 && <span className="badge est">szac. {v.estimated_ids.length}/{v.order_ids.length}</span>}</td>
