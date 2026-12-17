@@ -289,7 +289,9 @@ def limit_estimates_by_cost(orders: pd.DataFrame, distance_km, cost, max_ratio: 
     """Cena szacunkowa jest używana tylko wtedy, gdy przychód nie przekracza ``max_ratio`` kosztów zlecenia (czyli koszt
     stanowi co najmniej 1/max_ratio przychodu: dla 2,0 - minimum 50%). Koszt zlecenia = koszt przejazdu jego dystansu
     z dwoma przystankami (``costs.operating_cost``): **paliwo + dni pracy + opłaty drogowe**; przeprawy (prom, Eurotunel, płatne tunele)
-    nie wchodzą do tego kosztu, bo nie są liczone per kilometr. Zbyt „zyskowny” szacunek jest odrzucany jak brak ceny (z rozbiciem
+    nie wchodzą do tego kosztu, bo nie są liczone per kilometr. **Dni pracy liczą się proporcjonalnie do godzin (minimum jeden dzień), bez
+    zaokrąglania w górę**: zlecenie w wariancie dzieli dni auta z innymi, więc zaokrąglenie 10,6 h do dwóch pełnych dni (430 km) zawyżało
+    koszt o ponad połowę i przepuszczało szacunki ok. 4 EUR/km. Zbyt „zyskowny” szacunek jest odrzucany jak brak ceny (z rozbiciem
     kosztu w opisie), podobnie szacunek, którego nie da się sprawdzić z braku dystansu. Ceny z ofert i zlecenia już wykluczone z innego
     powodu nie podlegają temu filtrowi. ``max_ratio`` <= 0 wyłącza filtr."""
     if max_ratio <= 0 or orders.empty:
@@ -305,7 +307,7 @@ def limit_estimates_by_cost(orders: pd.DataFrame, distance_km, cost, max_ratio: 
         if pd.isna(d) or d <= 0:
             why = "szacunek bez znanego dystansu - nie da się sprawdzić, czy cena jest realna"
         else:
-            c = operating_cost(float(d), 2, cost)
+            c = operating_cost(float(d), 2, cost, round_days=False)
             if p <= max_ratio * c["total"] + 1e-9:
                 continue
             why = (f"szacunek {p:.0f} EUR to ponad {_g(max_ratio)} x koszt zlecenia ({c['total']:.0f} EUR = paliwo {c['fuel']:.0f} + "
