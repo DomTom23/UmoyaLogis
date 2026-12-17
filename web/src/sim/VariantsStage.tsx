@@ -132,7 +132,7 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
 
   let body;
   if (error) body = <div className="alert warn">{error}</div>;
-  else if (!aid) body = <div className="card"><div className="empty">Najpierw wczytaj oferty w zakładce „Dane”.</div></div>;
+  else if (!aid && !loading) body = <div className="card"><div className="empty">Najpierw wczytaj oferty w zakładce „Dane”.</div></div>;      // trwa liczenie (np. po F5) = poniżej komunikat o szukaniu
   else if (loading && !ranking) body = <div className="card"><div className="empty">Szukanie najlepszych doładunków i wyznaczanie tras po drogach…{progress && <div className="small muted">{progress}</div>}</div></div>;
   else if (!variants.length) {
     body = (

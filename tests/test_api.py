@@ -1715,6 +1715,77 @@ def test_map_data_describes_legs_and_other_variants_for_hover_tooltips(sim_clien
     assert ghosts and all({"profit", "revenue", "km", "days"} <= set(g) and g["ids"] for g in ghosts)
 
 
+def test_analysis_is_remembered_for_identical_data_so_a_page_refresh_does_not_recompute(sim_client, monkeypatch):
+    """Odświeżenie strony wysyła te same oferty: kwalifikacja (ceny, duplikaty, położenie kodów) nie liczy się drugi raz, a ranking jest z pamięci.
+    Każde wywołanie dostaje własny numer analizy. Zmiana danych albo ustawień, „fresh” (ponowne ustalanie położenia) i ręczne współrzędne liczą od nowa."""
+    import ltl.sim_service as ss
+    calls = {"n": 0}
+    real = ss.analyze_orders
+
+    def counting(*a, **k):
+        calls["n"] += 1
+        return real(*a, **k)
+    monkeypatch.setattr(ss, "analyze_orders", counting)
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False}})
+    rows = _sim_rows3()
+
+    def analyze(orders=None, **extra):
+        return c.post("/api/sim/analyze", json={"orders": orders if orders is not None else rows, "online": False, **extra}).json()
+    first = analyze()
+    assert calls["n"] == 1 and first["analysis_id"]
+    again = analyze()                                                              # F5: te same dane
+    assert calls["n"] == 1 and again["analysis_id"] != first["analysis_id"]
+    assert again["orders"] == first["orders"] and again["summary"] == first["summary"]
+    pool = {o["id"] for o in c.get("/api/pool").json()["orders"]}                  # pula Kalkulatora to nadal ostatnia analiza
+    assert pool == {o["id"] for o in first["orders"] if o["exclusion"] == ""} and pool
+    ranking = c.post("/api/sim/search", json={"analysis_id": again["analysis_id"]}).json()        # nowy numer analizy ma własne wyszukiwanie
+    assert ranking["ltl"]["variants"]
+    assert c.post(f"/api/sim/analysis/{again['analysis_id']}/detail", json={"kind": "ltl", "key": ranking["ltl"]["variants"][0]["key"]}).status_code == 200
+    # analiza bez wyszukiwania (np. tuż po odświeżeniu): pytania o wariant dostają 410 (przeglądarka ponawia), a nie 500
+    third = analyze()
+    assert calls["n"] == 1
+    r = c.post(f"/api/sim/analysis/{third['analysis_id']}/detail", json={"kind": "ltl", "key": ranking["ltl"]["variants"][0]["key"]})
+    assert r.status_code == 410
+    # fresh = policz od nowa; zmiana danych, usunięcia i ustawień też
+    analyze(fresh=True)
+    assert calls["n"] == 2
+    changed = [{**r, "price_eur": 1234} if r["id"] == "A1" else r for r in rows]
+    analyze(changed)
+    assert calls["n"] == 3
+    analyze(removed=["A1"])
+    assert calls["n"] == 4
+    c.put("/api/sim/settings", json={"values": {"s_estratio": 1.5}})
+    analyze()
+    assert calls["n"] == 5
+    analyze()
+    assert calls["n"] == 5                                                         # po zmianie ustawień kolejne identyczne wczytanie znów jest z pamięci
+    # kursy: przeliczone ceny i nowe uid są liczone dla przesłanych wierszy, nie biorą się z pamięci
+    again2 = analyze()
+    assert again2["repriced"] == [] and again2["summary"]["repriced"] == 0 and again2["new_uids"].keys() == analyze()["new_uids"].keys()
+
+
+def test_analysis_key_changes_with_manual_coordinates_and_postal_database(tmp_path):
+    """Ręcznie wpisane współrzędne kodu (z dowolnego miejsca: Streamlit, API) albo podmiana lokalnej bazy kodów unieważniają zapamiętaną kwalifikację."""
+    import pandas as pd
+    from ltl.geo import Geocoder
+    from ltl.sim_service import SimService, build_params
+    from ltl.settings import defaults
+    p = build_params(defaults(), None)
+    df = pd.DataFrame({"id": ["A"], "start_postal": ["10115"]})
+    cache = tmp_path / "geo.json"
+    g = Geocoder(online=False, cache_path=cache)
+    k0 = SimService._analysis_key("Domyślny", p, df, False, g)
+    assert k0 == SimService._analysis_key("Domyślny", p, df, False, Geocoder(online=False, cache_path=cache))          # ten sam stan = ten sam odcisk
+    assert k0 != SimService._analysis_key("Domyślny", p, df, True, g)                                                  # tryb online też się liczy
+    g.set_manual("DE", "10115", 52.52, 13.4)
+    k1 = SimService._analysis_key("Domyślny", p, df, False, Geocoder(online=False, cache_path=cache))
+    assert k1 != k0
+    g2 = Geocoder(online=False, cache_path=cache)
+    g2.set_manual("DE", "10115", 52.53, 13.41)                                                                          # inna wartość tego samego wpisu
+    assert SimService._analysis_key("Domyślny", p, df, False, Geocoder(online=False, cache_path=cache)) != k1
+
+
 def test_search_result_is_remembered_for_identical_data_and_ignores_client_names(sim_client, monkeypatch):
     """To samo wyszukiwanie (odświeżenie strony, poprawa nazwy zleceniodawcy) nie liczy się drugi raz; zmiana ceny liczy od nowa. Wyniku z awarii serwera tras
     (ranking szacunkowy) nie pamiętamy."""

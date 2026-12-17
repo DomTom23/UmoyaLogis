@@ -150,8 +150,8 @@ export const simApi = {
   example: () => req<{ text: string }>("GET", "/api/sim/example"),
   parse: (b: { format?: string; text: string; files: { name: string; data: string }[]; drop_no_price: boolean; keep_history: boolean; current?: SimOrder[]; sources?: TextSource[] }) =>
     req<ParseResult>("POST", "/api/sim/parse", b),
-  analyze: (fmt: string | undefined, orders: SimOrder[], online: boolean, removed: string[], progressId?: string) =>
-    req<AnalyzeResult>("POST", "/api/sim/analyze", { format: fmt, orders, online, removed, progress_id: progressId }),
+  analyze: (fmt: string | undefined, orders: SimOrder[], online: boolean, removed: string[], progressId?: string, fresh = false) =>
+    req<AnalyzeResult>("POST", "/api/sim/analyze", { format: fmt, orders, online, removed, progress_id: progressId, fresh }),
   /** Postęp długich obliczeń pod identyfikatorem nadanym przez przeglądarkę: ``geo`` = ustalanie położenia kodów, ``routes`` = trasy po drogach dla wariantów. */
   progress: (pid: string) => req<{ phase?: "geo" | "routes"; done?: number; total?: number }>("GET", `/api/sim/progress/${encodeURIComponent(pid)}`),
   search: (fmt: string | undefined, analysisId: string, origin: Origin | null, startAt: string | null, banned: string[], points: PointRow[],
