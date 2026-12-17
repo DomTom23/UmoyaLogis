@@ -123,6 +123,7 @@ def test_variant_goes_from_calculator_to_simulator_and_return_trip(make_stack, p
     page.get_by_role("button", name="Otwórz w Symulatorze").click()
     banner = page.get_by_label("Praca na podstawie trasy z Kalkulatora")
     banner.wait_for()
+    page.wait_for_function("[...document.querySelectorAll('[aria-label=\"Praca na podstawie trasy z Kalkulatora\"]')].some(e => e.innerText.includes('Trasa powrotna'))", timeout=20000)    # poprzedni baner (tryb „dołóż”) znika dopiero po zapisie nowego
     assert "Trasa powrotna" in banner.inner_text()
     ws2 = s.api("/api/sim/workspace")
     assert ws2["owned"] == [] and ws2["returnTo"] == {"country": "PL", "postal": "62-800"} and ws2["fromCalculator"]["mode"] == "return"

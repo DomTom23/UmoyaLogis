@@ -189,6 +189,79 @@ def _best_route_pair(idx, D, ldm, wt, max_ldm, max_wt, d0, ok):
     return (best_d, best_seq) if best_seq is not None else None
 
 
+def _dfs_templates(k: int) -> list[list[tuple[int, int]]]:
+    """Wszystkie kolejności punktów k zleceń (j, 0 = załadunek | 1 = rozładunek) w DOKŁADNIE takim porządku, w jakim odwiedza je DFS w `_best_route`
+    (zlecenia rosnąco, załadunek przed rozładunkiem tego samego zlecenia)."""
+    out: list[list[tuple[int, int]]] = []
+    cur: list[tuple[int, int]] = []
+
+    def rec(done, picked):
+        if done == (1 << k) - 1:
+            out.append(cur.copy())
+            return
+        for j in range(k):
+            bit = 1 << j
+            if done & bit:
+                continue
+            if not picked & bit:
+                cur.append((j, 0))
+                rec(done, picked | bit)
+            else:
+                cur.append((j, 1))
+                rec(done | bit, picked)
+            cur.pop()
+    rec(0, 0)
+    return out
+
+
+_TRIPLES = _dfs_templates(3)                                   # 90 kolejności trzech zleceń
+_T_J = np.array([[j for j, _ in seq] for seq in _TRIPLES])    # (90, 6): które zlecenie
+_T_U = np.array([[u for _, u in seq] for seq in _TRIPLES])    # (90, 6): 0 = załadunek, 1 = rozładunek
+
+
+def best_routes_triples(batch, D, ldm, wt, max_ldm, max_wt, d0=None, ok=None) -> list:
+    """To samo co `_best_route` dla wielu zestawów po TRZY zlecenia naraz (numpy zamiast rekurencji): wszystkie 90 kolejności każdego zestawu jest liczone razem,
+    a wybór jest ten sam co w DFS - pierwsza w porządku DFS o najmniejszym dystansie (kolejność dodawania odległości taka sama, więc liczby są bitowo te same);
+    z ``ok`` (okna czasowe) bierzemy pierwszą, która ``ok`` przyjmuje. ``D`` to macierz numpy; zwraca listę ``(dystans, kolejność)`` albo ``None`` dla każdego zestawu."""
+    if not batch:
+        return []
+    idx = np.asarray(batch, dtype=np.int64)                    # (T, 3)
+    o = idx[:, _T_J]                                           # (T, 90, 6): numer zlecenia w kroku
+    pts = 2 * o + _T_U                                         # punkt: 2i (L) / 2i+1 (U)
+    eps_l, eps_w = max_ldm + 1e-9, max_wt + 1e-9
+    ldm_a, wt_a = np.asarray(ldm, dtype=float), np.asarray(wt, dtype=float)
+    load = _T_U == 0
+    cur_l = np.zeros(o.shape[:2])
+    cur_w = np.zeros(o.shape[:2])
+    feas = np.ones(o.shape[:2], dtype=bool)
+    dist = np.zeros(o.shape[:2]) if d0 is None else np.asarray(d0, dtype=float)[pts[:, :, 0]]
+    for step in range(6):
+        sgn = np.where(load[:, step], 1.0, -1.0)[None, :]          # układ L/U zależy od kolejności (szablon), nie od zestawu
+        cur_l = cur_l + ldm_a[o[:, :, step]] * sgn
+        cur_w = cur_w + wt_a[o[:, :, step]] * sgn
+        feas &= ~(load[:, step][None, :] & ((cur_l > eps_l) | (cur_w > eps_w)))
+        if step:
+            dist = dist + D[pts[:, :, step - 1], pts[:, :, step]]
+    cost = np.where(feas, dist, np.inf)
+    out = []
+    for t in range(len(batch)):
+        c = cost[t]
+        if ok is None:
+            s = int(np.argmin(c))
+            out.append((float(c[s]), [int(x) for x in pts[t, s]]) if np.isfinite(c[s]) else None)
+            continue
+        found = None
+        for s in np.lexsort((np.arange(c.size), c)):           # rosnąco wg dystansu, remis = kolejność DFS
+            if not np.isfinite(c[s]):
+                break
+            seq = [int(x) for x in pts[t, s]]
+            if ok(seq):
+                found = (float(c[s]), seq)
+                break
+        out.append(found)
+    return out
+
+
 def plan_len(D, seq) -> float:
     return float(sum(D[a, b] for a, b in zip(seq, seq[1:])))
 
@@ -199,7 +272,20 @@ def _date_ok(a, b, gap) -> bool:
     return abs((a - b).days) <= gap
 
 
-def _insert(seq, j, D, ldm, wt, max_ldm, max_wt, ok=None):
+def _seq_profile(seq, D, ldm, wt):
+    """Wielkości zależne tylko od kolejności ``seq`` (nie od dokładanego zlecenia): zapełnienie naczepy po każdym punkcie i długości odcinków. Liczone raz na kolejność
+    i używane przez `_insert` dla każdego dokładanego zlecenia (wynik ten sam co przy liczeniu w każdym wywołaniu)."""
+    L = len(seq)
+    la_l, la_w = [0.0], [0.0]
+    for p in seq:
+        sign = 1.0 if p % 2 == 0 else -1.0
+        la_l.append(la_l[-1] + sign * ldm[p // 2])
+        la_w.append(la_w[-1] + sign * wt[p // 2])
+    link = [0.0] + [D[seq[i - 1]][seq[i]] for i in range(1, L)] + [0.0]
+    return la_l, la_w, link
+
+
+def _insert(seq, j, D, ldm, wt, max_ldm, max_wt, ok=None, pre=None):
     """Najtańsze dołożenie zlecenia j (punkty 2j, 2j+1) do istniejącej kolejności `seq`.
 
     Zwraca (nowa kolejność, przyrost dystansu) albo None, gdy nie mieści się na naczepie.
@@ -209,11 +295,7 @@ def _insert(seq, j, D, ldm, wt, max_ldm, max_wt, ok=None):
     if not isinstance(D, list):
         D = D.tolist()
     L = len(seq)
-    la_l, la_w = [0.0], [0.0]
-    for p in seq:
-        sign = 1.0 if p % 2 == 0 else -1.0
-        la_l.append(la_l[-1] + sign * ldm[p // 2])
-        la_w.append(la_w[-1] + sign * wt[p // 2])
+    la_l, la_w, link = pre if pre is not None else _seq_profile(seq, D, ldm, wt)
     P, Q = 2 * j, 2 * j + 1
     dl, dw = ldm[j], wt[j]
     eps_l, eps_w = max_ldm + 1e-9, max_wt + 1e-9
@@ -224,7 +306,6 @@ def _insert(seq, j, D, ldm, wt, max_ldm, max_wt, ok=None):
     p_out = [DP[seq[i]] for i in range(L)] + [0.0]                       # d(P, seq[i])
     q_in = [0.0] + [D[seq[i - 1]][Q] for i in range(1, L + 1)]          # d(seq[i-1], Q)
     q_out = [DQ[seq[i]] for i in range(L)] + [0.0]                       # d(Q, seq[i])
-    link = [0.0] + [D[seq[i - 1]][seq[i]] for i in range(1, L)] + [0.0]  # d(seq[i-1], seq[i])
 
     best = None
     cands = [] if ok is not None else None            # z oknami czasowymi: najtańsza POZYCJA, która się mieści w terminach
@@ -468,6 +549,7 @@ def find_best_combinations(
         for _level in range(2, opt.hard_cap_orders + 1):
             new: dict[frozenset, tuple] = {}
             for key, (seq, total) in frontier.items():
+                pre = _seq_profile(seq, Dl, ldm, wt)           # zapełnienie naczepy i odcinki tej kolejności - raz dla wszystkich dokładanych zleceń
                 for j in compat[m]:
                     if j in key or not all(pair_ok(j, x) for x in key):
                         continue
@@ -475,7 +557,7 @@ def find_best_combinations(
                     if evals > budget_end:        # budżet tego zlecenia głównego wyczerpany - idziemy do następnego
                         cut = stats["truncated"] = True
                         break
-                    ins = _insert(seq, j, Dl, ldm, wt, opt.max_ldm, opt.max_weight_t, ok_seq)
+                    ins = _insert(seq, j, Dl, ldm, wt, opt.max_ldm, opt.max_weight_t, ok_seq, pre)
                     if ins is None:
                         continue
                     nseq, delta = ins
@@ -492,6 +574,8 @@ def find_best_combinations(
                 break
             scored = []
             infeasible = []
+            triple_keys = [fk for fk in new if len(fk) == 3]        # trójki: kolejności wszystkich naraz (numpy), wynik jak z DFS
+            triples = dict(zip(triple_keys, best_routes_triples([sorted(fk) for fk in triple_keys], D, ldm, wt, opt.max_ldm, opt.max_weight_t, d0=d0, ok=ok_seq))) if triple_keys else {}
             for fk, (nseq, ntotal) in new.items():
                 cal_h = 0.0
                 if plan.trivial:
@@ -499,7 +583,7 @@ def find_best_combinations(
                 else:
                     full, cal_h = plan.length_and_hours(nseq)
                 if len(fk) <= 3:  # małe zestawy: dokładna kolejność (z dojazdem ze startu)
-                    r = _best_route(sorted(fk), Dl, ldm, wt, opt.max_ldm, opt.max_weight_t, d0=d0, ok=ok_seq)
+                    r = triples[fk] if fk in triples else _best_route(sorted(fk), Dl, ldm, wt, opt.max_ldm, opt.max_weight_t, d0=d0, ok=ok_seq)
                     if r:
                         alt, alt_h = (r[0], 0.0) if plan.trivial else plan.length_and_hours(r[1])
                         if alt < full - 1e-9:

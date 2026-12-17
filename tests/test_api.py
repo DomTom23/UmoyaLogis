@@ -1713,3 +1713,59 @@ def test_map_data_describes_legs_and_other_variants_for_hover_tooltips(sim_clien
     assert len(mp["leg_info"]) == len(mp["legs"])
     ghosts = c.get(f"/api/sim/analysis/{aid}/ghosts", params={"kind": "ltl", "key": keys[0]}).json()["ghosts"]
     assert ghosts and all({"profit", "revenue", "km", "days"} <= set(g) and g["ids"] for g in ghosts)
+
+
+def test_search_result_is_remembered_for_identical_data_and_ignores_client_names(sim_client, monkeypatch):
+    """To samo wyszukiwanie (odświeżenie strony, poprawa nazwy zleceniodawcy) nie liczy się drugi raz; zmiana ceny liczy od nowa. Wyniku z awarii serwera tras
+    (ranking szacunkowy) nie pamiętamy."""
+    import ltl.sim_service as ss
+    from ltl.geo import haversine_km
+    from ltl.ranking import Ranked
+    from ltl.route_edit import evaluate_route
+    calls = {"find": 0, "rank": 0}
+    real_find = ss.find_best_combinations
+
+    def counting_find(*a, **k):
+        calls["find"] += 1
+        return real_find(*a, **k)
+
+    def fake_rank(cands, cost, get_route, n, workers=4, progress=None, sched=None):           # trasy „po drogach” z atrapy (odcinki 1,2 x linia prosta)
+        calls["rank"] += 1
+        out = []
+        for v in cands:
+            legs = []
+            for x, y in zip(v.stops, v.stops[1:]):
+                km = float(haversine_km(x.lat, x.lon, y.lat, y.lon)) * 1.2
+                legs.append(Leg(km=km, hours=km / 65, shape=[(x.lat, x.lon), (y.lat, y.lon)], maneuvers=[]))
+            route = RouteResult(legs=legs, provider="test", is_real=True)
+            out.append(Ranked(v, route, evaluate_route(v, route, cost, sched)))
+        return sorted(out, key=lambda r: -r.ev["profit"])
+    monkeypatch.setattr(ss, "find_best_combinations", counting_find)
+    monkeypatch.setattr(ss, "rank_by_real_routes", fake_rank)
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False}})
+
+    def run(rows):
+        aid = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()["analysis_id"]
+        return aid, c.post("/api/sim/search", json={"analysis_id": aid}).json()
+    rows = _sim_rows3()
+    aid1, first = run(rows)
+    assert calls["find"] >= 1 and first["ltl"]["variants"]
+    n_find = calls["find"]
+    aid2, second = run(rows)                                                    # nowa analiza, te same dane: wynik z pamięci
+    assert calls["find"] == n_find and [v["key"] for v in second["ltl"]["variants"]] == [v["key"] for v in first["ltl"]["variants"]]
+    d = c.post(f"/api/sim/analysis/{aid2}/detail", json={"kind": "ltl", "key": second["ltl"]["variants"][0]["key"]}).json()      # a pytania o wariant działają na nowej analizie
+    assert d["kpis"]["profit"] == second["ltl"]["variants"][0]["profit"]
+    renamed = [{**r, "client": "Zupełnie Inny"} if r["id"] == "A1" else r for r in rows]
+    aid3, third = run(renamed)                                                  # sama nazwa zleceniodawcy nie unieważnia wyniku, ale widać ją w rankingu
+    assert calls["find"] == n_find
+    assert any("Zupełnie Inny" in v["clients"] for v in third["ltl"]["variants"] if "A1" in v["order_ids"])
+    assert [v["profit"] for v in third["ltl"]["variants"]] == [v["profit"] for v in first["ltl"]["variants"]]
+    aid4, fourth = run([{**r, "price_eur": 2500} if r["id"] == "A1" else r for r in rows])        # inna cena: liczymy od nowa
+    assert calls["find"] > n_find
+    assert max(v["profit"] for v in fourth["ltl"]["variants"]) != max(v["profit"] for v in first["ltl"]["variants"])
+    # zmiana ustawienia kosztów też unieważnia pamięć
+    n_find = calls["find"]
+    c.put("/api/sim/settings", json={"values": {"s_fuel": 2.9}})
+    run(rows)
+    assert calls["find"] > n_find

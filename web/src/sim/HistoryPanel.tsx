@@ -9,6 +9,7 @@ import { MultiPick } from "./cells";
 import { downloadCsv } from "./csv";
 import type { HistoryFilter, HistoryRow } from "./types";
 
+const PAGE = 150;                 // tyle wierszy historii rysujemy naraz (każdy ma kilkanaście pól do edycji - tysiące wierszy spowalniałyby stronę)
 const EMPTY: HistoryFilter = { clients: [], text: "", from_countries: [], to_countries: [], date_from: null, date_to: null, outcome: "", from_codes: "", to_codes: "", limit: 3000 };
 /** Pola zlecenia, które można poprawić w historii - zapisują się w jednej bazie zleceń (też w zapisanych tabelach i trasach Kalkulatora). */
 const ORDER_KEYS = ["client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city", "load_date", "unload_date", "weight_t", "ldm", "distance_km", "price_eur"] as const;
@@ -26,8 +27,10 @@ export function HistoryPanel({ notify, refreshKey }: { notify: (level: "ok" | "w
   const [open, setOpen] = useState(false);
   const [f, setF] = useState<HistoryFilter>(EMPTY);
   const [edits, setEdits] = useState<Record<number, Edit>>({});
+  const [limit, setLimit] = useState(PAGE);
   const [debounced, setDebounced] = useState(f);
   useEffect(() => { const t = window.setTimeout(() => setDebounced(f), 350); return () => window.clearTimeout(t); }, [f]);
+  useEffect(() => setLimit(PAGE), [debounced]);
   const h = useQuery({ queryKey: ["sim-history", debounced], queryFn: () => simApi.history(debounced), enabled: open, staleTime: 5000, placeholderData: (p) => p });
   const rows = useMemo(() => h.data?.rows ?? [], [h.data]);
   const set = <K extends keyof HistoryFilter>(k: K, v: HistoryFilter[K]) => setF((p) => ({ ...p, [k]: v }));
@@ -95,7 +98,7 @@ export function HistoryPanel({ notify, refreshKey }: { notify: (level: "ok" | "w
               <table className="mini sim-hist">
                 <thead><tr><th>Zobaczono</th><th>Zleceniodawca</th><th>Skąd</th><th>Dokąd</th><th>Data zał.</th><th>Data rozł.</th><th className="r">LDM</th><th className="r">Waga (t)</th><th className="r">Km</th><th className="r">Cena oferty</th>
                   <th>Cena zrealizowana</th><th>Wynik</th><th>Notatka</th><th className="r">Razy</th><th>Ostatnio</th></tr></thead>
-                <tbody>{rows.map((r) => (
+                <tbody>{rows.slice(0, limit).map((r) => (
                   <tr key={r.id} className={diff(r, ORDER_KEYS).length || diff(r, HIST_KEYS).length ? "edited" : ""}>
                     <td className="nowrap" title={r.edited_at ? `Poprawiono ${r.edited_at.slice(0, 16).replace("T", " ")}` : undefined}>{r.first_seen_at.slice(0, 16).replace("T", " ")}{r.edited_at && <span className="badge" title={`Poprawiono ${r.edited_at.slice(0, 16).replace("T", " ")}`}> ✎</span>}</td>
                     <td>{txt(r, "client", "Zleceniodawca", 150)}</td>
@@ -116,6 +119,10 @@ export function HistoryPanel({ notify, refreshKey }: { notify: (level: "ok" | "w
                 {!rows.length && <tr><td colSpan={15} className="empty">{h.isFetching ? "Wczytywanie…" : "Brak ofert spełniających filtr."}</td></tr>}</tbody>
               </table>
             </div>
+            {rows.length > limit && (
+              <div className="card-foot"><span className="small muted">Pokazano {limit} z {rows.length} ofert (filtry, statystyki i eksport CSV obejmują wszystkie).</span>
+                <button className="btn-sm" onClick={() => setLimit((l) => l + PAGE)}>Pokaż więcej</button></div>
+            )}
             <div className="sim-actions nopad">
               <button className="btn primary" disabled={!changed.length} onClick={save}><Save size={15} /> Zapisz zmiany{changed.length ? ` (${changed.length})` : ""}</button>
               <button className="btn" disabled={!rows.length} onClick={() => downloadCsv("historia_ofert.csv",

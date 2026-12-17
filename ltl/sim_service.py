@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import base64
 import dataclasses
+import hashlib
+import json
 import threading
 import uuid
 from collections import OrderedDict
@@ -47,6 +49,7 @@ from .ws_eval import make_route_fn
 from .ws_service import jsonable
 
 ROUTE_CACHE = LRUCache(600)
+MAX_MEMO = 8                                  # tyle ostatnich wyników wyszukiwania pamiętamy (pod odciskiem danych i ustawień)
 MAX_ANALYSES = 8                      # tyle analiz (tabel po kwalifikacji z rankingami) pamięta serwer naraz
 
 
@@ -167,7 +170,21 @@ class SimService:
         self.valhalla_url = valhalla_url
         self._analyses: OrderedDict[str, dict] = OrderedDict()
         self._lock = threading.Lock()
+        self._memo: OrderedDict[str, dict] = OrderedDict()           # wyniki wyszukiwania pod odciskiem danych: to samo wyszukiwanie po odświeżeniu strony albo poprawce nazwy klienta nie liczy się drugi raz
         self._progress: OrderedDict[str, dict] = OrderedDict()      # postęp długich obliczeń (ustalanie położenia, trasy po drogach) - przeglądarka go odpytuje
+
+    # kolumny zleceń, które NIE wpływają na wyszukiwanie (tylko na opisy w tabelach): ich zmiana nie unieważnia wyniku
+    SEARCH_NEUTRAL = ("client", "uid", "description", "vehicles", "body", "extras", "defaults_used", "status", "dup_also", "quality_note", "price_note", "price_rule", "source")
+
+    def _search_key(self, p: SimParams, opt_orders: pd.DataFrame, start, waypoints, forced, fixed, banned, manual, end, sched) -> str:
+        """Odcisk wszystkiego, od czego zależy ranking: ustawienia, dane zleceń (bez opisów), start, punkty dodatkowe, obowiązkowe i zafixowane zlecenia, usunięte warianty,
+        ręczne warianty, powrót i harmonogram."""
+        cols = [c for c in opt_orders.columns if c not in self.SEARCH_NEUTRAL]
+        frame = hashlib.sha1(pd.util.hash_pandas_object(opt_orders[cols].astype(str), index=True).values.tobytes()).hexdigest()
+        extra = json.dumps([p.values, repr(start), repr(tuple(waypoints)), list(forced), list(fixed), sorted(banned),
+                            sorted((m.get("kind"), sorted(m.get("ids") or [])) for m in (manual or []) if isinstance(m, dict)), repr(end), repr(sched)],
+                           sort_keys=True, default=str)
+        return hashlib.sha1((frame + extra).encode()).hexdigest()
 
     # ------------------------------------------------------------------ postęp długich obliczeń (jak paski postępu w Streamlicie)
     def progress_cb(self, pid: str | None, phase: str):
@@ -522,6 +539,18 @@ class SimService:
         have = set(opt_orders["id"])
         fixed_applied = tuple(sorted(i for i in set(fixed or []) if i in have and i not in forced_ids))
         opt = p.opt
+        memo_key = self._search_key(p, opt_orders, start_stop, waypoints, forced_ids, fixed_applied, banned_set, manual, end_stop, sched)
+        with self._lock:
+            hit = self._memo.get(memo_key)
+            if hit:
+                self._memo.move_to_end(memo_key)
+        if hit:                                  # identyczne dane i ustawienia: wynik z pamięci (listy kopiujemy, bo edycja wariantu zmienia je w miejscu)
+            a["ctx"] = {**hit["ctx"], "orders": opt_orders}
+            a["searches"] = {k: list(v) for k, v in hit["searches"].items()}
+            a["n_main"], a["rank_meta"], a["manual_keys"] = dict(hit["n_main"]), {k: dict(v) for k, v in hit["rank_meta"].items()}, {k: set(v) for k, v in hit["manual_keys"].items()}
+            a["search_params"] = (p, time_ctx)
+            out = {kind: self.ranking_out(a, kind) for kind in ("ltl", "ftl")}
+            return self._search_out(out, origin_note, end_note, end_stop, point_notes, own_orders, forced_ids, fixed_applied, sched, ftl_ids, orders, p)
         ltl_c, stats = find_best_combinations(opt_orders[~ftl_flag], p.cost,
                                               dataclasses.replace(opt, top_n=opt.top_n + len(banned_set)) if banned_set else opt,
                                               start_stop, waypoints, forced_ids + tuple(i for i in fixed_applied if i in ltl_ids), time_ctx, end_stop)
@@ -557,6 +586,20 @@ class SimService:
                                                    "stats": {k: st.get(k) for k in ("evaluated", "candidates", "eligible")}}
             out[kind] = self.ranking_out(a, kind)
         a["search_params"] = (p, time_ctx)
+        clean = all(not meta.get("estimated") for meta in a["rank_meta"].values()) and all(
+            r.route.has_real and not r.route.straight_legs for ranked in a["searches"].values() for r in ranked)
+        if clean:                                # wyniku z awarii serwera tras (linie proste, ranking szacunkowy) nie pamiętamy: następne wyszukiwanie ma spróbować od nowa
+            with self._lock:
+                self._memo[memo_key] = {"ctx": {k: v for k, v in ctx.items() if k != "orders"}, "searches": {k: list(v) for k, v in a["searches"].items()},
+                                        "n_main": dict(a["n_main"]), "rank_meta": {k: dict(v) for k, v in a["rank_meta"].items()},
+                                        "manual_keys": {k: set(v) for k, v in a["manual_keys"].items()}}
+                while len(self._memo) > MAX_MEMO:
+                    self._memo.popitem(last=False)
+        return self._search_out(out, origin_note, end_note, end_stop, point_notes, own_orders, forced_ids, fixed_applied, sched, ftl_ids, orders, p)
+
+    @staticmethod
+    def _search_out(out: dict, origin_note, end_note, end_stop, point_notes, own_orders, forced_ids, fixed_applied, sched, ftl_ids, orders, p) -> dict:
+        """Pola odpowiedzi wyszukiwania poza samymi rankingami (komunikaty, zlecenia własne, liczniki FTL, limity)."""
         out["origin_note"] = origin_note
         out["end_note"] = end_note
         out["returns"] = end_stop is not None
@@ -653,6 +696,7 @@ class SimService:
         if sel is None:
             raise AnalysisGone(f"{kind}:{key}")
         base = np.array([pt for leg in sel.route.legs for pt in leg.shape] or [(s.lat, s.lon) for s in sel.variant.stops], dtype=float)
+        base = base[::max(1, len(base) // 400)]                          # do porównania wystarczy ok. 400 punktów (odstęp kilku km): pełny kształt trasy spowalniał ten wykres ok. 25 razy
         out = []
         n_main = a.get("n_main", {}).get(kind, len(ranked))               # szare linie tylko dla wariantów z głównej tabeli (nie dla dodatkowych z podglądu)
         for rank, r in enumerate(ranked[:n_main], start=1):
