@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, RefreshCw, Save, Search, Send, Trash2 } from "lucide-react";
 import { ApiError, simApi } from "../api";
 import { fmtDec1, fmtInt, heavyTitle, plural } from "../format";
+import { PlaceEditor } from "../PlaceEditor";
 import { NumCell, TextCell } from "./cells";
 import type { ViaEvent } from "../viaDrag";
 import { FIXED_LABEL, fixedState } from "./fixed";
@@ -53,11 +54,29 @@ function StepsTable({ rows }: { rows: Record<string, Cell>[] }) {
   );
 }
 
+type EditFn = (id: string, field: string, value: number | string | null) => void;
+type EditManyFn = (id: string, patch: Record<string, string | number | null>) => void;
+
+/** Miejsce załadunku / rozładunku zlecenia do poprawienia w komórce (kraj, kod, miejscowość) razem z datą; zapis idzie do jednej bazy zleceń i przelicza wyniki. */
+function PlaceDate({ o, side, onEdit, onEditMany }: { o: SimOrder; side: "start" | "end"; onEdit: EditFn; onEditMany: EditManyFn }) {
+  const v = { country: String(o[`${side}_country`] ?? ""), postal: String(o[`${side}_postal`] ?? ""), city: String(o[`${side}_city`] ?? "") };
+  const dateKey = side === "start" ? "load_date" : "unload_date";
+  const name = side === "start" ? "Załadunek" : "Rozładunek";
+  return (
+    <div className="place-date">
+      <PlaceEditor label={`${name} ${o.id}`} value={v} onSave={(p) => onEditMany(o.id, { [`${side}_country`]: p.country, [`${side}_postal`]: p.postal, [`${side}_city`]: p.city })}>
+        <span className="chip-place"><b>{v.country}</b><span>{v.postal}{v.city ? ` ${v.city}` : ""}</span></span>
+      </PlaceEditor>
+      <input type="date" value={String(o[dateKey] ?? "").slice(0, 10)} aria-label={`${side === "start" ? "Data załadunku" : "Data rozładunku"} ${o.id}`} onChange={(e) => onEdit(o.id, dateKey, e.target.value || null)} />
+    </div>
+  );
+}
+
 /** Kolumny tabeli „Zlecenia w wariancie”, które można poprawić (kolumna -> pole zlecenia); zapis idzie do jednej bazy zleceń. */
 const EDIT_COL: Record<string, string> = { Zleceniodawca: "client", LDM: "ldm", "Waga (t)": "weight_t", "Cena (EUR)": "price_eur", Km: "distance_km" };
 
 /** Zlecenia wariantu z kolumną „Kody do wyszukania”; jasna czerwień: ciężka oferta, zamienione LDM/waga albo rozładunek przed załadunkiem. */
-function OrdersTable({ rows, flags, tpl, known, onEditOrder }: { rows: Record<string, Cell>[]; flags: Record<string, string[]>; tpl: number; known: Set<string>; onEditOrder: (id: string, field: string, value: number | string | null) => void }) {
+function OrdersTable({ rows, flags, tpl, orders, onEditOrder, onEditMany }: { rows: Record<string, Cell>[]; flags: Record<string, string[]>; tpl: number; orders: Map<string, SimOrder>; onEditOrder: EditFn; onEditMany: EditManyFn }) {
   if (!rows.length) return <div className="empty">Brak zleceń.</div>;
   const cols = Object.keys(rows[0]!).filter((c) => !(c === "Zleceniodawca" && allDash(rows, c)));
   const help: Record<string, string> = {
@@ -79,8 +98,10 @@ function OrdersTable({ rows, flags, tpl, known, onEditOrder }: { rows: Record<st
             const cls = [c === "Zlecenie" ? "strong" : "", num.has(c) ? "r" : "", heavy && (c === "LDM" || c === "Waga (t)" || c === "t/LDM") ? "heavy-cell" : "",
                          f.includes("date_issue") && (c.includes("Załadunek") || c.includes("Rozładunek")) ? "warn-cell" : "", c === "Cena z" && r[c] === "szacunek" ? "est-cell" : ""].filter(Boolean).join(" ");
             const oid = String(r["Zlecenie"]), field = EDIT_COL[c];
-            const canEdit = !!field && known.has(oid);      // własne ładunki i posiadane (W…, O…) nie są zleceniami z giełdy
-            const cell = !canEdit ? fmt(c, r[c] ?? null)
+            const canEdit = !!field && orders.has(oid);      // własne ładunki i posiadane (W…, O…) nie są zleceniami z giełdy
+            const side = c.includes("Załadunek") ? "start" : c.includes("Rozładunek") ? "end" : null;
+            const cell = side && orders.has(oid) ? <PlaceDate o={orders.get(oid)!} side={side} onEdit={onEditOrder} onEditMany={onEditMany} />
+              : !canEdit ? fmt(c, r[c] ?? null)
               : c === "Zleceniodawca" ? <TextCell value={r[c] === "—" ? "" : String(r[c] ?? "")} label={`Zleceniodawca ${oid}`} onCommit={(x) => onEditOrder(oid, field!, x)} />
               : <NumCell value={typeof r[c] === "number" ? (r[c] as number) : null} label={`${c} ${oid}`} onCommit={(x) => onEditOrder(oid, field!, x)} />;
             return <td key={c} className={cls} title={heavy && c === "t/LDM" ? heavyTitle(Number(r["Waga (t)"]), Number(r["LDM"])) : undefined}>{cell}</td>;
@@ -95,9 +116,9 @@ function OrdersTable({ rows, flags, tpl, known, onEditOrder }: { rows: Record<st
  * Edycja składu wariantu: 📌 = zlecenie obowiązkowe w każdym wariancie (zmianę wprowadza „Ponów obliczenia”), „Usuń” i „Dodaj” zmieniają skład tego wariantu
  * (trasa, koszty i zysk liczą się od razu, ranking nie jest przestawiany do czasu „Ponów obliczenia”). Wariant zmieniony ręcznie ma ✏️ i zostaje w rankingu.
  */
-function VariantEditor({ rows, mandatory, fixed, fixedApplied, onFixed, others, onSave }: {
+function VariantEditor({ rows, mandatory, fixed, fixedApplied, onFixed, others, onSave, orders, onEditOrder, onEditMany }: {
   rows: Record<string, Cell>[]; mandatory: string[]; fixed: string[]; fixedApplied: string[]; onFixed: (ids: string[]) => void;
-  others: SimOrder[]; onSave: (ids: string[]) => Promise<string>;
+  others: SimOrder[]; onSave: (ids: string[]) => Promise<string>; orders: Map<string, SimOrder>; onEditOrder: EditFn; onEditMany: EditManyFn;
 }) {
   const ids = rows.map((r) => String(r["Zlecenie"]));
   const [drop, setDrop] = useState<Set<string>>(new Set());
@@ -128,7 +149,7 @@ function VariantEditor({ rows, mandatory, fixed, fixedApplied, onFixed, others, 
         Wariant zmieniony ręcznie ma ✏️ i zostaje w rankingu. Lista „Dodaj” zaczyna się od zafixowanych zleceń, których ten wariant jeszcze nie ma.</p>
       <div className="table-scroll detail-scroll"><table className="mini">
         <thead><tr><th title="Zafixowane = obowiązkowe w każdym wariancie, do odznaczenia. Własne i posiadane zlecenia są obowiązkowe zawsze.">📌 Zafixowane</th><th title="Zaznacz i kliknij „Zapisz zmiany w wariancie”.">Usuń</th>
-          <th>Zlecenie</th><th>Zleceniodawca</th><th>Kody</th><th className="r">LDM</th><th className="r">Waga (t)</th><th className="r">Cena (EUR)</th></tr></thead>
+          <th>Zlecenie</th><th>Zleceniodawca</th><th>🟢▲ Załadunek</th><th>🔴▼ Rozładunek</th><th className="r">LDM</th><th className="r">Waga (t)</th><th className="r">Cena (EUR)</th></tr></thead>
         <tbody>{rows.map((r) => {
           const id = String(r["Zlecenie"]);
           const st = fixedState(id, fixed, fixedApplied);
@@ -138,9 +159,20 @@ function VariantEditor({ rows, mandatory, fixed, fixedApplied, onFixed, others, 
                          title={mand.has(id) ? "Własne i posiadane zlecenia są obowiązkowe zawsze." : "Zafixowane = obowiązkowe w każdym wariancie po „Ponów obliczenia”."} />
                 {mand.has(id) ? <span className="badge fixed own">obowiązkowe</span> : st && <span className={`badge fixed ${st}`} title={FIXED_LABEL[st]}>{st === "release" ? "do zwolnienia" : "zafixowane"}</span>}</td>
               <td><input type="checkbox" checked={drop.has(id)} aria-label={`Usuń ${id} z wariantu`} onChange={(e) => setDrop((d) => { const n = new Set(d); if (e.target.checked) n.add(id); else n.delete(id); return n; })} /></td>
-              <td className="strong">{id}</td><td>{text(r["Zleceniodawca"])}</td><td>{text(r["Kody do wyszukania"])}</td>
-              <td className="r">{typeof r["LDM"] === "number" ? pl1(r["LDM"]) : "—"}</td><td className="r">{typeof r["Waga (t)"] === "number" ? pl1(r["Waga (t)"]) : "—"}</td>
-              <td className="r">{typeof r["Cena (EUR)"] === "number" ? fmtInt(r["Cena (EUR)"]) : "—"}</td>
+              <td className="strong">{id}</td>
+              {(() => {
+                const o = orders.get(id);                                                   // własne ładunki i posiadane (P…, O…) nie są zleceniami z giełdy - bez edycji
+                const nm = (c: string, field: string, fmt: (n: number) => string) => {
+                  const v = typeof r[c] === "number" ? (r[c] as number) : null;
+                  return <td className="r">{o ? <NumCell value={v} label={`${c} ${id}`} onCommit={(x) => onEditOrder(id, field, x)} /> : v === null ? "—" : fmt(v)}</td>;
+                };
+                return <>
+                  <td>{o ? <TextCell value={r["Zleceniodawca"] === "—" ? "" : String(r["Zleceniodawca"] ?? "")} label={`Zleceniodawca ${id}`} onCommit={(x) => onEditOrder(id, "client", x)} /> : text(r["Zleceniodawca"])}</td>
+                  <td>{o ? <PlaceDate o={o} side="start" onEdit={onEditOrder} onEditMany={onEditMany} /> : text(r["Kody do wyszukania"]).split("→")[0]}</td>
+                  <td>{o ? <PlaceDate o={o} side="end" onEdit={onEditOrder} onEditMany={onEditMany} /> : text(r["Kody do wyszukania"]).split("→")[1] ?? "—"}</td>
+                  {nm("LDM", "ldm", pl1)}{nm("Waga (t)", "weight_t", pl1)}{nm("Cena (EUR)", "price_eur", fmtInt)}
+                </>;
+              })()}
             </tr>
           );
         })}</tbody>
@@ -164,10 +196,10 @@ function VariantEditor({ rows, mandatory, fixed, fixedApplied, onFixed, others, 
 }
 
 /** Szczegóły wybranego wariantu: trasa na mapie (z edycją przebiegu), koszty, harmonogram, przeprawy, krok po kroku i zlecenia. */
-export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fixedApplied, onFixed, vias, onVias, onBan, onBanWithOrders, onRemoveOrders, onSend, onTranseu, onEdit, onEditOrder, notify, tpl }: {
+export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fixedApplied, onFixed, vias, onVias, onBan, onBanWithOrders, onRemoveOrders, onSend, onTranseu, onEdit, onEditOrder, onEditMany, onSelectRank, notify, tpl }: {
   v: SimVariant; aid: string; kind: "ltl" | "ftl"; orders: SimOrder[]; all: SimOrder[]; mandatory: string[]; fixed: string[]; fixedApplied: string[]; onFixed: (ids: string[]) => void;
   vias: Via[]; onVias: (vias: Via[]) => void; onBan: () => void; onBanWithOrders: (ids: string[]) => void; onRemoveOrders: (ids: string[]) => void; onSend: () => void;
-  onTranseu: (orders: SimOrder[]) => void; onEdit: (ids: string[]) => Promise<string>; onEditOrder: (id: string, field: string, value: number | string | null) => void; notify: Notify; tpl: number;
+  onTranseu: (orders: SimOrder[]) => void; onEdit: (ids: string[]) => Promise<string>; onEditOrder: EditFn; onEditMany: EditManyFn; onSelectRank?: (rank: number) => void; notify: Notify; tpl: number;
 }) {
   const qc = useQueryClient();
   const [showGhosts, setShowGhosts] = useState(true);
@@ -247,7 +279,7 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fix
         {detail.isLoading && <div className="empty">Wyznaczanie trasy po drogach…</div>}
         {detail.isError && <div className="alert warn">Nie udało się pobrać szczegółów wariantu: {detail.error instanceof Error ? detail.error.message : String(detail.error)}</div>}
         {d && <Suspense fallback={<div className="empty">Ładowanie mapy…</div>}>
-          <SimMap data={d.map} ghosts={showGhosts ? ghosts.data?.ghosts ?? [] : []} vias={d.vias} onVia={onVia} busy={busy || detail.isFetching} fitToken={`${aid}-${kind}-${v.key}`} />
+          <SimMap data={d.map} ghosts={showGhosts ? ghosts.data?.ghosts ?? [] : []} vias={d.vias} onVia={onVia} onGhost={onSelectRank} busy={busy || detail.isFetching} fitToken={`${aid}-${kind}-${v.key}`} />
         </Suspense>}
         <div className="sim-actions nopad map-actions">
           <label className="sim-check map-opt"><input type="checkbox" checked={showGhosts} onChange={(e) => setShowGhosts(e.target.checked)} />
@@ -281,13 +313,13 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fix
         {d && tab === "steps" && (
           <>
             <StepsTable rows={d.steps} />
-            <VariantEditor rows={d.orders_table} mandatory={mandatory} fixed={fixed} fixedApplied={fixedApplied} onFixed={onFixed} others={all} onSave={onEdit} />
+            <VariantEditor rows={d.orders_table} mandatory={mandatory} fixed={fixed} fixedApplied={fixedApplied} onFixed={onFixed} others={all} onSave={onEdit} orders={byId} onEditOrder={onEditOrder} onEditMany={onEditMany} />
           </>
         )}
         {d && tab === "orders" && (
           <>
-            <p className="small muted">Kolumna „Kody do wyszukania” pozwala znaleźć ofertę na giełdzie bez nazwy zleceniodawcy (pomagają też LDM, waga i cena). Zleceniodawcę, LDM, wagę, dystans i cenę można poprawić w tabeli - zmiana zapisuje się w zleceniu (także w historii ofert i w trasach Kalkulatora) i przelicza wyniki.</p>
-            <OrdersTable rows={d.orders_table} flags={d.flags} tpl={tpl} known={new Set(orders.map((o) => o.id))} onEditOrder={onEditOrder} />
+            <p className="small muted">Kolumna „Kody do wyszukania” pozwala znaleźć ofertę na giełdzie bez nazwy zleceniodawcy (pomagają też LDM, waga i cena). Zleceniodawcę, miejsca, daty, LDM, wagę, dystans i cenę można poprawić w tabeli - zmiana zapisuje się w zleceniu (także w historii ofert i w trasach Kalkulatora) i przelicza wyniki.</p>
+            <OrdersTable rows={d.orders_table} flags={d.flags} tpl={tpl} orders={byId} onEditOrder={onEditOrder} onEditMany={onEditMany} />
           </>
         )}
         {d && tab === "orders" && <div className="small muted">{rows.length} {plural(rows.length, "zlecenie", "zlecenia", "zleceń")} w wariancie, w kolejności załadunków.</div>}

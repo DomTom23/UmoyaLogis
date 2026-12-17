@@ -69,6 +69,7 @@ export interface SearchResult {
 export interface SimMapData {
   stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];
   legs: [number, number][][]; straight_legs: number[]; error: string; notes: string[];
+  leg_info?: { from: string; from_kind: string; to: string; to_kind: string; km: number; h: number }[];          // dymek odcinka po najechaniu
 }
 export interface Origin { country: string; postal: string }
 
@@ -124,7 +125,7 @@ export interface PostalCheck {
   db: { total: number; countries: Record<string, number>; built: string }; cache_report: { dropped: number; fixed: number };
 }
 export interface SavedTable { name: string; n_rows: number; created_at: string; updated_at: string; note: string }
-export interface Ghost { rank: number; ids: string[]; shape: [number, number][]; at: [number, number]; max_dev_km: number }
+export interface Ghost { rank: number; ids: string[]; shape: [number, number][]; at: [number, number]; max_dev_km: number; profit?: number; revenue?: number; km?: number; days?: number }
 export interface HistoryRow {
   id: number; uid: string; edited_at?: string | null; first_seen_at: string; last_seen_at: string; seen_count: number; client: string; start_country: string; start_postal: string;
   start_city: string; end_country: string; end_postal: string; end_city: string; load_date: string | null; unload_date: string | null; weight_t: number | null; ldm: number | null;

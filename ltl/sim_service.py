@@ -139,6 +139,24 @@ def assign_uids(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def stop_label(s) -> str:
+    """Podpis przystanku do dymka na mapie: start, punkt dodatkowy, powrót albo numer zlecenia z miejscem."""
+    place = " ".join(x for x in (s.country, s.postal, s.city) if x)
+    if s.kind == "S":
+        return f"Start pojazdu {place}".strip()
+    if s.kind == "W":
+        return f"Punkt dodatkowy {s.order_id} {place}".strip()
+    if s.kind == "R":
+        return f"Powrót {place}".strip()
+    return f"{s.order_id} {place}".strip()
+
+
+def leg_info(stops: list, route) -> list[dict]:
+    """Opis odcinków trasy (skąd, dokąd, km, godziny jazdy) - dymek po najechaniu na odcinek mapy, jak w Streamlicie."""
+    return [{"from": stop_label(a), "from_kind": a.kind, "to": stop_label(b), "to_kind": b.kind, "km": round(float(leg.km)), "h": round(float(leg.hours), 1)}
+            for a, b, leg in zip(stops, stops[1:], route.legs)]
+
+
 def frame_to_rows(df: pd.DataFrame) -> list[dict]:
     return jsonable(df.astype(object).where(df.notna(), None).to_dict("records"))
 
@@ -622,7 +640,7 @@ class SimService:
                 return jsonable({
                     "stops": [{"kind": s.kind, "order_id": s.order_id, "lat": s.lat, "lon": s.lon, "country": s.country,
                                "postal": s.postal, "city": s.city} for s in r.variant.stops],
-                    "legs": [[(float(la), float(lo)) for la, lo in leg.shape] for leg in route.legs],
+                    "legs": [[(float(la), float(lo)) for la, lo in leg.shape] for leg in route.legs], "leg_info": leg_info(r.variant.stops, route),
                     "straight_legs": list(route.straight_legs), "error": route.error, "notes": route.notes})
         raise AnalysisGone(f"{kind}:{key}")
 
@@ -649,8 +667,9 @@ class SimService:
             pts = np.array(shape, dtype=float)
             d = haversine_km(pts[:, 0][:, None], pts[:, 1][:, None], base[:, 0][None, :], base[:, 1][None, :]).min(axis=1)
             at = pts[int(d.argmax())]
-            out.append({"rank": rank, "ids": list(r.variant.order_ids), "shape": [(float(x), float(y)) for x, y in pts], "at": [float(at[0]), float(at[1])],
-                        "max_dev_km": float(d.max())})
+            out.append({"rank": rank, "ids": list(r.variant.loading_order()), "shape": [(float(x), float(y)) for x, y in pts], "at": [float(at[0]), float(at[1])],
+                        "max_dev_km": float(d.max()), "profit": float(r.ev["profit"]), "revenue": float(r.ev["revenue"]), "km": float(r.ev["total_km"]),
+                        "days": float(r.ev["days"])})                      # dymek na mapie: skład, zysk, km i czas wariantu
         return jsonable(out)
 
     def variant_orders(self, aid: str, order_ids: list[str]) -> list[dict]:
@@ -710,7 +729,7 @@ class SimService:
             "key": key, "kind": kind, "vias": self.vias_out(via_list),
             "map": {"stops": [{"kind": s.kind, "order_id": s.order_id, "lat": s.lat, "lon": s.lon, "country": s.country, "postal": s.postal, "city": s.city}
                               for s in v.stops],
-                    "legs": [[(float(la), float(lo)) for la, lo in leg.shape] for leg in route.legs],
+                    "legs": [[(float(la), float(lo)) for la, lo in leg.shape] for leg in route.legs], "leg_info": leg_info(v.stops, route),
                     "straight_legs": list(route.straight_legs), "error": route.error, "notes": list(route.notes)},
             "route": {"has_real": bool(route.has_real), "provider": route.provider, "km": route.km, "hours": route.hours,
                       "straight_legs": list(route.straight_legs), "error": route.error, "notes": list(route.notes), "factor": ROAD_FACTOR},

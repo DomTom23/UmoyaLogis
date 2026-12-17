@@ -54,7 +54,7 @@ const SORT: Record<string, (v: SimVariant) => number | string> = {
 
 export function VariantsStage({ kind, ranking, meta, loading, progress, error, analysis, aid, banned, removed, origin, onOrigin, returnTo, onReturn, startManual, startAt, onStart, points, onPoints, owned, onOwned,
                                 fixed, fixedApplied, hasManual, onFixed, onRecompute, vias, onVias, onBan, onBanWithOrders, onRemoveOrders, onRestore, onRestoreSome, onSend, onTranseu,
-                                onEdit, onEditOrder, notify, tpl }: {
+                                onEdit, onEditOrder, onEditMany, notify, tpl }: {
   kind: "ltl" | "ftl"; ranking: Ranking | undefined; meta: SearchResult | undefined; loading: boolean; progress?: string; error: string;
   analysis: AnalyzeResult | undefined; aid: string | null; banned: string[]; removed: string[]; origin: Origin; onOrigin: (o: Origin) => void;
   returnTo: Origin | null; onReturn: (r: Origin | null) => void;
@@ -63,7 +63,7 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
   vias: Record<string, Via[]>; onVias: (key: string, v: Via[]) => void;
   onBan: (key: string) => void; onBanWithOrders: (key: string, ids: string[]) => void; onRemoveOrders: (ids: string[]) => void; onRestore: () => void;
   onRestoreSome: (orders: string[], variants: string[]) => void; onSend: (v: SimVariant) => void; onTranseu: (orders: SimOrder[]) => void;
-  onEdit: (kind: "ltl" | "ftl", key: string, ids: string[]) => Promise<{ error?: string; key?: string }>; onEditOrder: (id: string, field: string, value: number | string | null) => void; notify: Notify; tpl: number;
+  onEdit: (kind: "ltl" | "ftl", key: string, ids: string[]) => Promise<{ error?: string; key?: string }>; onEditOrder: (id: string, field: string, value: number | string | null) => void; onEditMany: (id: string, patch: Record<string, string | number | null>) => void; notify: Notify; tpl: number;
 }) {
   const [selKey, setSelKey] = useState<string | null>(null);
   const [view, setView] = useState<RankView>("all");                      // podgląd tabeli: nie zmienia rankingu ani obliczeń
@@ -212,7 +212,7 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
         {sel && aid && analysis && (
           <VariantDetail v={sel} aid={aid} kind={kind} orders={orders} all={usable} mandatory={meta?.forced ?? []} fixed={fixed} fixedApplied={fixedApplied} onFixed={onFixed}
                          vias={vias[`${kind}:${sel.key}`] ?? []} onVias={(x) => onVias(`${kind}:${sel.key}`, x)} onBan={() => onBan(sel.key)} onBanWithOrders={(ids) => onBanWithOrders(sel.key, ids)}
-                         onRemoveOrders={onRemoveOrders} onSend={() => onSend(sel)} onTranseu={onTranseu} onEditOrder={onEditOrder} notify={notify} tpl={tpl}
+                         onRemoveOrders={onRemoveOrders} onSend={() => onSend(sel)} onTranseu={onTranseu} onEditOrder={onEditOrder} onEditMany={onEditMany} onSelectRank={(rank) => { const t = pool.find((x) => x.rank === rank); if (t) setSelKey(t.key); }} notify={notify} tpl={tpl}
                          onEdit={async (ids) => { const r = await onEdit(kind, sel.key, ids); if (r.error) return r.error; if (r.key) setSelKey(r.key); return ""; }} />
         )}
       </>
