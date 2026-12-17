@@ -381,7 +381,10 @@ def test_plan_with_coordinates_outside_country_is_healed_on_evaluation(client):
 
 # ------------------------------------------------------------------ Symulator (React): ustawienia, wczytanie, kwalifikacja, ranking
 SIM_COORDS = {("DE", "10115"): (52.52, 13.40), ("DE", "04109"): (51.34, 12.37), ("FR", "75001"): (48.86, 2.35),
-              ("FR", "77140"): (48.27, 2.70), ("PL", "00-001"): (52.23, 21.01)}
+              ("FR", "77140"): (48.27, 2.70), ("PL", "00-001"): (52.23, 21.01),
+              # trzy zlecenia z południa Francji do północnych Niemiec (identyczny ładunek: 2,29 LDM, 4,01 t, 2000 EUR, ta sama data)
+              ("FR", "83220"): (43.09, 6.02), ("FR", "13650"): (43.63, 5.52), ("FR", "30870"): (43.83, 4.28),
+              ("DE", "22867"): (53.60, 9.82), ("DE", "24576"): (53.87, 9.92), ("DE", "21726"): (53.60, 9.33)}
 
 
 class FakeGeo:
@@ -826,7 +829,8 @@ def test_send_variant_keeps_stop_sequence_and_sheet_days_match_paid_days(client)
     import math
 
     import pandas as pd
-    from ltl.costs import CostParams, operating_cost
+    from ltl import runtime, settings
+    from ltl.costs import operating_cost
     c, store, vid = client
     rows = [{"id": i, "client": "N", "start_country": "DE", "start_postal": "20095", "end_country": "FR", "end_postal": "75001",
              "start_lat": 53.5, "start_lon": 10.0 + d, "end_lat": 48.8, "end_lon": 2.3 + d, "ldm": 3.0, "weight_t": 4.0, "price_eur": 800.0}
@@ -839,7 +843,7 @@ def test_send_variant_keeps_stop_sequence_and_sheet_days_match_paid_days(client)
     got = c.get(f"/api/variants/{new['variant_id']}/stops").json()["stops"]
     assert [(s["kind"], s["order_id"]) for s in got] == [(s["kind"], s["order_id"]) for s in stops]
     sheet = c.get(f"/api/variants/{new['variant_id']}").json()["row"]
-    paid_days = operating_cost(sheet["Km"], 4, CostParams())["days"]
+    paid_days = operating_cost(sheet["Km"], 4, runtime.cost_params(settings.sanitize({})))["days"]          # koszty trasy liczą się z ustawień (zasady czasu pracy)
     assert sheet["Dni trasy"] >= paid_days
     assert abs(sheet["Koszt dzienny (€)"] - sheet["Koszt razem (€)"] / sheet["Dni trasy"]) < 0.02      # koszt dzienny = koszt / dni pokazane w arkuszu
     # kolejność w prośbie (np. załadunków wariantu) to też kolejność zleceń na trasie: numery -01, -02 idą za nią, nie za kolejnością w puli
@@ -1218,7 +1222,7 @@ def test_suggest_orders_for_a_route_ranks_by_extra_profit_and_inserts_at_the_bes
     ids = [x["id"] for x in res["candidates"]]
     assert ids[0] == "Z1" and set(ids) == {"Z1", "Z5"}                                                  # Z2 (objazd), Z3 (naczepa), Z4 (termin), T0 (już na trasie) odpadają
     z1 = res["candidates"][0]
-    assert z1["delta_profit"] > 400 and z1["add_km"] < 60 and z1["worsens_windows"] is False and z1["price_estimated"] is False
+    assert z1["delta_profit"] > 150 and z1["add_km"] < 60 and z1["worsens_windows"] is False and z1["price_estimated"] is False
     assert z1["feasible"] is False                                                                      # trasa z fixtury sama jest poza oknami - kandydat jej nie pogarsza
     z5 = next(x for x in res["candidates"] if x["id"] == "Z5")
     assert z5["price_estimated"] is True and "stała cena 300 EUR" in z5["price_note"] and z5["price_rule"].startswith("krótka trasa")
@@ -1231,7 +1235,7 @@ def test_suggest_orders_for_a_route_ranks_by_extra_profit_and_inserts_at_the_bes
     assert ("L", "Z1") in stops and ("U", "Z1") in stops and stops.index(("L", "Z1")) < stops.index(("U", "Z1"))
     assert stops != [("L", "T0"), ("U", "T0"), ("L", "T1"), ("U", "T1"), ("L", "Z1"), ("U", "Z1")] or z1["load_at"] == 4
     after = c.get(f"/api/variants/{var}").json()
-    assert after["row"]["Marża łącznie (€)"] > profit0 + 400 and abs(after["row"]["Marża łącznie (€)"] - z1["profit_after"]) < 1
+    assert after["row"]["Marża łącznie (€)"] > profit0 + 150 and abs(after["row"]["Marża łącznie (€)"] - z1["profit_after"]) < 1
     kid = next(k for k in after["children"] if k["order_id"] == "Z1")
     assert kid["price_estimated"] is False
     # zła pozycja albo zajęty numer = błąd, plan bez zmian
@@ -1713,6 +1717,63 @@ def test_map_data_describes_legs_and_other_variants_for_hover_tooltips(sim_clien
     assert len(mp["leg_info"]) == len(mp["legs"])
     ghosts = c.get(f"/api/sim/analysis/{aid}/ghosts", params={"kind": "ltl", "key": keys[0]}).json()["ghosts"]
     assert ghosts and all({"profit", "revenue", "km", "days"} <= set(g) and g["ids"] for g in ghosts)
+
+
+def test_identical_cargo_offered_with_different_addresses_is_one_duplicate(sim_client):
+    """Ukryte duplikaty: T1573 (Le Pradet), T1163 (Meyrargues) i T1579 (Clarensac) -> północne Niemcy mają tę samą wagę, LDM, cenę i datę, ale różne adresy
+    (załadunki w odległości 70-160 km) - to jedna oferta rozesłana z kilkoma adresami. Zostaje jedna, reszta ma powód „identyczny ładunek”; promień 0 wyłącza regułę."""
+    c = sim_client[0]
+    base = {"source": "Timocom", "weight_t": 4.01, "ldm": 2.29, "price_eur": 2000.0, "load_date": "2026-12-16", "unload_date": "2026-12-17", "status": "OK",
+            "start_country": "FR", "end_country": "DE", "client": ""}
+    rows = [{**base, "id": "T1573", "start_postal": "83220", "end_postal": "22867"}, {**base, "id": "T1163", "start_postal": "13650", "end_postal": "24576"},
+            {**base, "id": "T1579", "start_postal": "30870", "end_postal": "21726"},
+            {**base, "id": "T9", "start_postal": "77140", "end_postal": "10115", "weight_t": 4.5, "ldm": 2.6}]            # inne miejsca, waga i LDM: osobne zlecenie
+    c.put("/api/sim/settings", json={"values": {"s_cab": True, "s_dup": True}})
+    an = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    by = {o["id"]: o for o in an["orders"]}
+    kept = [i for i in ("T1573", "T1163", "T1579") if by[i]["exclusion"] == ""]
+    assert kept == ["T1573"] and "T9" not in kept and by["T9"]["exclusion"] == ""                                       # zostaje pierwsza z identycznych, osobne zlecenie też
+    for i in ("T1163", "T1579"):
+        assert by[i]["exclusion"].startswith("duplikat T1573 (identyczny ładunek") and "200 km" in by[i]["exclusion"]
+    assert by["T1573"]["dup_also"].count("T1163") == 1 and "T1579" in by["T1573"]["dup_also"]
+    assert {"reason": "duplikat", "count": 2} in an["summary"]["reasons"]
+    # promień 100 km: Clarensac (160 km od Le Pradet) zostaje osobno, Meyrargues (70 km) wciąż jest duplikatem
+    c.put("/api/sim/settings", json={"values": {"s_dtwin": 100}})
+    by = {o["id"]: o for o in c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()["orders"]}
+    assert by["T1163"]["exclusion"].startswith("duplikat T1573") and by["T1579"]["exclusion"] == ""
+    c.put("/api/sim/settings", json={"values": {"s_dtwin": 0}})                                                         # wyłączone: wszystkie trzy zostają
+    by = {o["id"]: o for o in c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()["orders"]}
+    assert all(by[i]["exclusion"] == "" for i in ("T1573", "T1163", "T1579"))
+
+
+def test_twin_cargo_rule_is_conservative_about_what_counts_as_identical():
+    import pandas as pd
+    from ltl.duplicates import DupParams, find_twin_cargo
+    row = dict(start_country="FR", end_country="DE", weight_t=4.01, ldm=2.29, price_eur=2000.0, load_date="2026-12-16", start_geo="baza", end_geo="baza")
+
+    def frame(*specs):
+        return pd.DataFrame([{**row, "id": f"T{n}", **kw} for n, kw in enumerate(specs, start=1)])
+    near = dict(start_lat=43.0, start_lon=6.0, end_lat=53.6, end_lon=9.8)
+    near2 = dict(start_lat=43.6, start_lon=5.5, end_lat=53.9, end_lon=9.9)
+    prio = lambda df: pd.Series([1.0] * len(df), index=df.index)
+    p = DupParams(twin_km=200.0)
+    df = frame(near, near2)
+    assert find_twin_cargo(df, prio(df), p) == {1: "T1 (identyczny ładunek: ta sama waga, LDM, cena i data, miejsca do 200 km)"}
+    assert find_twin_cargo(df, prio(df), DupParams()) == {}                                                             # domyślnie wyłączone (twin_km = 0)
+    for bad in (dict(weight_t=4.02), dict(ldm=2.3), dict(price_eur=1990.0), dict(end_country="NL"), dict(load_date="2026-12-20")):
+        d = frame(near, {**near2, **bad})
+        d["load_date"] = pd.to_datetime(d["load_date"])
+        assert find_twin_cargo(d, prio(d), p) == {}, bad                                                                 # inna waga / LDM / cena / kraj / data nie jest tym samym ładunkiem
+    far = frame(near, dict(start_lat=48.8, start_lon=2.3, end_lat=53.9, end_lon=9.9))                                    # Paryż: poza promieniem 200 km od załadunku
+    assert find_twin_cargo(far, prio(far), p) == {}
+    ftl = frame(dict(near, ldm=13.6, weight_t=24.0), dict(near2, ldm=13.6, weight_t=24.0))                              # FTL: identyczne liczby są normalne
+    assert find_twin_cargo(ftl, prio(ftl), p) == {}
+    noprice = frame(dict(near, price_eur=float("nan")), dict(near2, price_eur=float("nan")))
+    assert find_twin_cargo(noprice, prio(noprice), p) == {}                                                              # bez ceny z oferty nie ma dowodu
+    approx = frame(dict(near, start_geo="kraj"), near2)
+    assert find_twin_cargo(approx, prio(approx), p) == {}                                                                # punkt „ze środka kraju” nic nie mówi o położeniu
+    best = frame(near, near2)
+    assert find_twin_cargo(best, pd.Series([1.0, 9.0], index=best.index), p) == {0: "T2 (identyczny ładunek: ta sama waga, LDM, cena i data, miejsca do 200 km)"}   # zostaje wyższy priorytet
 
 
 def test_search_result_is_remembered_for_identical_data_and_ignores_client_names(sim_client, monkeypatch):

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Mapping
+from typing import Mapping, Optional
+
+from .worktime import WorkRules, duty_days, duty_days_prorated, weeks_needed
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,7 @@ class CostParams:
     # stawki wg kraju (kod ISO -> wartość); kraj bez wpisu dostaje stawkę ogólną powyżej. Działają tam, gdzie znamy kilometry w krajach (trasa po drogach).
     toll_by_country: Mapping[str, float] = field(default_factory=dict, hash=False)     # myto EUR/km
     fuel_by_country: Mapping[str, float] = field(default_factory=dict, hash=False)     # cena paliwa EUR/l (tam, gdzie się jedzie)
+    rules: Optional[WorkRules] = None  # zasady czasu pracy (rozp. 561/2006, ``worktime``); None = dawny model: doba = 9 h jazdy i obsługi razem
 
 
 def weekly_rest_days(weekly_rest_h: float) -> float:
@@ -33,13 +36,24 @@ def weekly_rest_days(weekly_rest_h: float) -> float:
 def trip_time(distance_km: float, n_stops: int, p: CostParams, extra_h: float = 0.0, round_days: bool = True) -> dict:
     """Czas jazdy i liczba dni pracy z uwzględnieniem pauz.
 
-    Dzień pracy = max_drive_h_day godzin (jazda + załadunki). Po każdych 56 h jazdy
+    Z ``p.rules`` (zasady czasu pracy): doby liczy ``worktime.duty_days`` - jazda najwyżej 9 h (10 h dwa razy w tygodniu), jazda i obsługa razem do
+    ``work_day_h``, doba z przerwami 45 min po 4,5 h jazdy najwyżej 13 h; obsługa (załadunki) NIE wlicza się do limitu jazdy. Odpoczynki tygodniowe
+    (``worktime.weeks_needed``: 56 h jazdy w tygodniu, 90 h w dwóch tygodniach, 60 h pracy, 6 dób) dodają ``weekly_rest_days`` każdy.
+
+    Bez ``p.rules`` (dawny model): dzień pracy = max_drive_h_day godzin (jazda + załadunki razem). Po każdych 56 h jazdy
     doliczany jest tygodniowy odpoczynek (płatny jak dzień pracy: auto stoi, kierowca jest w kosztach).
+
     ``round_days=False`` liczy dni proporcjonalnie do godzin pracy (minimum jeden dzień) zamiast zaokrąglać w górę do pełnych dni: tak
     wygląda udział zlecenia w kosztach wspólnej trasy (pełny, zaokrąglony dzień dostaje dopiero cała trasa), używa tego limit cen szacunkowych.
     """
     drive_h = distance_km / p.avg_speed_kmh
-    work_h = drive_h + n_stops * p.handling_h_per_stop + extra_h
+    other_h = n_stops * p.handling_h_per_stop + extra_h
+    work_h = drive_h + other_h
+    r = p.rules
+    if r is not None:
+        d = duty_days(drive_h, other_h, r) if round_days else duty_days_prorated(drive_h, other_h, r)
+        weeks = weeks_needed(drive_h, work_h, int(math.ceil(d - 1e-9)), r)
+        return {"drive_h": drive_h, "work_h": work_h, "days": d + (weeks - 1) * p.weekly_rest_days}
     work_days = max(1, math.ceil(work_h / p.max_drive_h_day - 1e-9)) if round_days else max(1.0, work_h / p.max_drive_h_day)
     weekly_rests = max(0, math.ceil(drive_h / p.max_drive_h_week - 1e-9) - 1)
     days = work_days + weekly_rests * p.weekly_rest_days

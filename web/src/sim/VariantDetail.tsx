@@ -248,7 +248,7 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fix
           <em>{[`paliwo ${fmtInt(k?.fuel ?? v.fuel ?? null)}`, `myto ${fmtInt(k?.tolls ?? v.tolls ?? null)}`, `praca ${fmtInt(k?.labor ?? v.labor ?? null)}`].join(" · ")}</em></div>
         <div className="kpi" title="Pełne: z ładunkiem. Puste: między rozładunkiem a kolejnym załadunkiem. Pod spodem suma kilometrów trasy."><span>Km pełne / puste</span>
           <b>{fmtInt(k ? k.loaded_km : v.km - v.empty_km)} / {fmtInt(k?.empty_km ?? v.empty_km)}</b><em>razem {fmtInt(k?.total_km ?? v.km)} km</em></div>
-        <div className="kpi" title="Dni pracy z limitem 9 h dziennie i odpoczynkiem tygodniowym."><span>Czas</span><b>{fmtDec1(k?.days ?? v.days)} dnia</b><em>{k ? `jazda ${fmtDec1(k.drive_h)} h` : v.end ? `koniec ${v.end}` : " "}</em></div>
+        <div className="kpi" title="Dni pracy wg zasad czasu pracy kierowcy (jazda 9/10 h, przerwy, doba 13 h) i odpoczynek tygodniowy."><span>Czas</span><b>{fmtDec1(k?.days ?? v.days)} dnia</b><em>{k ? `jazda ${fmtDec1(k.drive_h)} h` : v.end ? `koniec ${v.end}` : " "}</em></div>
         <div className="kpi" title="Harmonogram z oknami czasowymi ofert, limitami jazdy i odpoczynkami."><span>Terminy</span>
           <b className={(sch ? sch.feasible : v.feasible) ? "pos" : "neg"}>{(sch ? sch.feasible : v.feasible) ? "✓ w oknach" : `⚠ +${fmtDec1(sch?.max_late_h ?? 0)} h`}</b>
           <em>{sch ? `${fmtDec1(sch.total_h / 24)} dnia od wyjazdu` : " "}</em></div>

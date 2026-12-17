@@ -27,6 +27,7 @@ from ltl.ownpoints import OWNED_ORDER_COLS, POINT_COLS, build_extra_points, buil
 from ltl.variant_edit import build_variant
 from ltl.ordertable import code_match, filter_orders, merge_edits, parse_codes
 from ltl.runtime import short_rule as _short_rule
+from ltl.runtime import work_rules as _work_rules
 from ltl.pricing import DEFAULT_RULES, RULE_COLUMNS, DIRECTION_LABELS, ShortRule, apply_price_rules, frame_to_rules, rules_to_frame
 from ltl.ranking import Ranked, rank_by_real_routes, ranked_to_frame, variant_key
 from ltl.schedule import ScheduleParams, from_h, order_windows
@@ -421,7 +422,8 @@ with st.sidebar:
         charge_idle = st.checkbox("Doliczaj dni czekania do kosztów", key="s_idle", disabled=not use_windows,
                                   help="Gdy pojazd czeka na otwarcie okna (np. noc i dzień), dni kalendarzowe ponad dni pracy "
                                        "wchodzą do kosztów (koszt dnia pracy). Bez tego czekanie jest „za darmo”.")
-        st.caption("Dzień pracy (9 h jazdy i obsługi) i limit 56 h jazdy w tygodniu są stałe. Pola oznaczone jako wyszarzone "
+        st.caption("Czas pracy kierowcy liczymy wg rozporządzenia 561/2006 (jazda 9/10 h, przerwa 45 min po 4,5 h, doba 13 h, 56 h jazdy w tygodniu); jego ustawienia "
+                   "(wydłużenia, czas pracy w dobie, skrócone odpoczynki) zmienia się w nowym Symulatorze. Pola oznaczone jako wyszarzone "
                    "działają tylko przy włączonych oknach czasowych.")
 
     # 4. szukanie doładunków
@@ -471,7 +473,8 @@ with st.sidebar:
             st.warning(f"Zapora w wariancie ({d_var:g} km) jest mniejsza niż promień punktu na mapie ({d_geo:g} km) - "
                        f"stosuję {_var_eff:g} km.")
         dup_params = DupParams(enabled=dup_on, prefix_len=int(d_pre), geo_radius_km=d_geo, city_match=d_agg,
-                               date_windows=d_agg, chain=d_agg, var_radius_km=_var_eff)
+                               date_windows=d_agg, chain=d_agg, var_radius_km=_var_eff,
+                               twin_km=float(st.session_state.get("s_dtwin", 0.0)))
         st.caption("Duplikat: ten sam kod odbioru i zrzutu albo ta sama miejscowość, albo jeden koniec identyczny, a drugi z "
                    "podobnym kodem, albo załadunek i rozładunek w tych samych punktach na mapie. Waga i LDM nie mają znaczenia. "
                    "Z każdej grupy duplikatów zostaje najlepsza oferta.")
@@ -513,7 +516,7 @@ cost = CostParams(day_cost_eur=day_cost, avg_speed_kmh=speed, fuel_l_per_100km=c
                   fuel_price_eur=fuel_price, toll_eur_per_km=toll,
                   channel_crossing_eur=channel_fee, alpine_tunnel_eur=tunnel_fee, handling_h_per_stop=handling_h,
                   waypoint_stop_h=waypoint_h, weekly_rest_days=weekly_rest_days(weekly_rest),
-                  toll_by_country=_country_rates()[0], fuel_by_country=_country_rates()[1])
+                  toll_by_country=_country_rates()[0], fuel_by_country=_country_rates()[1], rules=_work_rules(st.session_state))
 route_opts = RouteOptions(avoid_switzerland=avoid_ch)
 opt = OptimizerParams(max_detour_km=max_detour, max_ldm=cargo.max_ldm, max_weight_t=cargo.max_weight_t,
                       top_n=max(n_check, top_n),   # kandydaci do sprawdzenia na drogach
@@ -1391,7 +1394,7 @@ sched_params = ScheduleParams(
     enabled=use_windows, speed_kmh=cost.avg_speed_kmh, max_work_h_day=cost.max_drive_h_day,
     max_drive_h_week=cost.max_drive_h_week, daily_rest_h=daily_rest, weekly_rest_h=weekly_rest,
     handling_h=cost.handling_h_per_stop, waypoint_h=cost.waypoint_stop_h, open_h=float(open_h), close_h=float(close_h),
-    tolerance_h=tol_h, charge_idle_days=charge_idle, start_at=start_at)
+    tolerance_h=tol_h, charge_idle_days=charge_idle, start_at=start_at, rules=cost.rules)
 time_ctx = TimeCtx(sched_params, order_windows(orders_opt, sched_params))
 # usunięte warianty: szukamy o tyle więcej kandydatów, ile usunięto, żeby lista znów miała komplet (na miejsce usuniętych wchodzą kolejne)
 banned = frozenset(removed["variants"])
@@ -1703,7 +1706,7 @@ def render_ranking(tab, kind: str, candidates: list, stats: dict, title: str, hi
             ("Cena / km", f"{ev['revenue'] / ev['total_km']:.2f} EUR" if ev["total_km"] else "—", None, "",
              "Przychód podzielony przez cały przejechany dystans (z pustymi kilometrami)."),
             ("Czas", f"{ev['days']:.1f} dnia", f"jazda {ev['drive_h']:.1f} h", "",
-             "Dni pracy z limitem 9 h dziennie i odpoczynkiem tygodniowym."),
+             "Dni pracy wg zasad czasu pracy kierowcy (jazda 9/10 h, przerwy, doba 13 h) i odpoczynek tygodniowy."),
             ("Terminy", "✓ w oknach" if sch.feasible else f"⚠ +{sch.max_late_h:.1f} h",
              f"{sch.total_h / 24:.1f} dnia od wyjazdu", "pos" if sch.feasible else "neg",
              "Harmonogram z oknami czasowymi ofert, limitami jazdy i odpoczynkami. Czas od wyjazdu do końca ostatniego rozładunku."),

@@ -13,6 +13,10 @@ Dodatkowo (domyślnie włączone, ``DupParams``): ta sama miejscowość (nazwa z
 przechodnio: A~B i B~C = jedna grupa, zostaje najlepsza oferta (``chain``). Ostatnia zapora działa w optymalizatorze: dwa zlecenia
 o załadunkach i rozładunkach w promieniu ``var_radius_km`` (domyślnie 50 km) nigdy nie trafią do jednego wariantu.
 
+Trzeci etap (``find_twin_cargo``, ``DupParams.twin_km``): **identyczny ładunek** - ta sama para krajów, ta sama waga, LDM i cena (co do grosza i setnej tony), zgodne daty,
+a załadunki i rozładunki w promieniu ``twin_km`` (domyślnie 200 km) - to jedna oferta rozesłana z różnymi adresami (np. trzy zlecenia z południa Francji do północnych
+Niemiec: 2,29 LDM, 4,01 t, 2000 EUR, ta sama data). Zlecenia FTL (powyżej 11,9 LDM) i bez ceny z oferty są pomijane, bo takie same liczby bywają tam normalne.
+
 Drugi etap (po ustaleniu położenia kodów pocztowych, ``find_geo_duplicates``): oferty, których załadunek wypada w tym
 samym punkcie na mapie (w promieniu ``geo_radius_km``, nawet gdy kody lub nazwy miejscowości są różne) i rozładunek też,
 przy zgodnych datach (waga i LDM bez znaczenia). Punkty „na środku kraju” i przybliżone z podobnych kodów (kod, którego nie udało się zlokalizować) są
@@ -39,6 +43,7 @@ class DupParams:
     city_match: bool = True         # ta sama miejscowość (z oferty) = to samo miejsce
     date_windows: bool = True       # daty jako okna załadunku: zachodzące na siebie okna są zgodne
     chain: bool = True              # duplikaty łączą się przechodnio (A~B, B~C = jedna grupa)
+    twin_km: float = 0.0            # identyczny ładunek (kraje, waga, LDM, cena, daty): załadunki i rozładunki w tym promieniu to duplikat; 0 = wyłączone
 
 
 def _norm(postal) -> str:
@@ -294,5 +299,54 @@ def find_geo_duplicates(df: pd.DataFrame, priority: pd.Series, p: DupParams = Du
                       if haversine_km(sl[rep], so[rep], sl[k], so[k]) <= cap and haversine_km(el[rep], eo[rep], el[k], eo[k]) <= cap]
             for k in joined:
                 dup[idx[k]] = ids[rep]
+            rest = [k for k in rest[1:] if k not in set(joined)]
+    return dup
+
+
+TWIN_MAX_LDM = 11.9      # = eligibility.FTL_MIN_LDM: zlecenia FTL (cała naczepa) mają często te same liczby (13,6 LDM / 24 t), więc nie są porównywane
+
+
+def find_twin_cargo(df: pd.DataFrame, priority: pd.Series, p: DupParams = DupParams()) -> dict:
+    """Duplikaty typu „identyczny ładunek”: ta sama para krajów załadunku i rozładunku, **ta sama waga, LDM i cena z oferty**, zgodne daty załadunku,
+    a załadunki i rozładunki w promieniu ``twin_km`` od oferty wzorcowej (najlepszej wg ``priority``). Wymaga położenia (start_lat/lon, end_lat/lon;
+    punkty ze środka kraju i przybliżone są pomijane) oraz kolumn ``start_country``, ``end_country``, ``weight_t``, ``ldm``, ``price_eur``.
+    Zwraca ``{indeks duplikatu: "Tn (identyczny ładunek: ...)"}``; zostaje oferta z najwyższym ``priority`` (przy remisie wcześniejsza w tabeli)."""
+    if not p.enabled or p.twin_km <= 0 or len(df) < 2:
+        return {}
+    need = ("start_lat", "start_lon", "end_lat", "end_lon", "start_country", "end_country", "weight_t", "ldm", "price_eur", "id")
+    if any(c not in df.columns for c in need):
+        return {}
+    ok = df[["start_lat", "start_lon", "end_lat", "end_lon"]].notna().all(axis=1)
+    for side in ("start_geo", "end_geo"):
+        if side in df.columns:
+            ok &= ~df[side].astype(str).isin(["kraj", "prefiks"])
+    w, ldm, pr = (pd.to_numeric(df[c], errors="coerce") for c in ("weight_t", "ldm", "price_eur"))
+    ok &= (w > 0) & (ldm > 0) & (pr > 0) & (ldm < TWIN_MAX_LDM)
+    sub = df[ok]
+    if len(sub) < 2:
+        return {}
+    groups: dict[tuple, list] = {}
+    for idx, key in zip(sub.index, zip(sub["start_country"].astype(str).str.upper(), sub["end_country"].astype(str).str.upper(),
+                                       w[ok].round(2), ldm[ok].round(2), pr[ok].round(0))):
+        groups.setdefault(key, []).append(idx)
+    order = {i: n for n, i in enumerate(df.index)}
+    prio = priority.to_dict()
+    recs = {i: r for i, r in zip(sub.index, sub.to_dict("records"))}
+    dup: dict = {}
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        rest = sorted(members, key=lambda i: (-float(prio.get(i, 0.0)), order[i]))
+        while len(rest) > 1:
+            rep = rest[0]
+            r0 = recs[rep]
+            joined = []
+            for k in rest[1:]:
+                rk = recs[k]
+                if (float(haversine_km(r0["start_lat"], r0["start_lon"], rk["start_lat"], rk["start_lon"])) <= p.twin_km
+                        and float(haversine_km(r0["end_lat"], r0["end_lon"], rk["end_lat"], rk["end_lon"])) <= p.twin_km and dates_ok(r0, rk, p)):
+                    joined.append(k)
+            for k in joined:
+                dup[k] = f"{r0['id']} (identyczny ładunek: ta sama waga, LDM, cena i data, miejsca do {p.twin_km:g} km)"
             rest = [k for k in rest[1:] if k not in set(joined)]
     return dup

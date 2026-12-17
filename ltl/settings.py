@@ -26,9 +26,11 @@ SPEC: dict[str, tuple] = {
     "s_topn": (10, "num", 3, 20), "s_ncheck": (20, "num", 10, 40),
     "s_win": (True, "bool"), "s_open": (6, "num", 0, 23), "s_close": (18, "num", 1, 24), "s_tol": (0.0, "num", 0.0, 24.0),
     "s_drest": (11.0, "num", 0.0, 24.0), "s_wrest": (45.0, "num", 0.0, 96.0), "s_idle": (True, "bool"),
+    "s_wk_on": (True, "bool"), "s_wk_drive": (9.0, "num", 4.5, 10.0), "s_wk_ext": (2, "num", 0, 2), "s_wk_work": (12.0, "num", 6.0, 13.0),     # zasady czasu pracy kierowcy (ltl/worktime.py)
+    "s_wk_short": (0, "num", 0, 3),
     "s_semi": (True, "bool"), "s_adr": (False, "bool"), "s_lift": (False, "bool"), "s_cab": (True, "bool"),
     "s_ftl": (True, "bool"),
-    "s_dup": (True, "bool"), "s_dpre": (3, "num", 2, 5), "s_dgeo2": (10.0, "num", 0.0, 50.0), "s_dvar": (50.0, "num", 0.0, 100.0), "s_dagg": (True, "bool"),      # s_dgeo2 zastąpiło s_dgeo (3 km)
+    "s_dup": (True, "bool"), "s_dpre": (3, "num", 2, 5), "s_dgeo2": (10.0, "num", 0.0, 50.0), "s_dvar": (50.0, "num", 0.0, 100.0), "s_dagg": (True, "bool"), "s_dtwin": (200.0, "num", 0.0, 500.0),      # s_dtwin = identyczny ładunek (waga, LDM, cena, daty) w tym promieniu = duplikat; s_dgeo2 zastąpiło s_dgeo (3 km)
     "s_est": (True, "bool"), "s_avoidch": (True, "bool"),
     "s_sh_on": (True, "bool"), "s_sh_km": (300.0, "num", 0.0, 1000.0), "s_sh_from": (1.0, "num", 0.0, 13.6), "s_sh_split": (4.0, "num", 0.1, 13.6),
     "s_sh_to": (11.9, "num", 0.1, 13.6), "s_sh_p1": (300.0, "num", 0.0, 5000.0), "s_sh_p2": (500.0, "num", 0.0, 5000.0),         # osobne szacowanie krótkich tras
@@ -196,6 +198,7 @@ def settings_ui(admin: bool = True) -> list[dict]:
     """Grupy ustawień: ``shared`` = wspólne dla wszystkich kont i formatów (`GLOBAL_KEYS`), pozostałe są osobiste (w formacie)."""
     from .eligibility import ALL_BODIES, FTL_MIN_LDM
     win = {"key": "s_win", "truthy": True}
+    wk = {"key": "s_wk_on", "truthy": True}
     custom = {"key": "s_dlevel", "equals": "Własny"}
     dup_on = {"key": "s_dup", "truthy": True}
     groups = [
@@ -273,21 +276,30 @@ def settings_ui(admin: bool = True) -> list[dict]:
                    "zleceniodawcy). Wyłączone: takie oferty odpadają także z rankingu FTL."),
          ]},
         {"id": "time", "title": "Czas i terminy", "shared": False, "open": False,
-         "note": "Dzień pracy (9 h jazdy i obsługi) i limit 56 h jazdy w tygodniu są stałe. Wyszarzone pola działają tylko przy "
-                 "włączonych oknach czasowych.",
+         "note": "Czas pracy kierowcy liczymy wg rozporządzenia 561/2006 i polskiej ustawy (opis: CZAS_PRACY.md): jazda 9 h (10 h dwa razy w tygodniu), przerwa 45 min po "
+                 "4,5 h jazdy, doba z odpoczynkiem 13 h, 56 h jazdy w tygodniu i 90 h w dwóch tygodniach. Załadunek i rozładunek nie liczą się do limitu jazdy, "
+                 "ale do czasu pracy i doby. Wyszarzone pola działają tylko przy włączonych oknach czasowych albo zasadach czasu pracy.",
          "fields": [
              _num("s_speed", "Średnia prędkość", 1, "Służy do szacowania czasu przejazdu i liczby dni pracy.", "km/h"),
              _num("s_hand", "Czas na załadunek / rozładunek", 0.5, "Liczony dla każdego załadunku i rozładunku; wlicza się do czasu "
-                  "pracy i liczby dni.", "h"),
+                  "pracy i doby, ale nie do limitu jazdy.", "h"),
              _num("s_wph", "Postój w punkcie dodatkowym", 0.5, "Czas pracy doliczany za każdy obowiązkowy punkt dodatkowy.", "h"),
-             _num("s_wrest", "Odpoczynek tygodniowy", 1, "Po 56 h jazdy w tygodniu. Liczy się do kosztów (w pełnych dobach: 45 h = 2 doby) "
-                  "i do harmonogramu.", "h"),
+             _bool("s_wk_on", "Zasady czasu pracy kierowcy (561/2006)", "Wyłączone = dawny, uproszczony model: dzień pracy to 9 h jazdy i obsługi razem, "
+                   "bez przerw i okna doby (zawyża liczbę dni przy trasach z załadunkami)."),
+             _num("s_wk_drive", "Dzienny czas jazdy", 0.5, "Standardowo 9 h.", "h", wk),
+             _num("s_wk_ext", "Wydłużenia jazdy do 10 h w tygodniu", 1, "Ile razy w tygodniu doba może mieć 10 h jazdy (standardowo 2, 0 = nigdy).", "razy", wk),
+             _num("s_wk_work", "Maks. czas pracy w dobie", 0.5, "Jazda + załadunek, rozładunek i inne czynności. Norma na etacie to 8 h, "
+                  "w systemie równoważnym można planować do 12 h (okno doby z odpoczynkiem 11 h to 13 h).", "h", wk),
+             _num("s_wk_short", "Skrócone odpoczynki dobowe (9 h)", 1, "Ile razy między odpoczynkami tygodniowymi wolno skrócić odpoczynek dobowy do 9 h "
+                  "(przepisy dopuszczają 3). Przy 0 każdy odpoczynek dobowy trwa tyle, co ustawiony niżej, a doba najwyżej 24 h minus ten odpoczynek.", "razy", wk),
+             _num("s_drest", "Odpoczynek dobowy", 0.5, "Regularny odpoczynek dobowy (standardowo 11 h).", "h"),
+             _num("s_wrest", "Odpoczynek tygodniowy", 1, "Po 56 h jazdy w tygodniu (albo po 90 h w dwóch tygodniach, albo najpóźniej po 6 dobach). Liczy się do kosztów "
+                  "(w pełnych dobach: 45 h = 2 doby) i do harmonogramu.", "h"),
              _bool("s_win", "Uwzględniaj okna czasowe ofert", "Wariant musi mieścić się w oknach załadunku i rozładunku z ofert. Po "
-                   "wyłączeniu harmonogram jest tylko pokazywany, a dni liczone prosto (9 h pracy na dzień + odpoczynek tygodniowy)."),
+                   "wyłączeniu harmonogram jest tylko pokazywany, a dni liczone prosto (wg zasad czasu pracy, bez czekania na okna)."),
              _num("s_open", "Przeładunki od", 1, "Gdy oferta podaje tylko datę, przeładunek jest możliwy w tych godzinach.", "godz.", win),
              _num("s_close", "Przeładunki do", 1, unit="godz.", when=win),
              _num("s_tol", "Tolerancja spóźnienia", 0.5, "O tyle godzin wolno się spóźnić na koniec okna.", "h", win),
-             _num("s_drest", "Odpoczynek dobowy", 0.5, unit="h", when=win),
              _bool("s_idle", "Doliczaj dni czekania do kosztów", "Gdy pojazd czeka na otwarcie okna, dni kalendarzowe ponad dni pracy "
                    "wchodzą do kosztów. Bez tego czekanie jest „za darmo”.", win),
          ]},
@@ -317,6 +329,8 @@ def settings_ui(admin: bool = True) -> list[dict]:
              _num("s_dvar", "Zapora w wariancie: promień", 1, "Zlecenia o załadunkach i rozładunkach w tym promieniu (zgodne daty) nigdy "
                   "nie trafią do jednego wariantu. 0 = wyłącz.", "km", custom),
              _bool("s_dagg", "Ostre wykrywanie: miejscowość, okna dat, grupy", when=custom),
+             _num("s_dtwin", "Identyczny ładunek: promień", 10, "Zlecenia LTL z tą samą parą krajów, wagą, LDM, ceną z oferty i datą, których załadunki i rozładunki "
+                  "leżą w tym promieniu, to jedna oferta rozesłana z różnymi adresami - zostaje najlepsza. 0 = wyłącz.", "km", dup_on),
          ]},
         {"id": "truck", "title": "Wymiary zestawu i trasy", "shared": False, "open": False,
          "fields": [

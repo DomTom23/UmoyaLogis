@@ -14,6 +14,7 @@ from .pricing import ShortRule
 from .routing import VALHALLA_URL, RouteOptions, TruckProfile
 from .schedule import ScheduleParams
 from .settings import PROVIDERS, global_part, sanitize
+from .worktime import WorkRules
 
 
 def format_values(data: dict | None, glob: dict | None = None) -> dict:
@@ -36,12 +37,23 @@ def country_rates(rows) -> tuple[dict, dict]:
     return toll, fuel
 
 
+def work_rules(s: Mapping) -> WorkRules | None:
+    """Zasady czasu pracy kierowcy z ustawień (rozp. 561/2006); ``s_wk_on`` wyłączone = dawny, uproszczony model (doba = 9 h jazdy i obsługi razem).
+    Odpoczynki dobowy i tygodniowy to te same ustawienia, które dotąd sterowały harmonogramem (``s_drest``, ``s_wrest``)."""
+    if not s.get("s_wk_on", True):
+        return None
+    rest = min(float(s.get("s_drest", 11.0)), 18.0)                      # doba krótsza niż 6 h nie ma sensu: odpoczynek dobowy najwyżej 18 h
+    return WorkRules(drive_day_h=float(s.get("s_wk_drive", 9.0)), ext_per_week=int(s.get("s_wk_ext", 2)), rest_h=rest,
+                     short_rest_h=min(9.0, rest), short_per_week=int(s.get("s_wk_short", 0)), weekly_rest_h=float(s.get("s_wrest", 45.0)),
+                     work_day_h=float(s.get("s_wk_work", 12.0)))
+
+
 def cost_params(s: Mapping) -> CostParams:
     toll_cc, fuel_cc = country_rates(s.get("s_countries"))
     return CostParams(toll_by_country=toll_cc, fuel_by_country=fuel_cc, day_cost_eur=s["s_day"], avg_speed_kmh=s["s_speed"], fuel_l_per_100km=s["s_cons"],
                       fuel_price_eur=s["s_fuel"], toll_eur_per_km=s["s_toll"], channel_crossing_eur=s["s_chan"],
                       alpine_tunnel_eur=s["s_tun"], handling_h_per_stop=s["s_hand"], waypoint_stop_h=s["s_wph"],
-                      weekly_rest_days=weekly_rest_days(s["s_wrest"]))
+                      weekly_rest_days=weekly_rest_days(s["s_wrest"]), rules=work_rules(s))
 
 
 def short_rule(s: Mapping) -> ShortRule:
@@ -65,7 +77,7 @@ def schedule_params(s: Mapping, cost: CostParams, start_at=None) -> SchedulePara
         enabled=s["s_win"], speed_kmh=cost.avg_speed_kmh, max_work_h_day=cost.max_drive_h_day,
         max_drive_h_week=cost.max_drive_h_week, daily_rest_h=s["s_drest"], weekly_rest_h=s["s_wrest"],
         handling_h=cost.handling_h_per_stop, waypoint_h=cost.waypoint_stop_h, open_h=float(s["s_open"]),
-        close_h=float(s["s_close"]), tolerance_h=s["s_tol"], charge_idle_days=s["s_idle"], start_at=start_at)
+        close_h=float(s["s_close"]), tolerance_h=s["s_tol"], charge_idle_days=s["s_idle"], start_at=start_at, rules=cost.rules)
 
 
 def truck_profile(s: Mapping) -> TruckProfile:
