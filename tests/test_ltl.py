@@ -2853,7 +2853,7 @@ def test_cena_szacunkowa_tylko_gdy_przychod_nie_wiekszy_niz_2x_koszt():
     from ltl.costs import CostParams, operating_cost
     from ltl.pricing import limit_estimates_by_cost
     cost = CostParams()
-    c500 = operating_cost(500, 2, cost)["total"]
+    c500 = operating_cost(500, 2, cost, round_days=False)["total"]
     df = pd.DataFrame({
         "id": ["A", "B", "C", "D", "E"],
         "price_used_eur": [1.9 * c500, 2.1 * c500, 5000.0, 2.1 * c500, 2.1 * c500],
@@ -2875,8 +2875,8 @@ def test_estimate_limit_counts_fuel_work_days_and_tolls_but_not_crossings_and_ex
     from ltl.pricing import limit_estimates_by_cost
     plain = CostParams()
     with_fees = CostParams(channel_crossing_eur=900.0, alpine_tunnel_eur=900.0)
-    c = operating_cost(800, 2, plain)
-    assert abs(c["total"] - (c["fuel"] + c["labor"] + c["tolls"])) < 1e-9 and c["total"] == operating_cost(800, 2, with_fees)["total"]
+    c = operating_cost(800, 2, plain, round_days=False)
+    assert abs(c["total"] - (c["fuel"] + c["labor"] + c["tolls"])) < 1e-9 and c["total"] == operating_cost(800, 2, with_fees, round_days=False)["total"]
     price = 2.0 * c["total"] + 1.0                                                              # tuż nad granicą 2 x koszt
     df = pd.DataFrame({"price_used_eur": [price, 2.0 * c["total"]], "price_kind": ["szacunek"] * 2, "price_note": ["", ""], "exclusion": ["", ""]})
     for cost in (plain, with_fees):                                                              # opłaty za przeprawy nie rozluźniają filtra
@@ -2884,6 +2884,31 @@ def test_estimate_limit_counts_fuel_work_days_and_tolls_but_not_crossings_and_ex
         assert out.price_kind.tolist() == ["brak", "szacunek"]                                   # dokładnie 2 x koszt jeszcze przechodzi, powyżej nie
     why = out.exclusion.iloc[0]
     assert "ponad 2 x koszt zlecenia" in why and f"paliwo {c['fuel']:.0f}" in why and f"praca {c['labor']:.0f}" in why and f"myto {c['tolls']:.0f}" in why
+
+
+def test_estimate_limit_uses_prorated_work_days_not_rounded_up_days():
+    """Zgłoszenie z użytkowania: FR 54200 -> DE 46562, 430 km, 8,57 LDM x 200 EUR/LDM = 1714 EUR przechodziło limit „2 x koszt”, bo koszt samego
+    zlecenia liczył 2 pełne dni pracy (10,6 h > 9 h) = 600 EUR. Zlecenie w wariancie dzieli dni auta z innymi, więc dni liczą się proporcjonalnie
+    do godzin (minimum jeden dzień): 430 km = 1,18 dnia, koszt ok. 640 EUR, limit ok. 1270 EUR."""
+    from ltl.costs import CostParams, operating_cost, trip_time
+    from ltl.pricing import limit_estimates_by_cost
+    cost = CostParams()
+    rounded, prorated = operating_cost(430, 2, cost), operating_cost(430, 2, cost, round_days=False)
+    assert rounded["days"] == 2 and rounded["labor"] == 2 * cost.day_cost_eur                       # domyślne liczenie (trasa, Kalkulator) bez zmian
+    assert abs(prorated["days"] - (430 / cost.avg_speed_kmh + 2 * cost.handling_h_per_stop) / cost.max_drive_h_day) < 1e-9
+    assert 1.0 < prorated["days"] < 1.3 and prorated["total"] < rounded["total"]
+    df = pd.DataFrame({"id": ["T465", "T152"], "price_used_eur": [1714.0, 900.0], "price_kind": ["szacunek", "oferta"],
+                       "price_note": ["", ""], "exclusion": ["", ""]})
+    out = limit_estimates_by_cost(df, pd.Series([430.0, 728.0]), cost, 2.0)
+    assert out.price_kind.tolist() == ["brak", "oferta"] and pd.isna(out.price_used_eur.iloc[0])    # szacunek ok. 4 EUR/km odpada, cena z oferty zostaje
+    assert "ponad 2 x koszt zlecenia" in out.exclusion.iloc[0] and f"praca {prorated['labor']:.0f}" in out.exclusion.iloc[0]
+    # krótkie zlecenie: minimum to jeden pełny dzień, więc szacunki krótkiej trasy (300 / 500 EUR) przechodzą jak dotąd
+    short = pd.DataFrame({"price_used_eur": [300.0, 500.0], "price_kind": ["szacunek"] * 2, "price_note": ["", ""], "exclusion": ["", ""]})
+    assert trip_time(100, 2, cost, round_days=False)["days"] == 1 == trip_time(100, 2, cost)["days"]
+    assert limit_estimates_by_cost(short, pd.Series([100.0, 120.0]), cost, 2.0).price_kind.tolist() == ["szacunek", "szacunek"]
+    # pełne dni (np. 9 h pracy) liczą się tak samo w obu trybach, a więcej niż jeden dzień rośnie płynnie
+    assert trip_time(65 * 5, 2, cost, round_days=False)["days"] == trip_time(65 * 5, 2, cost)["days"] == 1
+    assert trip_time(65 * 10, 2, cost, round_days=False)["days"] < trip_time(65 * 10, 2, cost)["days"]
 
 
 def test_offer_price_beats_estimate_in_duplicates_so_a_dropped_estimate_cannot_take_its_place():

@@ -30,15 +30,17 @@ def weekly_rest_days(weekly_rest_h: float) -> float:
     return float(max(0, math.ceil(weekly_rest_h / 24.0 - 1e-9)))
 
 
-def trip_time(distance_km: float, n_stops: int, p: CostParams, extra_h: float = 0.0) -> dict:
+def trip_time(distance_km: float, n_stops: int, p: CostParams, extra_h: float = 0.0, round_days: bool = True) -> dict:
     """Czas jazdy i liczba dni pracy z uwzględnieniem pauz.
 
     Dzień pracy = max_drive_h_day godzin (jazda + załadunki). Po każdych 56 h jazdy
     doliczany jest tygodniowy odpoczynek (płatny jak dzień pracy: auto stoi, kierowca jest w kosztach).
+    ``round_days=False`` liczy dni proporcjonalnie do godzin pracy (minimum jeden dzień) zamiast zaokrąglać w górę do pełnych dni: tak
+    wygląda udział zlecenia w kosztach wspólnej trasy (pełny, zaokrąglony dzień dostaje dopiero cała trasa), używa tego limit cen szacunkowych.
     """
     drive_h = distance_km / p.avg_speed_kmh
     work_h = drive_h + n_stops * p.handling_h_per_stop + extra_h
-    work_days = max(1, math.ceil(work_h / p.max_drive_h_day - 1e-9))
+    work_days = max(1, math.ceil(work_h / p.max_drive_h_day - 1e-9)) if round_days else max(1.0, work_h / p.max_drive_h_day)
     weekly_rests = max(0, math.ceil(drive_h / p.max_drive_h_week - 1e-9) - 1)
     days = work_days + weekly_rests * p.weekly_rest_days
     return {"drive_h": drive_h, "work_h": work_h, "days": days}
@@ -58,10 +60,10 @@ def country_costs(distance_km: float, km_by_country: Mapping[str, float], p: Cos
 
 
 def operating_cost(distance_km: float, n_stops: int, p: CostParams, extra_h: float = 0.0,
-                   km_by_country: Mapping[str, float] | None = None) -> dict:
+                   km_by_country: Mapping[str, float] | None = None, round_days: bool = True) -> dict:
     """Koszty trasy. Z ``km_by_country`` (kilometry w krajach) i stawkami krajów myto i paliwo liczą się wg kraju; bez nich - stawką ogólną
     od całego dystansu (jak dotąd). ``by_country`` w wyniku to rozbicie na kraje (gdy znamy kilometry)."""
-    t = trip_time(distance_km, n_stops, p, extra_h)
+    t = trip_time(distance_km, n_stops, p, extra_h, round_days)
     labor = t["days"] * p.day_cost_eur
     rows = country_costs(distance_km, km_by_country, p) if km_by_country else None
     if rows and (p.toll_by_country or p.fuel_by_country):
