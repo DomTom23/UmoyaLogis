@@ -196,7 +196,15 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
                 {shown.length === 0 && <tr><td colSpan={visible.length} className="empty">Brak wariantów w tym podglądzie - wszystkie sprawdzone warianty mają ceny szacunkowe albo są stratne.</td></tr>}
                 {sorted.map((v) => (
                   <tr key={v.key} className={v.key === sel?.key ? "sel" : ""} onClick={() => setSelKey(v.key)} tabIndex={0} aria-selected={v.key === sel?.key}
-                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelKey(v.key); } }}>
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelKey(v.key); }
+                        else if (e.key === "ArrowDown" || e.key === "ArrowUp") {                      // strzałki: poprzedni / następny wariant (fokus idzie za zaznaczeniem)
+                          e.preventDefault();
+                          const i = sorted.findIndex((x) => x.key === v.key), next = sorted[i + (e.key === "ArrowDown" ? 1 : -1)];
+                          const row = e.currentTarget as HTMLElement, sib = (e.key === "ArrowDown" ? row.nextElementSibling : row.previousElementSibling) as HTMLElement | null;
+                          if (next) { setSelKey(next.key); sib?.focus(); }
+                        }
+                      }}>
                     {visible.map((c) => <td key={c.id} className={`${c.r ? "r" : ""} ${c.cls?.(v) ?? ""}`} title={c.tip?.(v)}>{c.cell(v)}</td>)}
                   </tr>
                 ))}

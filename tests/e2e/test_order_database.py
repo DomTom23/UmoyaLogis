@@ -60,3 +60,41 @@ def test_table_edits_in_the_simulator_are_saved_in_the_order_database(make_stack
         hist_uid = c.execute("SELECT fingerprint FROM offer_history WHERE id=?", (hist_id,)).fetchone()[0]
     assert poll(lambda: (st.history_row_by_uid(hist_uid) or {}).get("ldm") == 9.5)
     assert any(x["field"] == "ldm" and x["origin"] == "history" for x in s.api(f"/api/orders/{hist_uid}/changes")["changes"])
+
+
+def test_last_order_edit_can_be_undone_also_in_the_database_and_ranking_has_arrow_navigation(make_stack, page):
+    s = make_stack()
+    page.goto(s.api_url + "/symulator")
+    load_example(page)
+    uid = _uid(s, "T3")
+    st = Store(s.db)
+    before = st.history_row_by_uid(uid)["price_eur"]
+    price = page.get_by_label("Cena T3")
+    price.fill("4321")
+    price.press("Enter")
+    assert poll(lambda: st.history_row_by_uid(uid)["price_eur"] == 4321)
+    btn = page.get_by_role("button", name=re.compile("Cofnij zmianę T3"))
+    btn.wait_for()
+    btn.click()                                                                       # przycisk cofa wartość w tabeli i w bazie zleceń
+    assert poll(lambda: st.history_row_by_uid(uid)["price_eur"] == before)
+    assert page.get_by_label("Cena T3").input_value() == str(int(before)) or float(page.get_by_label("Cena T3").input_value()) == before
+    assert page.get_by_role("button", name=re.compile("Cofnij zmianę")).count() == 0   # stos pusty - przycisk znika
+    # Ctrl+Z poza polami tekstowymi działa tak samo
+    price = page.get_by_label("Cena T3")
+    price.fill("777")
+    price.press("Enter")
+    assert poll(lambda: st.history_row_by_uid(uid)["price_eur"] == 777)
+    page.locator("h1").click()
+    page.keyboard.press("Control+z")
+    assert poll(lambda: st.history_row_by_uid(uid)["price_eur"] == before)
+    # ranking: strzałki przesuwają wybór wariantu
+    page.get_by_role("tab", name=re.compile("3 · Warianty")).click()
+    page.wait_for_selector(".ranking tbody tr", timeout=60000)
+    rows = page.locator(".ranking tbody tr")
+    if rows.count() > 1:
+        rows.first.click()
+        rows.first.focus()
+        page.keyboard.press("ArrowDown")
+        page.wait_for_function("document.querySelectorAll('.ranking tbody tr')[1].getAttribute('aria-selected') === 'true'")
+        page.keyboard.press("ArrowUp")
+        page.wait_for_function("document.querySelectorAll('.ranking tbody tr')[0].getAttribute('aria-selected') === 'true'")

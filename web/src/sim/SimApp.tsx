@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ExternalLink, Loader2, SlidersHorizontal } from "lucide-react";
+import { Check, ExternalLink, Loader2, SlidersHorizontal, Undo2 } from "lucide-react";
 import { ApiError, simApi } from "../api";
 import { plural } from "../format";
 import { DataStage, type Upload } from "./DataStage";
@@ -30,6 +30,9 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Pola zlecenia, które poprawka z tabeli zapisuje też w jednej bazie zleceń (reszta pól - okna, typ, opis - zostaje tylko w stanie roboczym). */
 const DB_FIELDS = new Set(["client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city", "load_date", "unload_date", "ldm", "weight_t", "price_eur", "distance_km"]);
 const newProgressId = () => `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;       // identyfikator postępu: nadaje go przeglądarka, serwer pod nim trzyma stan
+const FIELD_LABEL: Record<string, string> = { client: "zleceniodawca", price_eur: "cena", ldm: "LDM", weight_t: "waga", distance_km: "dystans", load_date: "data załadunku", unload_date: "data rozładunku",
+  start_country: "miejsce załadunku", start_postal: "miejsce załadunku", start_city: "miejsce załadunku", end_country: "miejsce rozładunku", end_postal: "miejsce rozładunku", end_city: "miejsce rozładunku",
+  load_type: "typ", load_from: "okno załadunku", load_to: "okno załadunku", unload_from: "okno rozładunku", unload_to: "okno rozładunku", vehicles: "pojazdy", body: "nadwozie", extras: "dodatki", description: "opis" };
 const FX_LABEL: Record<keyof Fx, string> = { pln: "PLN", gbp: "GBP", chf: "CHF" };
 
 export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator }: {
@@ -175,8 +178,39 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
       if (r.updated.plans > 0) toast("ok", `Poprawka zapisana też w ${r.updated.plans} ${plural(r.updated.plans, "zleceniu w trasie", "zleceniach w trasach", "zleceniach w trasach")} Kalkulatora.`);
     }).catch((e) => toast("warn", `Nie zapisano w bazie zleceń: ${msg(e)}`));
   };
-  const edit = (id: string, field: string, value: number | string | null) => { work.update((w) => ({ base: w.base.map((r) => (r.id === id ? { ...r, [field]: value } : r)) })); writeThrough(id, { [field]: value }); };
-  const editMany = (id: string, patch: Record<string, string | number | null>) => { work.update((w) => ({ base: w.base.map((r) => (r.id === id ? { ...r, ...patch } : r)) })); writeThrough(id, patch); };      // kilka pól naraz = jedno przeliczenie
+  // Cofnij (przycisk i Ctrl+Z): poprawki wartości zleceń zapisują się teraz w jednej bazie, więc ostatnie z nich (do 10) można odwrócić - przywrócenie też idzie do bazy
+  const undoStack = useRef<{ id: string; before: Record<string, string | number | null>; label: string }[]>([]);
+  const [undoLabel, setUndoLabel] = useState("");
+  const pushUndo = (id: string, patch: Record<string, string | number | null>) => {
+    const o = base.find((r) => r.id === id);
+    if (!o) return;
+    const before = Object.fromEntries(Object.keys(patch).map((k) => [k, (o[k] ?? null) as string | number | null]));
+    if (Object.keys(patch).every((k) => before[k] === patch[k])) return;
+    const label = `${id}: ${[...new Set(Object.keys(patch).map((k) => FIELD_LABEL[k] ?? k))].join(", ")}`;
+    undoStack.current = [...undoStack.current.slice(-9), { id, before, label }];
+    setUndoLabel(label);
+  };
+  const applyEdit = (id: string, patch: Record<string, string | number | null>) => { work.update((w) => ({ base: w.base.map((r) => (r.id === id ? { ...r, ...patch } : r)) })); writeThrough(id, patch); };
+  const edit = (id: string, field: string, value: number | string | null) => { pushUndo(id, { [field]: value }); applyEdit(id, { [field]: value }); };
+  const editMany = (id: string, patch: Record<string, string | number | null>) => { pushUndo(id, patch); applyEdit(id, patch); };      // kilka pól naraz = jedno przeliczenie
+  const undoLast = () => {
+    const u = undoStack.current.pop();
+    setUndoLabel(undoStack.current.at(-1)?.label ?? "");
+    if (!u) return;
+    if (!base.some((r) => r.id === u.id)) { toast("warn", `Zlecenia ${u.id} już nie ma w tabeli - nie ma czego cofnąć.`); return; }
+    applyEdit(u.id, u.before);
+    toast("ok", `Cofnięto zmianę zlecenia ${u.label}.`);
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) && undoStack.current.length) {
+        e.preventDefault(); undoLast();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  });
   const deleteOrder = (id: string) => work.update((w) => ({ base: w.base.filter((r) => r.id !== id), removed: w.removed.filter((x) => x !== id), fixed: w.fixed.filter((x) => x !== id) }));      // jak usunięcie wiersza w edytorze Streamlita
   const addOrder = (o: Partial<SimOrder>) => work.update((w) => {
     let n = 1;
@@ -247,6 +281,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
           <a className="btn" href={streamlitUrl} title="Dotychczasowy Symulator (Streamlit) - zostanie wkrótce usunięty; poprawki zleceń zrobione w nim nie trafiają do jednej bazy zleceń."><ExternalLink size={16} /> Stary Symulator (Streamlit)</a>
         </div>
       </div>
+      {undoLabel && <button className="undo-bar" onClick={undoLast} title="Cofa ostatnią poprawkę wartości zlecenia (też w bazie zleceń). Skrót: Ctrl+Z poza polami tekstowymi."><Undo2 size={15} /> Cofnij zmianę {undoLabel}</button>}
       <div className={`sim-layout ${settingsOpen ? "settings-open" : ""}`}>
         <SettingsPanel settings={settings} saving={sim.saving} error={sim.error} onChange={(c) => sim.change(c)} onRules={(r) => sim.change({}, r)}
                        onCreateFormat={createFormat} onDeleteFormat={deleteFormat} canDelete={effFmt !== "Domyślny"} />
