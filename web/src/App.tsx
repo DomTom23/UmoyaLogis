@@ -369,7 +369,7 @@ export default function App() {
     ? (variantSheets[drawerBase.route_id] ?? []).find((v) => v.variant_id === drawerVariant) ?? drawerBase : drawerBase;          // wiersz wariantu: szuflada tego wariantu
   // Symulator to osobna aplikacja (Streamlit, port 8501 - ten sam serwer); format ustawień przekazujemy w adresie
   const calcBase = config.data?.calculator_url || `${location.protocol}//${location.hostname}:8501`;
-  const calcUrl = `${calcBase.replace(/\/$/, "")}/?f=${encodeURIComponent(effFmt || "")}`;
+  const calcUrl = `${calcBase.replace(/\/$/, "")}/?stary=1&f=${encodeURIComponent(effFmt || "")}`;      // stary Symulator (Streamlit) tylko świadomie: bez ?stary=1 pokazuje przejście do nowego
 
   /** „Optymalizuj trasę”: serwer proponuje najlepszą kolejność punktów, my zapisujemy ją z kontrolą wersji i z „Cofnij”. */
   const optimizeRoute = async (r: RouteSheet) => {

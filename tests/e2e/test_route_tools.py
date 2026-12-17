@@ -167,8 +167,8 @@ def test_simulator_edits_places_in_the_orders_table_with_autosave_and_recalculat
     # zapis na serwerze (stan roboczy) i przeliczenie analizy: nowy kraj i kod widać w tabeli
     assert poll(lambda: next(r for r in s.api("/api/sim/workspace")["base"] if r["id"] == "S1")["start_postal"] == "00-001", timeout=15)
     assert next(r for r in s.api("/api/sim/workspace")["base"] if r["id"] == "S1")["start_country"] == "PL"
-    assert "Warszawa" in row.locator("td").nth(2).inner_text() and "PL" in row.locator("td").nth(2).inner_text()
-    row.locator("td").nth(2).get_by_role("button").wait_for()
+    assert "Warszawa" in row.locator("td").nth(4).inner_text() and "PL" in row.locator("td").nth(4).inner_text()          # kolumna „Załadunek” (po Nr, Źródle, Typie i Zleceniodawcy)
+    row.locator("td").nth(4).get_by_role("button").wait_for()
     page.wait_for_function("!document.body.innerText.includes('przeliczanie…')", timeout=20000)             # obliczenia odświeżone
 
 

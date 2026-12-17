@@ -46,6 +46,7 @@ WINDOW_COLUMNS = ("load_from", "load_to", "unload_from", "unload_to")
 # dodatkowe kolumny (tylko gdy ``to_dataframe(keep_fx=True)``): kwota i waluta z oferty oraz cena w EUR wyliczona przy wczytaniu - po nich
 # `reprice_foreign` przelicza ceny po zmianie kursu (cena zmieniona ręcznie różni się od ``price_auto`` i zostaje bez zmian)
 FX_COLUMNS = ("price_orig", "price_cur", "price_auto")
+UID_COLUMN = "uid"          # stały identyfikator zlecenia (odcisk pierwotnej oferty); przeżywa edycje i łączy zlecenie we wszystkich miejscach bazy
 TEXT_COLUMNS = ("source", "start_city", "end_city", "defaults_used", "client", "load_type", "vehicles", "body",
                 "extras", "description")
 

@@ -17,7 +17,7 @@ from pathlib import Path
 import pandas as pd
 
 from .cargo import MAX_LDM, MAX_T
-from .parsers import COLUMNS, FX_COLUMNS, TEXT_COLUMNS, WINDOW_COLUMNS
+from .parsers import COLUMNS, FX_COLUMNS, TEXT_COLUMNS, UID_COLUMN, WINDOW_COLUMNS
 
 DEFAULT_DB = Path(__file__).resolve().parent.parent / "data" / "umoyalogis.db"
 KINDS = ("orders", "ranking")
@@ -128,6 +128,18 @@ class Store:
                     outcome TEXT NOT NULL DEFAULT '',
                     note TEXT NOT NULL DEFAULT ''
                 );
+                -- dziennik zmian zlecen (jedna baza zlecen): kto, kiedy i skad poprawil jaka wartosc; uid = odcisk pierwotnej oferty (offer_history.fingerprint)
+                CREATE TABLE IF NOT EXISTS order_changes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uid TEXT NOT NULL,
+                    ts TEXT NOT NULL,
+                    by TEXT NOT NULL DEFAULT '',
+                    origin TEXT NOT NULL DEFAULT '',
+                    field TEXT NOT NULL,
+                    old TEXT,
+                    new TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_order_changes_uid ON order_changes(uid);
                 CREATE INDEX IF NOT EXISTS idx_history_client ON offer_history(client);
                 CREATE INDEX IF NOT EXISTS idx_history_seen ON offer_history(first_seen_at);
                 -- kierowcy do wyboru z listy rozwijanej na trasie (``routes.driver`` trzyma nazwę, więc usunięcie z listy nie kasuje historii)
@@ -293,6 +305,13 @@ class Store:
                 if col not in have:
                     c.execute(f"ALTER TABLE saved_orders ADD COLUMN {col} {typ}")
 
+            if "uid" not in have:                                                            # stały identyfikator zlecenia (jedna baza zleceń)
+                c.execute("ALTER TABLE saved_orders ADD COLUMN uid TEXT")
+            have_h = {r[1] for r in c.execute("PRAGMA table_info(offer_history)")}
+            for col in ("edited_at", "edited_by"):                                           # kiedy i kto poprawił zlecenie w historii
+                if col not in have_h:
+                    c.execute(f"ALTER TABLE offer_history ADD COLUMN {col} TEXT")
+
             if "pending" not in {r[1] for r in c.execute("PRAGMA table_info(users)")}:      # konta czekające na zatwierdzenie
                 c.execute("ALTER TABLE users ADD COLUMN pending INTEGER NOT NULL DEFAULT 0")
 
@@ -390,7 +409,7 @@ class Store:
 
     def save_orders(self, name: str, df: pd.DataFrame, note: str = "", overwrite: bool = False) -> str:
         name = clean_name(name)
-        fx = [c for c in FX_COLUMNS if c in df.columns]                  # tabela z Symulatora (React) pamięta kwotę i walutę z oferty
+        fx = [c for c in (*FX_COLUMNS, UID_COLUMN) if c in df.columns]   # tabela z Symulatora (React) pamięta kwotę i walutę z oferty oraz stały identyfikator zlecenia
         df = df[COLUMNS + fx].reset_index(drop=True)
         with self._conn() as c:
             tid = self._upsert_header(c, "orders", name, len(df), note, overwrite)
@@ -435,7 +454,7 @@ class Store:
 
     def load_orders(self, name: str, with_fx: bool = False) -> pd.DataFrame:
         """Zapisana tabela zleceń; ``with_fx`` dokłada kolumny z kwotą i walutą z oferty (Symulator w React przelicza po nich ceny po zmianie kursu)."""
-        fx = list(FX_COLUMNS) if with_fx else []
+        fx = [*FX_COLUMNS, UID_COLUMN] if with_fx else []
         with self._conn() as c:
             head = c.execute("SELECT id FROM saved_tables WHERE kind='orders' AND name=?", (name,)).fetchone()
             if not head:
@@ -455,6 +474,8 @@ class Store:
             df[col] = pd.to_numeric(df[col], errors="coerce")
         for col in (*TEXT_COLUMNS, "status"):
             df[col] = df[col].fillna("")
+        if UID_COLUMN in df.columns:
+            df[UID_COLUMN] = df[UID_COLUMN].fillna("")
         return df
 
     def load_ranking(self, name: str) -> pd.DataFrame:
@@ -525,7 +546,7 @@ class Store:
 
     def query_history(self, clients: list[str] | None = None, text: str = "", from_countries: list[str] | None = None,
                       to_countries: list[str] | None = None, date_from=None, date_to=None, outcome: str = "",
-                      limit: int = 5000) -> pd.DataFrame:
+                      limit: int = 5000, with_uid: bool = False) -> pd.DataFrame:
         where, args = [], []
         if clients:
             where.append(f"client IN ({','.join('?' * len(clients))})")
@@ -548,7 +569,7 @@ class Store:
         if outcome:
             where.append("outcome = ?")
             args.append(outcome)
-        sql = "SELECT id, first_seen_at, last_seen_at, seen_count, source, client, start_country, start_postal, " \
+        sql = "SELECT id, " + ("fingerprint AS uid, edited_at, " if with_uid else "") + "first_seen_at, last_seen_at, seen_count, source, client, start_country, start_postal, " \
               "start_city, end_country, end_postal, end_city, load_date, unload_date, load_from, load_to, unload_from, unload_to, " \
               "weight_t, ldm, distance_km, " \
               "price_eur, load_type, vehicles, body, extras, description, realized_price_eur, outcome, note " \
@@ -579,6 +600,166 @@ class Store:
     def delete_history(self, ids: list[int]) -> int:
         with self._conn() as c:
             return sum(c.execute("DELETE FROM offer_history WHERE id=?", (int(i),)).rowcount for i in ids)
+
+    # ------------------------------------------------------------ jedna baza zleceń: poprawka zlecenia po stałym identyfikatorze (uid)
+    # uid = odcisk pierwotnej oferty (``offer_history.fingerprint``), przeżywa edycje wartości. Poprawka trafia do historii ofert, zapisanych tabel,
+    # puli zleceń (każdego formatu), wczytanych ofert stanu roboczego Symulatora i planów tras roboczych / w trakcie (zakończone są zamrożone).
+    HISTORY_EDIT = ("client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city", "load_date", "unload_date",
+                    "weight_t", "ldm", "distance_km", "price_eur", "load_type", "vehicles", "body", "extras", "description", *WINDOW_COLUMNS)
+
+    @staticmethod
+    def order_uid(row) -> str:
+        """Stały identyfikator zlecenia z jego pierwotnych wartości (ten sam co odcisk w historii ofert)."""
+        return Store._fingerprint(row)
+
+    def history_row_by_uid(self, uid: str) -> dict | None:
+        cols = ["id", "client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city", "load_date", "unload_date",
+                "weight_t", "ldm", "distance_km", "price_eur"]
+        with self._conn() as c:
+            row = c.execute(f"SELECT {', '.join(cols)} FROM offer_history WHERE fingerprint=?", (uid,)).fetchone()
+        return dict(zip(cols, row)) if row else None
+
+    def history_corrections(self, uids: list[str]) -> dict[str, dict]:
+        """Poprawione ręcznie wiersze historii (``edited_at`` ustawione) dla podanych uid: ``{uid: {pole: wartość}}`` - przy ponownym wczytaniu tej samej oferty
+        z giełdy poprawione wartości zastępują surowe (jedna baza zleceń: poprawka nie ginie przy kolejnym wklejeniu)."""
+        uids = [u for u in dict.fromkeys(uids) if u]
+        cols = ["client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city", "load_date", "unload_date",
+                "weight_t", "ldm", "distance_km", "price_eur"]
+        out: dict[str, dict] = {}
+        with self._conn() as c:
+            for i in range(0, len(uids), 400):
+                chunk = uids[i:i + 400]
+                for row in c.execute(f"SELECT fingerprint, {', '.join(cols)} FROM offer_history WHERE edited_at IS NOT NULL AND fingerprint IN ({','.join('?' * len(chunk))})", chunk):
+                    out[row[0]] = dict(zip(cols, row[1:]))
+        return out
+
+    def history_patch(self, uid: str, patch: dict, by: str = "") -> int:
+        """Poprawia wiersz historii ofert o danym uid (``HISTORY_EDIT``); zapamiętuje, kto i kiedy. Zwraca liczbę zmienionych wierszy (0 albo 1)."""
+        cols = {k: v for k, v in patch.items() if k in self.HISTORY_EDIT}
+        if not uid or not cols:
+            return 0
+        vals = []
+        for k, v in cols.items():
+            if k in WINDOW_COLUMNS:
+                v = None if v is None or pd.isna(v) else pd.Timestamp(v).isoformat(timespec="seconds")
+            elif k in DATE_COLS:
+                v = None if v is None or pd.isna(v) else pd.Timestamp(v).date().isoformat()
+            elif k in NUM_COLS:
+                v = None if v is None or pd.isna(v) else float(v)
+            else:
+                v = "" if v is None else str(v)
+            vals.append(v)
+        now = datetime.now().isoformat(timespec="seconds")
+        with self._conn() as c:
+            return c.execute(f"UPDATE offer_history SET {', '.join(f'{k}=?' for k in cols)}, edited_at=?, edited_by=? WHERE fingerprint=?",
+                             (*vals, now, by, uid)).rowcount
+
+    def saved_orders_patch(self, uid: str, patch: dict) -> int:
+        """Poprawia zlecenie o danym uid we wszystkich zapisanych tabelach zleceń. Zwraca liczbę zmienionych wierszy."""
+        cols = {k: v for k, v in patch.items() if k in self.HISTORY_EDIT and k != "order_no"}
+        if not uid or not cols:
+            return 0
+        vals = []
+        for k, v in cols.items():
+            if k in WINDOW_COLUMNS:
+                v = None if v is None or pd.isna(v) else pd.Timestamp(v).isoformat(timespec="seconds")
+            elif k in DATE_COLS:
+                v = None if v is None or pd.isna(v) else pd.Timestamp(v).date().isoformat()
+            elif k in NUM_COLS:
+                v = None if v is None or pd.isna(v) else float(v)
+            else:
+                v = None if v is None else str(v)
+            vals.append(v)
+        with self._conn() as c:
+            return c.execute(f"UPDATE saved_orders SET {', '.join(f'{k}=?' for k in cols)} WHERE uid=?", (*vals, uid)).rowcount
+
+    def pool_patch_uid(self, uid: str, make_patch, skip_owner: str | None = None) -> int:
+        """Poprawia zlecenie o danym uid w puli zleceń każdego formatu (poza ``skip_owner`` - tę pulę zmienił już wywołujący). Zwraca liczbę wierszy."""
+        n = 0
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            for owner, data in c.execute("SELECT owner, data FROM pool_orders").fetchall():
+                if owner == skip_owner or uid not in data:
+                    continue
+                try:
+                    recs = json.loads(data)
+                except ValueError:
+                    continue
+                hits = [r for r in recs if isinstance(r, dict) and r.get("uid") == uid]
+                for r in hits:
+                    r.update(make_patch(r))
+                if hits:
+                    c.execute("UPDATE pool_orders SET data=? WHERE owner=?", (json.dumps(recs, ensure_ascii=False), owner))
+                    n += len(hits)
+        return n
+
+    def workspaces_patch_uid(self, uid: str, make_patch, skip_key: str | None = None) -> int:
+        """To samo dla wczytanych ofert stanów roboczych Symulatora (``base`` w ``sim_ws:<format>``); zmieniony stan dostaje nowy ``rev``."""
+        import uuid
+        n = 0
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            for key, value in c.execute("SELECT key, value FROM meta WHERE key LIKE 'sim_ws:%'").fetchall():
+                if key == f"sim_ws:{skip_key}" or uid not in (value or ""):
+                    continue
+                try:
+                    data = json.loads(value)
+                except ValueError:
+                    continue
+                base = data.get("base")
+                hits = [r for r in base if isinstance(r, dict) and r.get("uid") == uid] if isinstance(base, list) else []
+                for r in hits:
+                    r.update(make_patch(r))
+                if hits:
+                    data["rev"] = uuid.uuid4().hex
+                    c.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(data, ensure_ascii=False, default=str), key))
+                    n += len(hits)
+        return n
+
+    def plans_patch_uid(self, uid: str, make_patch, by: str = "", skip_variant: int | None = None) -> int:
+        """Poprawia zlecenie o danym uid w planach tras roboczych i w trakcie (zakończone są zamrożone). Wariant zmienia się tylko wtedy, gdy wartości
+        naprawdę się różnią (wersja rośnie o 1, więc otwarty Kalkulator zobaczy zmianę). ``skip_variant`` - wariant, który zmienił wywołujący."""
+        now = datetime.now().isoformat(timespec="seconds")
+        n = 0
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            rows = c.execute("SELECT v.id, v.route_id, v.data FROM variants v JOIN routes r ON r.id = v.route_id "
+                             "WHERE r.status != 'done' AND instr(v.data, ?) > 0", (uid,)).fetchall()
+            for vid, route_id, data in rows:
+                if vid == skip_variant:
+                    continue
+                try:
+                    plan = json.loads(data)
+                except ValueError:
+                    continue
+                changed = 0
+                for o in plan.get("orders", []):
+                    if isinstance(o, dict) and o.get("uid") == uid:
+                        patch = make_patch(o)
+                        if any(o.get(k) != v for k, v in patch.items()):
+                            o.update(patch)
+                            changed += 1
+                if changed:
+                    c.execute("UPDATE variants SET data=?, version=version+1, updated_at=?, updated_by=? WHERE id=?",
+                              (json.dumps(plan, ensure_ascii=False, default=str), now, by, vid))
+                    c.execute("UPDATE routes SET updated_at=? WHERE id=?", (now, route_id))
+                    n += changed
+        return n
+
+    def log_order_changes(self, uid: str, changes: list[tuple], by: str = "", origin: str = "") -> int:
+        """Dziennik zmian: ``changes`` = lista ``(pole, było, jest)``; zapisuje tylko to, co naprawdę się różni."""
+        now = datetime.now().isoformat(timespec="seconds")
+        rows = [(uid, now, by, origin, f, None if o is None else str(o), None if n is None else str(n)) for f, o, n in changes if o != n]
+        if not rows:
+            return 0
+        with self._conn() as c:
+            c.executemany("INSERT INTO order_changes (uid, ts, by, origin, field, old, new) VALUES (?,?,?,?,?,?,?)", rows)
+        return len(rows)
+
+    def order_changes(self, uid: str, limit: int = 200) -> list[dict]:
+        with self._conn() as c:
+            rows = c.execute("SELECT ts, by, origin, field, old, new FROM order_changes WHERE uid=? ORDER BY id DESC LIMIT ?", (uid, limit)).fetchall()
+        return [dict(zip(("ts", "by", "origin", "field", "old", "new"), r)) for r in rows]
 
     # ------------------------------------------------------------ pojazdy
     VEHICLE_COLS = ("name", "note", "body", "max_ldm", "max_weight_t", "start_country", "start_postal", "start_city")
@@ -1171,7 +1352,7 @@ class Store:
         return out
 
     # ------------------------------------------------------------ pula zleceń z wyszukiwania (dla Kalkulatora)
-    POOL_FIELDS = ("id", "client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city",
+    POOL_FIELDS = ("id", "uid", "client", "start_country", "start_postal", "start_city", "end_country", "end_postal", "end_city",
                    "start_lat", "start_lon", "end_lat", "end_lon", "load_date", "unload_date", "load_from", "load_to",
                    "unload_from", "unload_to", "weight_t", "ldm", "price_eur", "price_used_eur", "distance_km", "distance_est_km",
                    "profit_single_eur", "price_kind", "price_note", "price_rule",

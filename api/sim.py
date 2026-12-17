@@ -62,10 +62,12 @@ class AnalyzeBody(BaseModel):
     orders: list[dict] = Field(max_length=MAX_ORDERS)
     online: bool = True
     removed: list[str] = Field([], max_length=MAX_ORDERS)
+    progress_id: str | None = Field(None, max_length=64)       # identyfikator z przeglądarki: pod nim odpytuje się postęp (``GET /api/sim/progress/{id}``)
 
 
 class SearchBody(BaseModel):
     analysis_id: str
+    progress_id: str | None = Field(None, max_length=64)
     format: str | None = None
     origin: dict | None = None
     start_at: str | None = None
@@ -203,16 +205,21 @@ def make_router(auth, get_store) -> APIRouter:
                                      [x.model_dump() for x in b.sources]))
 
 
+    @router.get("/progress/{pid}")
+    def progress(pid: str):
+        """Postęp długich obliczeń: ``{"phase": "geo" | "routes", "done", "total"}`` (pusty, gdy nic się nie liczy pod tym identyfikatorem)."""
+        return sim().progress(pid)
+
     @router.post("/analyze")
     def analyze(b: AnalyzeBody, user: dict | None = Depends(auth)):
-        return fast_json(sim().analyze(fmt_of(b.format, user), b.orders, b.online, b.removed))
+        return fast_json(sim().analyze(fmt_of(b.format, user), b.orders, b.online, b.removed, b.progress_id))
 
 
     @router.post("/search")
     def search(b: SearchBody, user: dict | None = Depends(auth)):
         try:
             return fast_json(sim().search(b.analysis_id, fmt_of(b.format, user), b.origin, b.start_at, b.banned, b.points,
-                                          owned=b.owned, fixed=b.fixed, manual=b.manual, end=b.end))
+                                          owned=b.owned, fixed=b.fixed, manual=b.manual, end=b.end, progress_id=b.progress_id))
         except AnalysisGone as e:
             gone(e)
 

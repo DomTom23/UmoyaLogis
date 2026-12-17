@@ -59,7 +59,7 @@ def poll(fn, timeout: float = 12.0, every: float = 0.3):
 
 
 class Stack:
-    def __init__(self, tmp: Path, streamlit: bool, password: str | None):
+    def __init__(self, tmp: Path, streamlit: bool, password: str | None, landing: bool = False):
         import fake_valhalla
         self.tmp, self.password = tmp, password
         self.db = str(tmp / "t.db")
@@ -69,6 +69,7 @@ class Stack:
         self.env = {**os.environ, "HOME": str(tmp), "LTL_DB_PATH": self.db, "LTL_GEOCACHE_PATH": str(tmp / "geo.json"),
                     "VALHALLA_URL": fake_url, "PYTHONPATH": str(ROOT), "STREAMLIT_BROWSER_GATHER_USAGE_STATS": "false"}
         self.env.pop("APP_PASSWORD", None)
+        self.env["LTL_STREAMLIT_LANDING"] = "1" if landing else "0"          # testy Streamlita zaczynają od starego Symulatora (bez tablicy z przejściem do nowego)
         if password:
             self.env["APP_PASSWORD"] = password
         self.api_url = f"http://localhost:{self.api_port}"
@@ -162,12 +163,12 @@ def browser(pw):
 
 @pytest.fixture
 def make_stack(tmp_path):
-    """Fabryka: ``make_stack(streamlit=False, password=None, seed=True)`` -> uruchomiony Stack (zatrzymywany po teście)."""
+    """Fabryka: ``make_stack(streamlit=False, password=None, seed=True, landing=False)`` -> uruchomiony Stack (zatrzymywany po teście)."""
     created: list[Stack] = []
 
-    def make(streamlit: bool = False, password: str | None = None, seed: bool = True) -> Stack:
+    def make(streamlit: bool = False, password: str | None = None, seed: bool = True, landing: bool = False) -> Stack:
         _need_dist()
-        s = Stack(tmp_path, streamlit, password)
+        s = Stack(tmp_path, streamlit, password, landing)
         if seed:
             s.seed()
         created.append(s.start())

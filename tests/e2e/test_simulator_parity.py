@@ -226,3 +226,43 @@ def test_real_timocom_paste_in_react_matches_the_parser_and_quality_rules(make_s
     page.get_by_role("tab", name=re.compile(r"4 · Warianty FTL")).click()
     page.wait_for_selector(".ranking tbody tr", timeout=60000)
     assert page.locator(".ranking tbody tr").count() >= 1
+
+
+def test_ranking_sorts_by_clicking_a_column_header_like_the_streamlit_table(make_stack, page):
+    """Parytet: tabele Streamlita sortuje się klikiem w nagłówek. Liczby od pierwszego kliknięcia malejąco, drugie kliknięcie rosnąco, trzecie wraca do kolejności rankingu."""
+    s = make_stack()
+    page.goto(s.api_url + "/symulator")
+    load_example(page)
+    page.get_by_role("tab", name=re.compile("3 · Warianty")).click()
+    page.wait_for_selector(".ranking tbody tr", timeout=60000)
+    heads = [h.inner_text().strip().casefold().replace(" ▲", "").replace(" ▼", "") for h in page.locator(".ranking thead th").all()]
+    col = heads.index("dni") + 1
+    values = lambda: [float(c.inner_text().replace(",", ".").replace(" ", "")) for c in page.locator(f".ranking tbody tr td:nth-child({col})").all()]
+    original = values()
+    header = page.locator(".ranking thead th").nth(col - 1)
+    header.click()
+    desc = values()
+    assert desc == sorted(original, reverse=True) and header.get_attribute("aria-sort") == "descending"
+    header.click()
+    assert values() == sorted(original) and header.get_attribute("aria-sort") == "ascending"
+    header.click()
+    assert values() == original and header.get_attribute("aria-sort") == "none"          # trzecie kliknięcie: kolejność rankingu
+
+
+def test_order_can_be_deleted_from_the_table_for_good_or_only_from_the_search(make_stack, page):
+    """Parytet z edytorem Streamlita (usunięcie wiersza): „Usuń z tabeli” kasuje zlecenie z wczytanych ofert po potwierdzeniu, „Usuń z wyszukiwania” jest odwracalne."""
+    s = make_stack()
+    page.goto(s.api_url + "/symulator")
+    load_example(page)
+    n = page.locator(".sim-grid tbody tr").count()
+    page.once("dialog", lambda d: d.dismiss())                                           # odmowa: nic się nie dzieje
+    page.get_by_label("Usuń T3 z tabeli").click()
+    assert page.locator(".sim-grid tbody tr").count() == n
+    page.once("dialog", lambda d: d.accept())
+    page.get_by_label("Usuń T3 z tabeli").click()
+    page.wait_for_function(f"document.querySelectorAll('.sim-grid tbody tr').length === {n - 1}")
+    assert page.get_by_label("Cena T3").count() == 0 and page.get_by_text("Usunięte z wyszukiwania").count() == 0          # zniknęło z tabeli, nie trafiło na listę do przywrócenia
+    page.get_by_label("Usuń T4 z wyszukiwania").click()                                    # to jest odwracalne
+    page.wait_for_selector("text=Usunięte z wyszukiwania: T4")
+    page.get_by_role("button", name="Przywróć wszystkie").first.click()
+    page.wait_for_function(f"document.querySelectorAll('.sim-grid tbody tr').length === {n - 1}")

@@ -16,7 +16,7 @@ export interface SimSettings {
 }
 
 export interface SimOrder {
-  id: string; source: string; client: string; start_country: string; start_postal: string; start_city: string;
+  id: string; uid?: string; source: string; client: string; start_country: string; start_postal: string; start_city: string;
   end_country: string; end_postal: string; end_city: string; load_date: string | null; unload_date: string | null;
   weight_t: number; ldm: number; distance_km: number | null; price_eur: number | null; load_type: string; status: string;
   defaults_used: string; [k: string]: unknown;
@@ -45,7 +45,7 @@ export interface Summary {
   repriced?: number; fx_legacy?: number;               // ceny przeliczone po zmianie kursu / oferty w walucie bez zapamiętanej kwoty (wczytane dawniej)
 }
 export interface Repriced { id: string; price_eur: number | null; price_auto: number | null; status: string; defaults_used: string }
-export interface AnalyzeResult { analysis_id: string | null; orders: SimOrder[]; summary: Summary; repriced?: Repriced[] }
+export interface AnalyzeResult { analysis_id: string | null; orders: SimOrder[]; summary: Summary; repriced?: Repriced[]; new_uids?: Record<string, string> }
 
 export interface SimStop { kind: "S" | "L" | "U" | "W" | "R"; order_id: string; country: string; postal: string; city: string }
 export interface SimVariant {
@@ -62,7 +62,7 @@ export interface Ranking {
   n_hidden?: number; checked?: number; stats?: { evaluated?: number; candidates?: number; eligible?: number };
 }
 export interface SearchResult {
-  ltl: Ranking; ftl: Ranking; origin_note: string; windows: boolean; n_ftl: number; ftl_allowed: boolean; point_notes: string[]; own_orders: SimOrder[]; forced: string[];
+  ltl: Ranking; ftl: Ranking; origin_note: string; windows: boolean; n_ftl: number; n_ftl_all?: number; n_ftl_noprice?: number; ftl_allowed: boolean; point_notes: string[]; own_orders: SimOrder[]; forced: string[];
   fixed_applied?: string[]; max_orders?: number; max_ldm?: number; max_t?: number;
   end_note?: string; returns?: boolean;                           // miejsce powrotu (trasa powrotna): uwaga o lokalizacji i czy ranking liczy powrót
 }
@@ -126,8 +126,8 @@ export interface PostalCheck {
 export interface SavedTable { name: string; n_rows: number; created_at: string; updated_at: string; note: string }
 export interface Ghost { rank: number; ids: string[]; shape: [number, number][]; at: [number, number]; max_dev_km: number }
 export interface HistoryRow {
-  id: number; first_seen_at: string; last_seen_at: string; seen_count: number; client: string; start_country: string; start_postal: string;
-  start_city: string; end_country: string; end_postal: string; end_city: string; load_date: string | null; weight_t: number | null; ldm: number | null;
+  id: number; uid: string; edited_at?: string | null; first_seen_at: string; last_seen_at: string; seen_count: number; client: string; start_country: string; start_postal: string;
+  start_city: string; end_country: string; end_postal: string; end_city: string; load_date: string | null; unload_date: string | null; weight_t: number | null; ldm: number | null;
   distance_km: number | null; price_eur: number | null; realized_price_eur: number | null; outcome: string; note: string;
 }
 export interface HistoryResult {

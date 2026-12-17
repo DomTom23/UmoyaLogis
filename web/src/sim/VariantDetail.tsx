@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, RefreshCw, Save, Search, Send, Trash2 } from "lucide-react";
 import { ApiError, simApi } from "../api";
 import { fmtDec1, fmtInt, heavyTitle, plural } from "../format";
+import { NumCell, TextCell } from "./cells";
 import type { ViaEvent } from "../viaDrag";
 import { FIXED_LABEL, fixedState } from "./fixed";
 import type { SimOrder, SimStop, SimVariant, Via, VariantDetail as Detail } from "./types";
@@ -52,8 +53,11 @@ function StepsTable({ rows }: { rows: Record<string, Cell>[] }) {
   );
 }
 
+/** Kolumny tabeli „Zlecenia w wariancie”, które można poprawić (kolumna -> pole zlecenia); zapis idzie do jednej bazy zleceń. */
+const EDIT_COL: Record<string, string> = { Zleceniodawca: "client", LDM: "ldm", "Waga (t)": "weight_t", "Cena (EUR)": "price_eur", Km: "distance_km" };
+
 /** Zlecenia wariantu z kolumną „Kody do wyszukania”; jasna czerwień: ciężka oferta, zamienione LDM/waga albo rozładunek przed załadunkiem. */
-function OrdersTable({ rows, flags, tpl }: { rows: Record<string, Cell>[]; flags: Record<string, string[]>; tpl: number }) {
+function OrdersTable({ rows, flags, tpl, known, onEditOrder }: { rows: Record<string, Cell>[]; flags: Record<string, string[]>; tpl: number; known: Set<string>; onEditOrder: (id: string, field: string, value: number | string | null) => void }) {
   if (!rows.length) return <div className="empty">Brak zleceń.</div>;
   const cols = Object.keys(rows[0]!).filter((c) => !(c === "Zleceniodawca" && allDash(rows, c)));
   const help: Record<string, string> = {
@@ -74,7 +78,12 @@ function OrdersTable({ rows, flags, tpl }: { rows: Record<string, Cell>[]; flags
           <tr key={String(r["Zlecenie"])}>{cols.map((c) => {
             const cls = [c === "Zlecenie" ? "strong" : "", num.has(c) ? "r" : "", heavy && (c === "LDM" || c === "Waga (t)" || c === "t/LDM") ? "heavy-cell" : "",
                          f.includes("date_issue") && (c.includes("Załadunek") || c.includes("Rozładunek")) ? "warn-cell" : "", c === "Cena z" && r[c] === "szacunek" ? "est-cell" : ""].filter(Boolean).join(" ");
-            return <td key={c} className={cls} title={heavy && c === "t/LDM" ? heavyTitle(Number(r["Waga (t)"]), Number(r["LDM"])) : undefined}>{fmt(c, r[c] ?? null)}</td>;
+            const oid = String(r["Zlecenie"]), field = EDIT_COL[c];
+            const canEdit = !!field && known.has(oid);      // własne ładunki i posiadane (W…, O…) nie są zleceniami z giełdy
+            const cell = !canEdit ? fmt(c, r[c] ?? null)
+              : c === "Zleceniodawca" ? <TextCell value={r[c] === "—" ? "" : String(r[c] ?? "")} label={`Zleceniodawca ${oid}`} onCommit={(x) => onEditOrder(oid, field!, x)} />
+              : <NumCell value={typeof r[c] === "number" ? (r[c] as number) : null} label={`${c} ${oid}`} onCommit={(x) => onEditOrder(oid, field!, x)} />;
+            return <td key={c} className={cls} title={heavy && c === "t/LDM" ? heavyTitle(Number(r["Waga (t)"]), Number(r["LDM"])) : undefined}>{cell}</td>;
           })}</tr>
         );
       })}</tbody>
@@ -155,10 +164,10 @@ function VariantEditor({ rows, mandatory, fixed, fixedApplied, onFixed, others, 
 }
 
 /** Szczegóły wybranego wariantu: trasa na mapie (z edycją przebiegu), koszty, harmonogram, przeprawy, krok po kroku i zlecenia. */
-export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fixedApplied, onFixed, vias, onVias, onBan, onBanWithOrders, onRemoveOrders, onSend, onTranseu, onEdit, notify, tpl }: {
+export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fixedApplied, onFixed, vias, onVias, onBan, onBanWithOrders, onRemoveOrders, onSend, onTranseu, onEdit, onEditOrder, notify, tpl }: {
   v: SimVariant; aid: string; kind: "ltl" | "ftl"; orders: SimOrder[]; all: SimOrder[]; mandatory: string[]; fixed: string[]; fixedApplied: string[]; onFixed: (ids: string[]) => void;
   vias: Via[]; onVias: (vias: Via[]) => void; onBan: () => void; onBanWithOrders: (ids: string[]) => void; onRemoveOrders: (ids: string[]) => void; onSend: () => void;
-  onTranseu: (orders: SimOrder[]) => void; onEdit: (ids: string[]) => Promise<string>; notify: Notify; tpl: number;
+  onTranseu: (orders: SimOrder[]) => void; onEdit: (ids: string[]) => Promise<string>; onEditOrder: (id: string, field: string, value: number | string | null) => void; notify: Notify; tpl: number;
 }) {
   const qc = useQueryClient();
   const [showGhosts, setShowGhosts] = useState(true);
@@ -277,8 +286,8 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fix
         )}
         {d && tab === "orders" && (
           <>
-            <p className="small muted">Kolumna „Kody do wyszukania” pozwala znaleźć ofertę na giełdzie bez nazwy zleceniodawcy (pomagają też LDM, waga i cena).</p>
-            <OrdersTable rows={d.orders_table} flags={d.flags} tpl={tpl} />
+            <p className="small muted">Kolumna „Kody do wyszukania” pozwala znaleźć ofertę na giełdzie bez nazwy zleceniodawcy (pomagają też LDM, waga i cena). Zleceniodawcę, LDM, wagę, dystans i cenę można poprawić w tabeli - zmiana zapisuje się w zleceniu (także w historii ofert i w trasach Kalkulatora) i przelicza wyniki.</p>
+            <OrdersTable rows={d.orders_table} flags={d.flags} tpl={tpl} known={new Set(orders.map((o) => o.id))} onEditOrder={onEditOrder} />
           </>
         )}
         {d && tab === "orders" && <div className="small muted">{rows.length} {plural(rows.length, "zlecenie", "zlecenia", "zleceń")} w wariancie, w kolejności załadunków.</div>}

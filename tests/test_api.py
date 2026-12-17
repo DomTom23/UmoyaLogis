@@ -1581,3 +1581,117 @@ def test_variant_goes_from_the_calculator_to_the_simulator_and_returns(sim_clien
         assert v["key"] not in p_by or (v["profit"] < p_by[v["key"]]["profit"] and v["km"] > p_by[v["key"]]["km"])         # powrót to dodatkowe puste km i koszty
     d = c.post(f"/api/sim/analysis/{an2['analysis_id']}/detail", json={"kind": "ltl", "key": back["ltl"]["variants"][0]["key"]}).json()
     assert d["steps"][-1]["Operacja"].endswith("Powrót") and d["map"]["stops"][-1]["kind"] == "R"
+
+
+def test_one_order_database_edits_reach_every_copy_of_the_order(sim_client):
+    """Jedna baza zleceń: zlecenie ma stały identyfikator (uid) od wczytania, a poprawka z Symulatora, z historii albo z Kalkulatora trafia do wszystkich jego kopii -
+    historii ofert, zapisanych tabel, puli i stanu roboczego innych formatów oraz planów tras roboczych i w trakcie. Zakończone trasy zostają zamrożone."""
+    c, store, vid = sim_client
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False}})
+    rows = _sim_rows()
+    uid = Store.order_uid(rows[0])
+    for r in rows:
+        r["uid"] = Store.order_uid(r)
+    store.record_offers(pd_frame(rows))                                                 # oferta jest w historii pod odciskiem = uid
+    assert store.history_row_by_uid(uid)["client"] == "Alfa"
+    store.save_orders("Tydzień", pd_frame(rows))
+    assert store.load_orders("Tydzień", with_fx=True).set_index("id").loc["A1", "uid"] == uid
+    # analiza zachowuje uid i oddaje go w puli; plan zlecenia dodanego z puli też go ma
+    an = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    assert {o["id"]: o["uid"] for o in an["orders"]}["A1"] == uid and an["new_uids"] == {}
+    pool_a1 = next(r for r in c.get("/api/pool").json()["orders"] if r["id"] == "A1")
+    assert pool_a1["uid"] == uid
+    route = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    c.post(f"/api/variants/{route['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["A1"]})
+    assert store.get_variant(route["variant_id"])["data"]["orders"][0]["uid"] == uid
+    # inny format ma własną pulę i stan roboczy z tym samym zleceniem
+    store.save_pool("Ania", pd_frame([{**rows[0], "price_used_eur": 1500.0}]))
+    store.save_sim_workspace("Ania", {"base": [dict(rows[0])], "points": []})
+
+    # 1) poprawka z Symulatora (tabela zleceń): własny stan Symulatora zmienia przeglądarka, serwer poprawia resztę bazy
+    r = c.patch(f"/api/orders/{uid}", json={"origin": "sim", "format": "Domyślny", "fields": {"client": "Alfa Nowa", "price_eur": 1800, "load_date": "2026-12-11"}})
+    assert r.status_code == 200 and r.json()["updated"]["history"] == 1 and r.json()["updated"]["saved"] == 1 and r.json()["updated"]["plans"] == 1
+    h = store.history_row_by_uid(uid)
+    assert h["client"] == "Alfa Nowa" and h["price_eur"] == 1800 and str(h["load_date"]) == "2026-12-11"
+    assert store.load_orders("Tydzień", with_fx=True).set_index("id").loc["A1", "client"] == "Alfa Nowa"
+    plan_o = store.get_variant(route["variant_id"])["data"]["orders"][0]
+    assert plan_o["client"] == "Alfa Nowa" and plan_o["price_eur"] == 1800 and plan_o["load_date"] == "2026-12-11" and plan_o["dispatcher"] in ("", "Jan", "—")
+    assert store.get_pool("Ania")[0][0]["price_used_eur"] == 1800 and store.get_sim_workspace("Ania")["base"][0]["client"] == "Alfa Nowa"
+    assert next(x for x in store.get_pool("Domyślny")[0] if x["id"] == "A1")["client"] == "Alfa"      # własną pulę wywołującego zmienia jego analiza
+    # 2) trasa zakończona jest zamrożona: poprawka jej nie rusza (ale trasa robocza z tym zleceniem - tak)
+    done = c.post(f"/api/vehicles/{vid}/routes?scope=group").json()
+    c.post(f"/api/variants/{done['variant_id']}/orders?scope=group", json={"version": 1, "order_ids": ["A1"]})
+    fin = c.post(f"/api/routes/{done['route_id']}/status?scope=group", json={"status": "done", "force": True})
+    assert fin.status_code == 200, fin.text
+    frozen_before = store.get_variant(done["variant_id"])["data"]["orders"][0]["client"]
+    assert frozen_before == "Alfa"                                                                        # dodana z puli (jej poprawia dopiero kolejna analiza), potem zamrożona
+    # 3) poprawka z historii ofert (nic nie pomijamy) i dziennik zmian; zakończona trasa nadal bez zmian
+    r = c.patch(f"/api/orders/{uid}", json={"origin": "history", "fields": {"ldm": 7.0, "client": "Alfa Po Historii"}})
+    assert r.status_code == 200 and r.json()["updated"]["history"] == 1
+    assert store.history_row_by_uid(uid)["ldm"] == 7.0 and next(x for x in store.get_pool("Domyślny")[0] if x["id"] == "A1")["ldm"] == 7.0
+    assert store.get_variant(done["variant_id"])["data"]["orders"][0]["client"] == frozen_before
+    assert store.get_variant(route["variant_id"])["data"]["orders"][0]["client"] == "Alfa Po Historii"
+    log = c.get(f"/api/orders/{uid}/changes").json()["changes"]
+    assert {(x["field"], x["origin"]) for x in log} >= {("client", "sim"), ("price_eur", "sim"), ("ldm", "history")}
+    first = [x for x in log if x["field"] == "client" and x["origin"] == "sim"][0]
+    assert first["old"] == "Alfa" and first["new"] == "Alfa Nowa"
+    # 4) walidacja: komunikat po polsku, nic się nie zmienia
+    bad = c.patch(f"/api/orders/{uid}", json={"origin": "sim", "fields": {"ldm": 0}})
+    assert bad.status_code == 400 and "LDM" in bad.json()["detail"]
+    assert c.patch(f"/api/orders/{uid}", json={"origin": "sim", "fields": {"start_country": "Niemcy"}}).status_code == 400
+    assert c.patch(f"/api/orders/{uid}", json={"origin": "xyz", "fields": {"ldm": 3}}).status_code == 400
+    # 5) poprawka z Kalkulatora (tabela tras) idzie tym samym torem: historia i inne plany
+    ver = c.get(f"/api/variants/{route['variant_id']}").json()["version"]
+    r = c.patch(f"/api/variants/{route['variant_id']}/orders", json={"version": ver, "format": "Domyślny", "edits": [{"order_id": "A1", "client": "Z Kalkulatora"}]})
+    assert r.status_code == 200 and r.json()["lists"]["db"] >= 1
+    assert store.history_row_by_uid(uid)["client"] == "Z Kalkulatora" and store.get_sim_workspace("Ania")["base"][0]["client"] == "Z Kalkulatora"
+    assert store.get_variant(done["variant_id"])["data"]["orders"][0]["client"] == frozen_before         # zakończona nadal zamrożona
+
+
+def pd_frame(rows):
+    """Tabela zleceń w układzie parsers.COLUMNS (+ uid) z wierszy testowych."""
+    import pandas as pd
+    from ltl.parsers import COLUMNS
+    df = pd.DataFrame(rows).reindex(columns=COLUMNS + ["uid", "price_used_eur"])
+    for c in ("load_date", "unload_date"):
+        df[c] = pd.to_datetime(df[c]).dt.date
+    return df
+
+
+def test_corrected_offer_returns_with_its_corrections_when_pasted_again(sim_client):
+    """Jedna baza zleceń: oferta poprawiona ręcznie (np. dopisany zleceniodawca i poprawiona cena) po ponownym wklejeniu z giełdy wraca z poprawionymi
+    wartościami, a w historii nie powstaje jej drugi wiersz."""
+    c, store, _ = sim_client
+    text = c.get("/api/sim/example").json()["text"] if "text" in c.get("/api/sim/example").json() else c.get("/api/sim/example").json()
+    first = c.post("/api/sim/parse", json={"text": text, "files": [], "drop_no_price": False, "keep_history": True}).json()
+    row = first["orders"][0]
+    assert row["uid"] and first["recorded"]["new"] == len(first["orders"])
+    n_hist = store.history_count()
+    r = c.patch(f"/api/orders/{row['uid']}", json={"origin": "sim", "fields": {"client": "Poprawiony Klient", "price_eur": 4321}})
+    assert r.status_code == 200 and r.json()["updated"]["history"] == 1
+    again = c.post("/api/sim/parse", json={"text": text, "files": [], "drop_no_price": False, "keep_history": True}).json()
+    same = next(o for o in again["orders"] if o["uid"] == row["uid"])
+    assert same["client"] == "Poprawiony Klient" and same["price_eur"] == 4321 and "poprawione ręcznie" in same["defaults_used"]
+    assert "poprawionymi" in again["note"]
+    assert again["recorded"] == {"new": 0, "repeated": len(again["orders"])} and store.history_count() == n_hist       # ta sama oferta, bez duplikatu w historii
+    untouched = next(o for o in again["orders"] if o["uid"] != row["uid"])
+    assert "poprawione ręcznie" not in str(untouched["defaults_used"])
+
+
+def test_long_calculations_report_progress_under_the_browser_id(sim_client, monkeypatch):
+    """Pasek postępu jak w Streamlicie: przeglądarka nadaje identyfikator, serwer pod nim trzyma „zrobione / razem” (tu: ustalanie położenia kodów)."""
+    from ltl import sim_service
+
+    class SlowGeo(FakeGeo):
+        def prefetch(self, pairs, progress=None):
+            for i in range(1, 4):
+                progress and progress(i, 3)
+            return {"missing": 0}
+    monkeypatch.setattr(sim_service, "Geocoder", SlowGeo)
+    c = sim_client[0]
+    assert c.get("/api/sim/progress/nic").json() == {}                              # nic się nie liczy pod tym identyfikatorem
+    r = c.post("/api/sim/analyze", json={"orders": _sim_rows(), "online": False, "progress_id": "p1"})
+    assert r.status_code == 200 and r.json()["analysis_id"]
+    assert c.get("/api/sim/progress/p1").json() == {"phase": "geo", "done": 3, "total": 3}
+    assert c.post("/api/sim/search", json={"analysis_id": r.json()["analysis_id"], "progress_id": "p2"}).status_code == 200     # pole opcjonalne
+    assert c.post("/api/sim/analyze", json={"orders": _sim_rows(), "online": False}).status_code == 200                           # bez identyfikatora też działa
