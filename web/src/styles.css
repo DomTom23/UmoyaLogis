@@ -650,3 +650,16 @@ h1 { font-size: 24px; font-weight: 650; letter-spacing: -.01em; } .page-head { m
 .sim-grid .cell-sel { border: 1px solid transparent; background: transparent; font-size: 12px; padding: 2px 2px; border-radius: 4px; } .sim-grid .cell-sel:hover { border-color: var(--line); background: #fff; }
 .next-step { display: flex; gap: 12px; align-items: center; padding: 10px 12px 0; }
 .how-it-works ol { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+
+/* mapa Symulatora: numerowane pinezki (zawsze na wierzchu), legenda, dymki */
+.pin { min-width: 26px; height: 26px; padding: 0 4px; box-sizing: border-box; border-radius: 13px; color: #fff; font: 700 12px/22px system-ui, sans-serif; text-align: center; border: 2px solid #fff; white-space: nowrap; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
+.pin.L { background: #1a9850; } .pin.U { background: #d73027; } .pin.M { background: #6a3d9a; } .pin.S { background: #1f4e9c; } .pin.W { background: #e08a00; } .pin.R { background: #7c3aed; }
+.map-legend { position: absolute; z-index: 700; top: 10px; right: 10px; background: rgba(255,255,255,.96); border: 1px solid #e2e8f0; border-radius: 10px; padding: 7px 10px; font-size: 11.5px; line-height: 1.7; box-shadow: 0 2px 10px rgba(15,23,42,.16); pointer-events: none; }
+.map-legend > div { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.map-legend .lg-pin { width: 11px; height: 11px; border-radius: 50%; border: 1px solid #fff; box-shadow: 0 0 2px #0006; display: inline-block; margin-left: 4px; }
+.map-legend .lg-pin.L { background: #1a9850; } .map-legend .lg-pin.U { background: #d73027; } .map-legend .lg-pin.S { background: #1f4e9c; } .map-legend .lg-pin.W { background: #e08a00; }
+.map-legend .lg-via { width: 8px; height: 8px; border-radius: 50%; background: #fff; border: 3px solid #1f4e9c; display: inline-block; }
+.map-legend .lg-bar { width: 18px; border-top: 4px solid #2563eb; display: inline-block; margin-left: 4px; } .map-legend .lg-bar.dash { border-top: 4px dashed #e08a00; } .map-legend .lg-bar.ghost { border-top: 3px solid #94a3b8; }
+.sim-map .leaflet-tooltip { font-size: 12px; line-height: 1.4; white-space: nowrap; }
+.place-date { display: grid; gap: 2px; } .place-date input[type="date"] { font-size: 11.5px; padding: 1px 4px; border: 1px solid transparent; background: transparent; border-radius: 4px; width: 118px; }
+.place-date input[type="date"]:hover { border-color: var(--line); background: #fff; }

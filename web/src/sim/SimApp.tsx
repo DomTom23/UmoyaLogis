@@ -284,7 +284,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
                            points={points} onPoints={(p: PointRow[]) => work.update({ points: p }, false)} owned={owned} onOwned={(o: OwnedRow[]) => work.update({ owned: o }, false)}
                            fixed={fixed} fixedApplied={fixedApplied} hasManual={manual.some((m) => m.kind === stage)} onFixed={setFixed} onRecompute={recomputeNow}
                            vias={vias} onVias={setVias} onBan={banVariant} onBanWithOrders={(k, ids) => removeOrders(ids, k)} onRemoveOrders={(ids) => removeOrders(ids)}
-                           onRestore={restoreAll} onRestoreSome={restoreSome} onSend={setSendFor} onTranseu={(o) => setTranseuFor(o)} onEdit={editVariant} onEditOrder={edit} notify={toast}
+                           onRestore={restoreAll} onRestoreSome={restoreSome} onSend={setSendFor} onTranseu={(o) => setTranseuFor(o)} onEdit={editVariant} onEditOrder={edit} onEditMany={editMany} notify={toast}
                            tpl={Number(settings.values.s_tpl) || 1.75} />
           )}
           </div>

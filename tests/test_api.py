@@ -1695,3 +1695,21 @@ def test_long_calculations_report_progress_under_the_browser_id(sim_client, monk
     assert c.get("/api/sim/progress/p1").json() == {"phase": "geo", "done": 3, "total": 3}
     assert c.post("/api/sim/search", json={"analysis_id": r.json()["analysis_id"], "progress_id": "p2"}).status_code == 200     # pole opcjonalne
     assert c.post("/api/sim/analyze", json={"orders": _sim_rows(), "online": False}).status_code == 200                           # bez identyfikatora też działa
+
+
+def test_map_data_describes_legs_and_other_variants_for_hover_tooltips(sim_client):
+    """Dymki na mapie Symulatora: odcinek trasy ma opis (skąd, dokąd, km, godziny), a pozostałe warianty niosą skład, zysk, km i czas."""
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False}})
+    aid = c.post("/api/sim/analyze", json={"orders": _sim_rows3(), "online": False}).json()["analysis_id"]
+    res = c.post("/api/sim/search", json={"analysis_id": aid}).json()
+    keys = [v["key"] for v in res["ltl"]["variants"]]
+    d = c.post(f"/api/sim/analysis/{aid}/detail", json={"kind": "ltl", "key": keys[0]}).json()
+    info = d["map"]["leg_info"]
+    assert len(info) == len(d["map"]["legs"]) == len(d["map"]["stops"]) - 1
+    assert info[0]["from_kind"] in ("L", "S") and info[0]["km"] >= 0 and info[0]["h"] >= 0 and info[0]["from"] and info[0]["to"]
+    assert any(i["from"].startswith("A1 DE") or i["to"].startswith("A1 FR") for i in info)             # podpis = numer zlecenia + miejsce
+    mp = c.get(f"/api/sim/analysis/{aid}/map", params={"kind": "ltl", "key": keys[0]}).json()
+    assert len(mp["leg_info"]) == len(mp["legs"])
+    ghosts = c.get(f"/api/sim/analysis/{aid}/ghosts", params={"kind": "ltl", "key": keys[0]}).json()["ghosts"]
+    assert ghosts and all({"profit", "revenue", "km", "days"} <= set(g) and g["ids"] for g in ghosts)
