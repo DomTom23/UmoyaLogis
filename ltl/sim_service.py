@@ -33,7 +33,7 @@ from .ordertable import filter_orders
 from .ownpoints import build_extra_points, build_owned_orders
 from .pipeline import analyze_orders
 from .parsers import COLUMNS, FX_COLUMNS, UID_COLUMN, reprice_foreign
-from .pricing import DEFAULT_RULES, DIRECTION_LABELS, RULE_COLUMNS, ShortRule, frame_to_rules, rules_to_frame
+from .pricing import DEFAULT_RULES, DIRECTION_LABELS, RULE_COLUMNS, ShortRule, frame_to_rules, rules_to_frame, split_reasons
 from .ranking import Ranked, crossing_text, rank_by_real_routes, ranked_to_frame, schedule_text
 from .route_edit import Via, apply_edit, evaluate_route, route_for_variant
 from .routing import LRUCache
@@ -472,10 +472,9 @@ class SimService:
                                                                   # inaczej w Kalkulatorze zostawały zlecenia, które po zmianie ustawień już nie przechodzą)
         reasons: dict[str, int] = {}
         for why in orders.loc[~use, "exclusion"]:
-            for r in why.split(", "):
-                if r:
-                    key = r.split(":")[0] if r.startswith("bez ceny") else "duplikat" if r.startswith("duplikat") else r
-                    reasons[key] = reasons.get(key, 0) + 1
+            for r in split_reasons(why):
+                key = r.split(":")[0] if r.startswith("bez ceny") else "duplikat" if r.startswith("duplikat") else r
+                reasons[key] = reasons.get(key, 0) + 1
         bad = orders[use & ~orders["geo_precise"]] if use.any() else orders.iloc[0:0]
         found: dict[tuple, dict] = {}                           # kody bez dokładnej lokalizacji: czym zastąpiono i których zleceń dotyczą
         for side in ("start", "end"):

@@ -206,3 +206,13 @@ def test_fast_schedule_equals_the_readable_reference_on_random_runs():
             for x, y in zip(a.stops, b.stops):
                 assert (x.kind, x.order_id) == (y.kind, y.order_id) and all(abs(u - v) < 1e-9 for u, v in (
                     (x.arrive_h, y.arrive_h), (x.start_h, y.start_h), (x.end_h, y.end_h), (x.wait_h, y.wait_h), (x.rest_h, y.rest_h), (x.late_h, y.late_h)))
+
+
+def test_exclusion_reasons_are_split_only_outside_parentheses():
+    """Podsumowanie powodów wykluczenia dzieliło tekst po „, ” także w nawiasach: z jednego powodu robiły się „430 km)”, „LDM”, „cena i data”, „miejsca do 200 km)”."""
+    from ltl.pricing import split_reasons
+    text = ("bez ceny: szacunek 1714 EUR to ponad 2 x koszt zlecenia (883 EUR = paliwo 197 + praca 600 + myto 86, 430 km), "
+            "duplikat T1 (identyczny ładunek: ta sama waga, LDM, cena i data, miejsca do 200 km), wymaga windy")
+    assert split_reasons(text) == ["bez ceny: szacunek 1714 EUR to ponad 2 x koszt zlecenia (883 EUR = paliwo 197 + praca 600 + myto 86, 430 km)",
+                                   "duplikat T1 (identyczny ładunek: ta sama waga, LDM, cena i data, miejsca do 200 km)", "wymaga windy"]
+    assert split_reasons("") == [] and split_reasons(None) == [] and split_reasons("FTL") == ["FTL"] and split_reasons("a, b") == ["a", "b"]
