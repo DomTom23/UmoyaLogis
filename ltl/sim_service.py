@@ -49,8 +49,9 @@ from .ws_eval import make_route_fn
 from .ws_service import jsonable
 
 ROUTE_CACHE = LRUCache(600)
-MAX_MEMO = 8                                  # tyle ostatnich wyników wyszukiwania pamiętamy (pod odciskiem danych i ustawień)
-MAX_ANALYSES = 8                      # tyle analiz (tabel po kwalifikacji z rankingami) pamięta serwer naraz
+MAX_MEMO = 16                                 # tyle ostatnich wyników wyszukiwania pamiętamy (pod odciskiem danych i ustawień)
+MAX_AMEMO = 12                                # tyle ostatnich kwalifikacji zleceń pamiętamy pod odciskiem danych i ustawień (odświeżenie strony nie liczy ich od nowa)
+MAX_ANALYSES = 16                     # tyle analiz (tabel po kwalifikacji z rankingami) pamięta serwer naraz
 
 
 class AnalysisGone(KeyError):
@@ -171,6 +172,7 @@ class SimService:
         self._analyses: OrderedDict[str, dict] = OrderedDict()
         self._lock = threading.Lock()
         self._memo: OrderedDict[str, dict] = OrderedDict()           # wyniki wyszukiwania pod odciskiem danych: to samo wyszukiwanie po odświeżeniu strony albo poprawce nazwy klienta nie liczy się drugi raz
+        self._amemo: OrderedDict[str, dict] = OrderedDict()          # kwalifikacje zleceń (analyze) pod odciskiem danych, ustawień i ręcznych współrzędnych: odświeżenie strony nie ustala kodów od nowa
         self._progress: OrderedDict[str, dict] = OrderedDict()      # postęp długich obliczeń (ustalanie położenia, trasy po drogach) - przeglądarka go odpytuje
 
     # kolumny zleceń, które NIE wpływają na wyszukiwanie (tylko na opisy w tabelach): ich zmiana nie unieważnia wyniku
@@ -184,6 +186,19 @@ class SimService:
         extra = json.dumps([p.values, repr(start), repr(tuple(waypoints)), list(forced), list(fixed), sorted(banned),
                             sorted((m.get("kind"), sorted(m.get("ids") or [])) for m in (manual or []) if isinstance(m, dict)), repr(end), repr(sched)],
                            sort_keys=True, default=str)
+        return hashlib.sha1((frame + extra).encode()).hexdigest()
+
+    @staticmethod
+    def _analysis_key(name: str, p: SimParams, df: pd.DataFrame, online: bool, geocoder) -> str:
+        """Odcisk wszystkiego, od czego zależy kwalifikacja zleceń: dane (po przeliczeniu walut i usunięciach), ustawienia, reguły cen, tryb online, ręcznie wpisane
+        współrzędne kodów i data podmiany lokalnej bazy kodów. Dzięki temu to samo wczytanie (odświeżenie strony, druga karta) nie ustala położenia kodów od nowa."""
+        frame = hashlib.sha1(pd.util.hash_pandas_object(df.astype(str), index=True).values.tobytes()).hexdigest()
+        manual = sorted((k, tuple(v[:2])) for k, v in getattr(geocoder, "_cache", {}).items() if isinstance(v, (list, tuple)) and len(v) > 2 and v[2] == "m")
+        try:
+            db_stamp = geocoder.db.path.stat().st_mtime_ns
+        except (AttributeError, OSError):
+            db_stamp = None
+        extra = json.dumps([name, bool(online), p.values, repr(p.rules), manual, db_stamp], sort_keys=True, default=str)
         return hashlib.sha1((frame + extra).encode()).hexdigest()
 
     # ------------------------------------------------------------------ postęp długich obliczeń (jak paski postępu w Streamlicie)
@@ -410,8 +425,12 @@ class SimService:
                 "sources": texts, "reparsable": all(isinstance(t, str) for _, t in named), "fx": {"pln": v["s_pln"], "gbp": v["s_gbp"], "chf": v["s_chf"]}}
 
     # ------------------------------------------------------------------ krok 2: kwalifikacja zleceń
-    def analyze(self, fmt: str | None, rows: list[dict], online: bool = True, removed: list[str] | None = None, progress_id: str | None = None) -> dict:
-        """Ceny (z oferty / szacunkowe), kwalifikacja do zestawu, duplikaty, położenie i dystans. Wynik pamięta serwer."""
+    def analyze(self, fmt: str | None, rows: list[dict], online: bool = True, removed: list[str] | None = None, progress_id: str | None = None,
+                fresh: bool = False) -> dict:
+        """Ceny (z oferty / szacunkowe), kwalifikacja do zestawu, duplikaty, położenie i dystans. Wynik pamięta serwer.
+
+        Te same dane i ustawienia (np. po odświeżeniu strony) nie są kwalifikowane od nowa: serwer oddaje zapamiętany wynik pod nowym ``analysis_id``
+        (ranking z ``search`` też jest wtedy z pamięci). ``fresh`` = policz od nowa (przycisk „Ponów ustalanie położenia”, gdy usługi kodów znów działają)."""
         name = self.format_name(fmt)
         p = self.params(name)
         frame = rows_to_frame(rows) if rows else pd.DataFrame(columns=COLUMNS)
@@ -427,7 +446,24 @@ class SimService:
         if df.empty:
             return {"analysis_id": None, "orders": [], "summary": {"total": 0, "used": 0, "excluded": 0, "reasons": [], "estimated": 0,
                                                                     "unlocated": []}}
+        def per_call() -> dict:                                     # pola zależne od przesłanych wierszy (nie od wyniku kwalifikacji): przeliczone kursy i nowo nadane uid
+            return {"repriced": frame_to_rows(pd.DataFrame(repriced)) if repriced else [],
+                    "new_uids": {str(i): u for i, u in zip(df["id"], df[UID_COLUMN]) if i not in had_uid}}      # uid nadane przy tej analizie (front zapisuje je w stanie roboczym)
+
         geocoder = Geocoder(online=online)
+        akey = self._analysis_key(name, p, df, online, geocoder)
+        with self._lock:
+            hit = None if fresh else self._amemo.get(akey)
+            if hit:
+                self._amemo.move_to_end(akey)
+        if hit:                                                     # te same dane: kwalifikacja z pamięci, nowy numer analizy (każda karta ma własny stan wyszukiwania)
+            aid = uuid.uuid4().hex
+            with self._lock:
+                self._analyses[aid] = {"fmt": name, "orders": hit["orders"], "use": hit["use"], "online": online, "searches": {}}
+                while len(self._analyses) > MAX_ANALYSES:
+                    self._analyses.popitem(last=False)
+            self.store.save_pool(name, hit["orders"][hit["use"]].assign(price_eur=hit["orders"].loc[hit["use"], "price_used_eur"]))      # pula Kalkulatora = ostatnia analiza
+            return {**hit["out"], "analysis_id": aid, **per_call(), "summary": {**hit["out"]["summary"], "repriced": len(repriced), "fx_legacy": fx_legacy}}
         orders, use, geo_stats = analyze_orders(df, p.rules, p.use_est, p.fleet, p.dup, p.cost, p.est_ratio, geocoder, short=p.short,
                                                 cargo=p.cargo, min_offer_eur=p.min_offer_eur, progress=self.progress_cb(progress_id, "geo"))
         opt_orders = orders[use].assign(price_eur=orders.loc[use, "price_used_eur"])
@@ -460,16 +496,22 @@ class SimService:
                    "estimated": int((orders["price_kind"] == "szacunek").sum()), "unlocated": unlocated,
                    "est_rules": [{"rule": r or "—", "count": int(n)} for r, n in orders.loc[orders["price_kind"] == "szacunek", "price_rule"].value_counts().items()],
                    "geo_missing": int(geo_stats.get("missing", 0)), "repriced": len(repriced), "fx_legacy": fx_legacy}
-        return {"analysis_id": aid, "orders": frame_to_rows(orders.drop(columns=["start_geo", "end_geo"], errors="ignore")),
-                "summary": summary, "repriced": frame_to_rows(pd.DataFrame(repriced)) if repriced else [],
-                "new_uids": {str(i): u for i, u in zip(df["id"], df[UID_COLUMN]) if i not in had_uid}}      # uid nadane przy tej analizie (front zapisuje je w stanie roboczym)
+        out = {"analysis_id": aid, "orders": frame_to_rows(orders.drop(columns=["start_geo", "end_geo"], errors="ignore")), "summary": summary, **per_call()}
+        with self._lock:
+            self._amemo[akey] = {"orders": orders, "use": use, "out": out}
+            self._amemo.move_to_end(akey)
+            while len(self._amemo) > MAX_AMEMO:
+                self._amemo.popitem(last=False)
+        return out
 
-    def _analysis(self, aid: str) -> dict:
+    def _analysis(self, aid: str, searched: bool = False) -> dict:
+        """Analiza pod numerem ``aid``; z ``searched`` także wymaga, żeby dla niej było już wykonane wyszukiwanie (inaczej 410: przeglądarka ponowi je
+        - np. po odświeżeniu strony nowy numer analizy z pamięci serwera nie ma jeszcze rankingu, zanim przyjdzie ``search``)."""
         with self._lock:
             a = self._analyses.get(aid)
             if a is not None:
                 self._analyses.move_to_end(aid)
-        if a is None:
+        if a is None or (searched and "ctx" not in a):
             raise AnalysisGone(aid)
         return a
 
@@ -743,7 +785,7 @@ class SimService:
         """Szczegóły wariantu jak w Streamlicie pod rankingiem: trasa po drogach z punktami pośrednimi (``vias``; ``event`` = zdarzenie z mapy
         ``add_via`` / ``move_via`` / ``remove_via`` / ``reset``, ``recalc`` = trasa od nowa z pominięciem pamięci podręcznej), koszty, harmonogram,
         przeprawy, tabela „krok po kroku” i tabela zleceń wariantu."""
-        a = self._analysis(aid)
+        a = self._analysis(aid, searched=True)
         ctx = a["ctx"]
         p, time_ctx, orders = ctx["p"], ctx["time_ctx"], ctx["orders"]
         r = self._ranked(a, kind, key)
@@ -805,7 +847,7 @@ class SimService:
     def edit_variant(self, aid: str, kind: str, key: str, ids: list[str]) -> dict:
         """Układa trasę dla nowego zestawu zleceń (limit naczepy i okna czasowe obowiązują), przelicza koszty i podmienia wariant **w miejscu**
         w rankingu (bez przestawiania). Zwraca ranking, nowy klucz wariantu albo powód odmowy (``error``)."""
-        a = self._analysis(aid)
+        a = self._analysis(aid, searched=True)
         ctx = a["ctx"]
         p, time_ctx = ctx["p"], ctx["time_ctx"]
         old = self._ranked(a, kind, key)
@@ -853,7 +895,7 @@ class SimService:
     # ------------------------------------------------------------------ zapisane rankingi
     def ranking_frame(self, aid: str, kind: str, keys: list[str], firm: bool = False) -> pd.DataFrame:
         """Tabela wariantów (jak w Streamlicie) dla wskazanych kluczy, w podanej kolejności."""
-        a = self._analysis(aid)
+        a = self._analysis(aid, searched=True)
         by_key = {"+".join(sorted(r.variant.order_ids)): r for r in a["searches"].get(kind, [])}
         picked = [by_key[k] for k in keys if k in by_key]
         orders = a["ctx"]["orders"]

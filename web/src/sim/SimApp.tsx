@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ExternalLink, Loader2, SlidersHorizontal, Undo2 } from "lucide-react";
 import { ApiError, simApi } from "../api";
 import { plural } from "../format";
@@ -13,9 +13,10 @@ import { TranseuDialog } from "./TranseuDialog";
 import { FromCalculatorBanner } from "./FromCalculatorBanner";
 import { PostalCheckPanel } from "./PostalCheckPanel";
 import { VariantsStage } from "./VariantsStage";
+import { dropSnaps, hashOf, readSnap, writeSnap } from "./snapshot";
 import { useSimSettings } from "./useSimSettings";
 import { useWorkspace } from "./useWorkspace";
-import type { Fx, ManualVariant, OwnedRow, ParseResult, PointRow, SearchResult, SimOrder, SimVariant, Via } from "./types";
+import type { AnalyzeResult, Fx, ManualVariant, OwnedRow, ParseResult, PointRow, SearchResult, SimOrder, SimVariant, Via } from "./types";
 
 type Stage = "dane" | "zlecenia" | "ltl" | "ftl";
 type Notify = (level: "ok" | "warn" | "err", text: string) => void;
@@ -71,11 +72,21 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
   const [progressId, setProgressId] = useState("");
   const [progressOn, setProgressOn] = useState(false);
   const progress = useQuery({ queryKey: ["sim-progress", progressId], queryFn: () => simApi.progress(progressId), enabled: !!progressId && progressOn, refetchInterval: 400, staleTime: 0, retry: 0, gcTime: 0 });
-  // kwalifikacja zleceń: od nowa po zmianie danych, usunięciach albo ustawień wpływających na wyniki
+  // odcisk danych i ustawień, od których zależy kwalifikacja: pod nim pamiętamy w karcie migawkę wyniku (po odświeżeniu strony tabele są od razu)
+  const analysisSig = useMemo(() => (base.length ? hashOf(JSON.stringify([effFmt, online, sim.serverSig, removed, base])) : ""), [effFmt, online, sim.serverSig, removed, base]);
+  const freshAnalysis = useRef(false);                                    // „Ponów ustalanie położenia”: serwer ma policzyć od nowa, a nie oddać zapamiętany wynik
+  // kwalifikacja zleceń: od nowa po zmianie danych, usunięciach albo ustawień wpływających na wyniki (te same dane = wynik z pamięci serwera, np. po F5)
   const analysis = useQuery({
     queryKey: ["sim-analyze", effFmt, work.dataRev, online, sim.serverSig],
-    queryFn: () => { const id = newProgressId(); setProgressId(id); return simApi.analyze(effFmt, base, online, removed, id); },
-    enabled: !!settings && !!ws && base.length > 0, staleTime: Infinity, placeholderData: keepPreviousData, retry: 0,
+    queryFn: async () => {
+      const id = newProgressId(); setProgressId(id);
+      const fresh = freshAnalysis.current; freshAnalysis.current = false;
+      const res = await simApi.analyze(effFmt, base, online, removed, id, fresh);
+      if (analysisSig) writeSnap("a", effFmt, analysisSig, res);
+      return res;
+    },
+    enabled: !!settings && !!ws && base.length > 0, staleTime: Infinity, retry: 0,
+    placeholderData: (prev: AnalyzeResult | undefined) => prev ?? (analysisSig ? readSnap<AnalyzeResult>("a", effFmt, analysisSig) : undefined),
   });
   const aid = analysis.data?.analysis_id ?? null;
   const origin = useMemo(() => ({ country: String(settings?.import.origin_country ?? ""), postal: String(settings?.import.origin_postal ?? "") }), [settings?.import.origin_country, settings?.import.origin_postal]);
@@ -84,10 +95,20 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
   const pointsKey = JSON.stringify(points);
   const ownedKey = JSON.stringify(owned);
   const searchKey = ["sim-search", aid, originSent?.country, originSent?.postal, startAt, banned.join(","), pointsKey, ownedKey, fixedApplied.join(","), recompute, returnTo?.country, returnTo?.postal];
+  const endSent = returnTo?.postal.trim() && returnTo.country.length === 2 ? returnTo : null;
+  const searchSigOf = (manualNow: ManualVariant[]) => (analysisSig ? hashOf(JSON.stringify([analysisSig, originSent, startAt, banned, points, owned, fixedApplied, endSent, manualNow])) : "");
   const search = useQuery({
     queryKey: searchKey,
-    queryFn: () => { const id = newProgressId(); setProgressId(id); return simApi.search(effFmt, aid!, originSent, startAt, banned, points, owned, fixedApplied, manualRef.current, returnTo?.postal.trim() && returnTo.country.length === 2 ? returnTo : null, id); },
+    queryFn: async () => {
+      const id = newProgressId(); setProgressId(id);
+      const manualNow = manualRef.current, sig = searchSigOf(manualNow);
+      const res = await simApi.search(effFmt, aid!, originSent, startAt, banned, points, owned, fixedApplied, manualNow, endSent, id);
+      if (sig) writeSnap("s", effFmt, sig, res);
+      return res;
+    },
     enabled: !!aid && (stage === "ltl" || stage === "ftl") && !analysis.isPlaceholderData, staleTime: Infinity, retry: 0,
+    // po odświeżeniu strony ranking jest od razu (migawka dla dokładnie tych samych danych), a serwer w tle potwierdza go z pamięci; po zmianie danych migawka nie pasuje
+    placeholderData: () => { const sig = searchSigOf(manualRef.current); return sig ? readSnap<SearchResult>("s", effFmt, sig) : undefined; },
   });
   const busyCalc = analysis.isFetching || search.isFetching;
   useEffect(() => { setProgressOn(busyCalc); }, [busyCalc]);
@@ -166,7 +187,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
   };
   const clear = () => {
     work.update({ base: [], removed: [], banned: [], sources: [], reparsable: true, fx: null, points: [], owned: [], fixed: [], fixedApplied: [], manual: [], vias: {} }); setReport(null);
-    qc.removeQueries({ queryKey: ["sim-analyze"] }); qc.removeQueries({ queryKey: ["sim-search"] });
+    qc.removeQueries({ queryKey: ["sim-analyze"] }); qc.removeQueries({ queryKey: ["sim-search"] }); dropSnaps();
   };
   // jedna baza zleceń: poprawka wartości zlecenia trafia (po stałym identyfikatorze) także do historii ofert, zapisanych tabel i planów tras w Kalkulatorze;
   // własny stan roboczy i pulę Symulatora zmienia ta karta (poniżej) i kolejna analiza
@@ -235,7 +256,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
     try { await simApi.deleteFormat(effFmt); qc.invalidateQueries({ queryKey: ["config"] }); onFormatChange("Domyślny"); toast("ok", "Usunięto format."); }
     catch (e) { toast("err", msg(e)); }
   };
-  const retryGeo = () => { work.update({}); qc.invalidateQueries({ queryKey: ["sim-analyze"] }); };
+  const retryGeo = () => { freshAnalysis.current = true; work.update({}); qc.invalidateQueries({ queryKey: ["sim-analyze"] }); };
 
   // --- warianty: usuwanie, przywracanie, przypinanie, ręczna zmiana składu, punkty pośrednie (stan roboczy zapisuje się na serwerze)
   const dropFrom = (w: { manual: ManualVariant[]; fixed: string[]; fixedApplied: string[]; vias: Record<string, Via[]> }, ids: string[], keys: string[]) => ({
@@ -312,7 +333,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
                                                  onRestore={() => work.update({ removed: [] })} onRetryGeo={retryGeo} onTranseu={(o) => setTranseuFor(o)} notify={toast} />}
           {(stage === "ltl" || stage === "ftl") && (
             <VariantsStage kind={stage} ranking={search.data?.[stage]} meta={search.data} loading={search.isFetching || analysis.isFetching} progress={progressText} error={searchError}
-                           analysis={analysis.data} aid={aid} banned={banned} removed={removed} origin={origin}
+                           analysis={analysis.data} aid={search.isPlaceholderData ? null : aid} banned={banned} removed={removed} origin={origin}
                            onOrigin={(o) => sim.change({ origin_country: o.country, origin_postal: o.postal })}
                            startManual={ws.startManual} startAt={ws.startAt} onStart={(manual, at) => work.update({ startManual: manual, startAt: at }, false)}
                            returnTo={returnTo} onReturn={(r) => work.update({ returnTo: r }, false)}

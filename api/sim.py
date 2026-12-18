@@ -63,6 +63,7 @@ class AnalyzeBody(BaseModel):
     online: bool = True
     removed: list[str] = Field([], max_length=MAX_ORDERS)
     progress_id: str | None = Field(None, max_length=64)       # identyfikator z przeglądarki: pod nim odpytuje się postęp (``GET /api/sim/progress/{id}``)
+    fresh: bool = False                                        # policz od nowa, nawet gdy serwer pamięta wynik dla tych samych danych (ponowne ustalanie położenia kodów)
 
 
 class SearchBody(BaseModel):
@@ -212,7 +213,7 @@ def make_router(auth, get_store) -> APIRouter:
 
     @router.post("/analyze")
     def analyze(b: AnalyzeBody, user: dict | None = Depends(auth)):
-        return fast_json(sim().analyze(fmt_of(b.format, user), b.orders, b.online, b.removed, b.progress_id))
+        return fast_json(sim().analyze(fmt_of(b.format, user), b.orders, b.online, b.removed, b.progress_id, b.fresh))
 
 
     @router.post("/search")
