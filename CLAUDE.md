@@ -1,25 +1,27 @@
 # Symulator tras LTL (UmoyaLogis)
 
-Aplikacja Streamlit dla firmy transportowej: wczytuje oferty z giełd (Timocom, Trans.eu), szuka opłacalnych doładunków
+Aplikacja (FastAPI + React) dla firmy transportowej: wczytuje oferty z giełd (Timocom, Trans.eu), szuka opłacalnych doładunków
 LTL (zestaw do 15,6 LDM / 26 t - limity są ustawieniem), liczy trasy po drogach dla ciężarówek (Valhalla), a w osobnym module **Kalkulator** pozwala układać
 trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są po polsku; zmienne i komentarze w kodzie też.
+**Stary Symulator w Streamlicie został usunięty** (`app.py`, `calculator.py`, `ltl/ui.py`, `ltl/send_ui.py`, `ltl/mapview.py`, `ltl/map_component/`, `ltl/resources.py`, testy parytetu, `.streamlit/`, port 8501 jako osobny proces): zostały `ltl/` (cała logika), `api/` i `web/`. Wzmianki o Streamlicie w opisach niżej są historyczne
+(co dawniej działało w obu interfejsach) - nie dopisuj nowych odwołań. Kod wspólny po nim (`pipeline.analyze_orders`, `optimizer`, `variant_edit`, `ltl/shapes.py` = `simplify_shape`) zostaje.
 
 ## Uruchamianie i testy
-- Uruchomienie lokalne: `pip install -r requirements.txt && streamlit run app.py` (trasy: publiczny Valhalla, domyślnie).
-- Testy: `pip install -r requirements-dev.txt && python -m pytest tests -q` (ok. 2 min, ponad 300 testów, w tym 24 przypadki porównania Streamlit <-> React z `tests/test_parity_streamlit_react.py`). Muszą przechodzić po każdej zmianie.
-- Testy przeglądarkowe (Playwright, prawdziwe procesy Streamlit + API na wolnych portach, tymczasowa baza, atrapa Valhalli): wymagają
+- Uruchomienie lokalne: `pip install -r requirements.txt && cd web && npm ci && npm run build && cd .. && uvicorn api.app:app --port 8502` (Symulator: `/symulator`, Kalkulator: `/`; trasy: publiczny Valhalla, domyślnie).
+- Testy: `pip install -r requirements-dev.txt && python -m pytest tests -q` (ok. 2 min, ponad 300 testów, w tym 24 przypadki wzorca wyników Symulatora `tests/test_sim_golden.py` - odświeżenie po świadomej zmianie wyników: `UPDATE_GOLDEN=1 python -m pytest tests/test_sim_golden.py`, potem sprawdź `git diff tests/data/sim_golden.json`). Muszą przechodzić po każdej zmianie.
+- Testy przeglądarkowe (Playwright, prawdziwy proces API na wolnym porcie, tymczasowa baza, atrapa Valhalli): wymagają
   `cd web && npm ci && npm run build` oraz `python -m playwright install chromium`; uruchomienie `python -m pytest -m e2e tests/e2e -q`
-  (domyślnie wyłączone w `pytest.ini`). Własna przeglądarka: `PLAYWRIGHT_CHROMIUM_EXECUTABLE`; diagnostyka Streamlita: `E2E_KEEP_LOGS=1`.
+  (domyślnie wyłączone w `pytest.ini`). Własna przeglądarka: `PLAYWRIGHT_CHROMIUM_EXECUTABLE`.
   Po zmianach w `web/` lub `api/` uruchom je przed merge. Scenariusze: `tests/e2e/test_react_list.py` (lista, filtry, listy rozwijane,
   widoki, eksport), `test_react_features.py` (punkty, mapa, konflikt), `test_offers_compare.py` (lista zleceń z wyszukiwania, porównanie wariantów),
-  `test_route_status.py` (statusy tras, lista wariantów, archiwum), `test_cargo_ui.py` (ciężkie oferty, kolor zysku, edycja zleceń w „Zleceniach z wyszukiwania”), `test_data_quality.py` (jasna czerwień przy zamienionej wadze/LDM i rozładunku przed załadunkiem, przełącznik podglądu rankingu), `test_integration.py` (także tablica Streamlita z przejściem do nowego Symulatora), `test_accounts_e2e.py`, `test_order_database.py` (jedna baza zleceń), `test_simulator_parity_details.py` (parytet: drobne funkcje), `test_layout.py` (brak ucinania tekstu i poziomego przewijania strony przy 1280/800/390 px, Esc zamyka okna).
+  `test_route_status.py` (statusy tras, lista wariantów, archiwum), `test_cargo_ui.py` (ciężkie oferty, kolor zysku, edycja zleceń w „Zleceniach z wyszukiwania”), `test_data_quality.py` (jasna czerwień przy zamienionej wadze/LDM i rozładunku przed załadunkiem, przełącznik podglądu rankingu), `test_accounts_e2e.py`, `test_order_database.py` (jedna baza zleceń), `test_simulator_parity_details.py` (parytet: drobne funkcje), `test_layout.py` (brak ucinania tekstu i poziomego przewijania strony przy 1280/800/390 px, Esc zamyka okna).
 - Zmienne środowiskowe: `LTL_DB_PATH` (baza SQLite, domyślnie `data/umoyalogis.db`), `LTL_GEOCACHE_PATH`, `VALHALLA_URL`,
   `APP_PASSWORD` (opcjonalne wspólne hasło), `ORS_API_KEY`.
 - Test w przeglądarce: Playwright z Chromium; do trasowania bez serwera użyj atrapy `tests/fake_valhalla.py`.
 
 ## Kalkulator w React (jedyny Kalkulator - starego panelu w Streamlicie już nie ma)
-- **Nazwy modułów (użytkownik widzi)**: **Symulator** = Streamlit, port 8501 (`app.py`, `calculator.py`; wyszukiwanie doładunków) i **Kalkulator** = React + API,
-  port 8502 (`web/`, `api/`; układanie tras i warianty; dawniej „Workspace”). Nazwy w kodzie zostają dawne (`calculator.py`, `ltl/workspace.py`, `WorkspaceService`,
+- **Nazwy modułów (użytkownik widzi)**: **Symulator** = React, adres `/symulator` (`web/src/sim/`, `api/sim.py`, `ltl/sim_service.py`; wyszukiwanie doładunków) i **Kalkulator** = React + API,
+  adres `/` (`web/`, `api/`; układanie tras i warianty; dawniej „Workspace”); jeden proces, port 8502 (port 8501 w `docker-compose.yml` to dawny adres - ta sama aplikacja). Nazwy w kodzie zostają dawne (`calculator.py`, `ltl/workspace.py`, `WorkspaceService`,
   `workspace_url`, `WORKSPACE_PORT/URL`) - nie zmieniaj ich razem z tekstami interfejsu.
 - `api/app.py` - FastAPI (port 8502), używa `ltl/ws_service.py` (usługa bez frameworka) i `ltl/ws_eval.py` (wyliczenia wspólne
   ze Streamlitem). Tożsamość: nagłówek `X-User` (kodowany), zakres `scope=group|personal`; wersjonowanie: `version` w body, błąd 409.
@@ -32,7 +34,7 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
 - Uruchomienie dev: `uvicorn api.app:app --port 8502` oraz `cd web && npm ci && npm run dev` (proxy `/api` na 8502).
   Build: `cd web && npm run build` (API serwi `web/dist`). Testy API: `tests/test_api.py` (TestClient, bez serwera).
 - Pula zleceń z Symulatora trafia do bazy (`Store.save_pool`, klucz = nazwa formatu), skąd czyta ją API (`/api/pool`).
-- Docker: jeden kontener, dwa procesy (`scripts/start.sh`): Streamlit 8501 + uvicorn 8502 (wspólna baza SQLite).
+- Docker: jeden kontener, jeden proces (`scripts/start.sh`: uvicorn 8502; baza SQLite na wolumenie `/data`).
 - **Konta i logowanie** (`ltl/accounts.py`, tabele `users`/`sessions`): hasła scrypt, sesja w ciasteczku `ltl_session` (host-only, więc
   wspólne dla portów 8501 i 8502). Tryby: `open` (brak kont i APP_PASSWORD), `setup` (brak kont, APP_PASSWORD = hasło do założenia
   pierwszego admina), `login`. Logowanie/wylogowanie robi API (`/login`, `/api/logout?next=`); Streamlit czyta ciasteczko przez
@@ -120,12 +122,8 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   po ostatnim rozładunku pojazd wraca **pusty** w to miejsce; odcinek jest w km pustych, kosztach i zysku **każdego** wariantu (kolejność punktów wybiera jak bez powrotu, ale zestawy są oceniane razem z powrotem; limit objazdu liczy się bez niego). Bez `end` wynik jest identyczny jak dotąd (testy `ref_*`).
   Przystanek „R” ma w harmonogramie zerową obsługę (`schedule.specs_for_stops`), w „krok po kroku” to „🏠 Powrót”, w kluczu wariantu ma współrzędne, a `workspace.from_variant` go pomija (do Kalkulatora jadą tylko zlecenia). Streamlit nie ma pola powrotu (`end` domyślnie `None`), ale rysuje „R”.
   Test: `tests/test_cargo_rules.py` (`return_point_*`), `tests/test_api.py` (`variant_goes_from_the_calculator_to_the_simulator_and_returns`), `tests/e2e/test_calc_to_sim.py`.
-- **Symulator w React jest podstawowy, Streamlit do usunięcia** (nie dopisuj do `calculator.py` funkcji; zmiany logiki robisz w `ltl/` i React): Streamlit pod adresem 8501 pokazuje tylko tablicę z przejściem do `{WORKSPACE_URL}/symulator` (`app.py`),
-  a stary Symulator jest dostępny świadomie pod `?stary=1` (zmienna `LTL_STREAMLIT_LANDING=0` wyłącza tablicę - ustawiają ją testy Streamlita i `parity_runner`). Link w React to „Stary Symulator (Streamlit)”.
-  **Formalny parytet**: `PARYTET_SYMULATORA.md` (lista funkcji Streamlita ze statusem i dowodem; jedyna znana luka „odłożone” to wklejanie bloku z Excela do tabeli zleceń) + testy: `tests/test_parity_streamlit_react.py`
-  (te same oferty, ustawienia i geokoder `tests/parity_geo.py` przez PRAWDZIWY Streamlit - `streamlit.testing.AppTest` w osobnym procesie `tests/parity_runner.py` - i przez `SimService`; porównuje kwalifikację zleceń i rankingi LTL/FTL; 24 przypadki: dane
-  × ustawienia × funkcje; ok. 1 min), `tests/test_parity_static.py` (59 pól ustawień Streamlita istnieje w `settings_ui()` z tymi samymi zakresami), `tests/test_parity_doc.py` (dokument nie rozjeżdża się z testami). **Nowa funkcja w Symulatorze = nowy wiersz w dokumencie**
-  albo przypadek w teście dwustronnym. Przed usunięciem Streamlita: kilka dni pracy na React, potem usunąć `calculator.py`, `ltl/ui.py`, `ltl/send_ui.py`, `ltl/mapview.py`, `ltl/map_component/`, testy Streamlita, drugi proces w `scripts/start.sh` i port 8501 (testy parytetu trzeba wtedy zastąpić wzorcami `ref_*`).
+- **Streamlit usunięty**: nie ma `app.py`/`calculator.py`; zmiany logiki robisz w `ltl/` i React. Dawny test parytetu Streamlit <-> React zastąpił **wzorzec wyników** `tests/test_sim_golden.py` (`tests/data/sim_golden.json`: te same oferty, ustawienia i geokoder `tests/parity_geo.py`
+  przez `SimService`; 24 przypadki: dane x ustawienia x funkcje; kwalifikacja zleceń i rankingi LTL/FTL) - wzorzec zapisano z chwili, gdy oba interfejsy dawały te same wyniki. Równoważność optymalizacji pilnują nadal `tests/ref_*.py`. **Nowa funkcja Symulatora** = test w `tests/test_api.py` / `tests/e2e`.
 - **Jedna baza zleceń** (`ltl/order_db.py`; `Store.order_uid`, `history_patch`, `saved_orders_patch`, `pool_patch_uid`, `workspaces_patch_uid`, `plans_patch_uid`, `log_order_changes`, tabela `order_changes`, kolumny `saved_orders.uid`, `offer_history.edited_at/edited_by`):
   zlecenie ma **stały identyfikator `uid`** = odcisk pierwotnej oferty (`Store._fingerprint`: trasa, data, waga, LDM, cena, zleceniodawca; ten sam co `offer_history.fingerprint`) - nadaje go `SimService.parse` (`assign_uids`; ręcznie dodane dostają losowy `m…`,
   starsze wczytane oferty dostają go przy analizie: `new_uids` w odpowiedzi `analyze`, front zapisuje je w stanie roboczym), przeżywa edycje i wędruje w kolumnie `uid` przez `rows_to_frame`, pulę (`POOL_FIELDS`), zapisane tabele (`UID_COLUMN`, tylko `with_fx=True`) i plany tras (`workspace.ORDER_FIELDS`).
@@ -309,13 +307,7 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   **Odpytywanie**: `Store.list_variants` liczy zlecenia w SQL (`json_array_length`, bez wczytywania planów); zakończone trasy (`["done"]`, ok. 5,5 KB/trasę) odświeżają się tylko po zmianie, która ich dotyczy (`doneDirty` w `App.tsx`), a nie po każdej edycji. Pola filtrów i wyszukiwania w dużych tabelach to `DebouncedInput` (tekst od razu, filtr po 180 ms przerwy, Enter/blur od razu) - bez tego każdy znak przeliczał i przerysowywał całą tabelę (ok. 100 ms).
 
 ## Struktura
-- `app.py` - tylko router: logowanie kontami (`ltl.accounts`), CSS i jedna strona (`st.navigation` z ukrytym menu). Nie dodawaj tu logiki.
-- `calculator.py` - strona **Symulator** (wyszukiwanie doładunków, etapy 1-4 w zakładkach; etap 4 „Warianty i trasa" to ranking + mapa
-  w jednej zakładce: wybrany wariant niebieski, pozostałe z tabeli szare i podpisane numerem `#` - `mapview.ghost_routes`).
-  Szare trasy mają jasny obrys (widać je, gdy jadą prawie tą samą drogą co wybrana), a podpis `#` stoi tam, gdzie odbiegają od niej.
-  **Usuwanie**: `st.session_state["removed"]` (per `analysis["id"]`: `orders`, `variants` = zestaw zleceń `a+b+c`) - usunięte zlecenia
-  wylatują z `orders` przed `_classify` (znikają też z puli Kalkulatora), usunięte warianty są odfiltrowywane po `_search` (szukamy o tyle
-  więcej kandydatów, ile usunięto); sekcja „Usunięte z wyszukiwania" cofa zmiany. Callbacki `_remove_cb/_restore_cb` dostają `aid` przez `args`.
+- `api/app.py` + `api/sim.py` - FastAPI (jeden proces, port 8502, serwuje `web/dist`); `web/` - React (Symulator `/symulator`, Kalkulator `/`). (Dawny Streamlit: `app.py`, `calculator.py` - usunięte.)
 - **FTL** (`eligibility.is_ftl`): typ „FTL" z oferty albo LDM > `FTL_MIN_LDM` (11,9) - niezależnie od typu z oferty. „Łącz też oferty FTL" (`s_ftl`)
   wyłączone = takie oferty są wykluczone (`exclusion` „FTL"). FTL bez ceny **nie dostaje ceny szacunkowej** (`pricing.apply_price_rules`).
   **Limit szacunku**: cena szacunkowa wchodzi do wariantów tylko, gdy przychód <= `s_estratio` (2,0, ustawienie wspólne) x koszt samego zlecenia, tzn. koszt >= 50% przychodu. Koszt =
@@ -405,11 +397,9 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
   Edycja wariantu, przypinanie i zlecenia posiadane działają w obu interfejsach (w React: patrz „Parytet ze Streamlitem”). Test: `tests/test_cargo_rules.py` (`manual_variant_*`, `forced_orders_*`, `owned_orders_*`), `tests/test_ltl.py` (`streamlit_pinned_orders...`, `streamlit_owned_orders...`).
   (5) Drobne: **zysk dodatni w tabeli rankingu jest zielony** (ujemny czerwony; Streamlit `_profit_styles`, React `.profit-col.pos`), kafelek „Zysk” pod mapą nie ma już podpisu „xxx EUR vs szacunek”, „Km pełne / puste” ma pod spodem **sumę km** (Streamlit i szuflada Kalkulatora),
   przy ofercie, która została, widać **„też na” Trans.eu/Timocom** (`pipeline.add_dup_sources` -> kolumna `dup_also`: wykluczone duplikaty ze źródłem i numerem; w React pod numerem zlecenia, w Streamlicie w „Szczegółach” i tabeli zleceń wariantu; tylko z `cargo`).
-- Kalkulator to osobna aplikacja: `api/app.py` + `web/` (patrz wyżej). Streamlit zostaje tylko z Symulatorem i linkami do niej.
 - `ltl/` - cała logika bez zależności od interfejsu (to ma tak zostać): `optimizer`, `duplicates`, `pipeline`, `routing`,
   `route_edit`, `costs`, `schedule`, `geo`, `ingest`/`parsers`, `storage` (SQLite), `workspace` (model planu),
   `route_sheet` (tabela w układzie arkusza), `runtime` (koszty z formatu ustawień), `export`, `accounts`, `resources`.
-- `ltl/ui.py`, `ltl/send_ui.py` (wysyłanie wariantu do Kalkulatora) - warstwa Streamlit. `ltl/map_component/` - komponent mapy Leaflet.
 - Dane: SQLite (`vehicles`, `routes`, `variants`, `settings_formats`, historia ofert…). Plany zapisuje się z kontrolą
   wersji (`save_variant(..., expected_version)`, `PlanConflict`) - nie obchodź jej.
 
@@ -438,17 +428,6 @@ trasy i warianty dla aut z tabelą kosztów i marży. Interfejs i komunikaty są
 - Zmiany logiki obliczeń zawsze z testem; optymalizacje muszą dawać **te same wyniki** (testy porównują z `tests/ref_*.py`).
 - Nazwy plików/gałęzi: gałąź wdrożeniowa to `Optymalizator_tras_LTL_serwer4` (domyślna dla `install.ps1`, **nie zmieniaj**).
   Nowe funkcje na osobnych gałęziach; do `serwer4` merge dopiero na wyraźne polecenie użytkownika. Bez PR, jeśli nie poproszono.
-
-## Pułapki Streamlita (naprawdę nam się zdarzyły)
-- Jeśli kiedyś wrócą strony wielostronicowe: Streamlit usuwa stan kontrolek, których bieżąca strona nie rysuje (przed startem skryptu),
-  więc wartości trzeba zapamiętywać w zwykłym kluczu sesji (kiedyś robił to moduł `keepstate`, usunięty razem ze starym panelem Workspace).
-- Po `st.stop()` nie wolno dotykać `st.session_state` (rzuca ponownie `StopException`).
-- Pól w `st.form` nie ma w stanie sesji do czasu wysłania formularza. Przycisków i `data_editor` nie można ustawiać przez
-  `session_state`.
-- W callbacku (`on_click`) nie czytaj stanu `st.radio` z formatowaniem (bywa tekstem etykiety) - przekaż wartość przez `args`.
-- Kontrolki z kluczem nie dostają `value=` razem z ustawieniem w `session_state` (ostrzeżenie Streamlita).
-- Klucze edytorów tabel zawierają licznik (`nonce`), żeby po zapisie pokazały świeże dane; klucze formularzy są stałe.
-- Edycji komórek `st.data_editor` (canvas) nie da się wiarygodnie sterować Playwrightem - logikę testuj funkcjami.
 
 ## Serwer biurowy i skrypty PowerShell (`deploy/`)
 - Windows 11, Docker Desktop (WSL2), PowerShell **5.1**: skrypty `*.ps1` tylko w **ASCII** (bez polskich znaków), uwaga na stderr

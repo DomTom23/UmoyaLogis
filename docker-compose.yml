@@ -6,8 +6,8 @@ services:
     container_name: umoyalogis
     restart: unless-stopped
     ports:
-      - "${APP_PORT:-8501}:8501"            # Symulator (Streamlit)
-      - "${WORKSPACE_PORT:-8502}:8502"      # Kalkulator (React + API)
+      - "${WORKSPACE_PORT:-8502}:8502"      # Symulator (/symulator) i Kalkulator (/): React + API
+      - "${APP_PORT:-8501}:8502"            # dawny adres Symulatora (zakładki i reguły zapory zostają) - ta sama aplikacja
     env_file: .env
     volumes:
       - ./data:/data            # baza SQLite (historia, zapisane tabele) i cache kodów pocztowych

@@ -6,13 +6,11 @@ RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-# --- etap 2: aplikacja (Streamlit: Kalkulator na porcie 8501; API + React: Workspace na porcie 8502) ---
+# --- etap 2: aplikacja (API + React: Symulator i Kalkulator na porcie 8502) ---
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    STREAMLIT_SERVER_FILE_WATCHER_TYPE=none \
-    STREAMLIT_SERVER_RUN_ON_SAVE=false \
     PIP_NO_CACHE_DIR=1 \
     LTL_DB_PATH=/data/umoyalogis.db \
     LTL_GEOCACHE_PATH=/data/geocache.json
@@ -29,10 +27,10 @@ COPY --from=web --chown=app /web/dist /app/web/dist
 RUN sed -i 's/\r$//' scripts/start.sh
 USER app
 VOLUME /data
-EXPOSE 8501 8502
+EXPOSE 8502
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=4).status == 200 and urllib.request.urlopen('http://localhost:8502/api/session', timeout=4).status == 200 else 1)"
+    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8502/api/session', timeout=4).status == 200 else 1)"
 
-# Oba procesy w jednym kontenerze: wspólna baza SQLite (tryb WAL) działa wtedy tak samo niezawodnie jak dotąd.
+# Jeden proces (uvicorn) i baza SQLite (tryb WAL) na wolumenie /data.
 CMD ["sh", "scripts/start.sh"]

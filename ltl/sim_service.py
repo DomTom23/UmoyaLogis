@@ -27,7 +27,7 @@ from .duplicates import DupParams
 from .eligibility import ALL_BODIES, DEFAULT_BODIES, FleetProfile, is_ftl
 from .geo import ROAD_FACTOR, Geocoder, haversine_km, postal_candidates
 from .ingest import UnreadableFile, append_orders, clean_edited, parse_sources_report, read_source
-from .mapview import simplify_shape
+from .shapes import simplify_shape
 from .optimizer import OptimizerParams, Stop, TimeCtx, find_best_combinations
 from .ordertable import filter_orders
 from .ownpoints import build_extra_points, build_owned_orders

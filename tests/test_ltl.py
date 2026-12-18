@@ -840,7 +840,7 @@ def test_geocoder_prefetch_parallel_and_budget(monkeypatch):
 # ------------------------------------------------------------ mapa: uproszczenie linii, odcinki zerowe, bezpieczeństwo etykiet
 def test_simplify_shape_keeps_endpoints_and_shape():
     import numpy as np
-    from ltl.mapview import simplify_shape
+    from ltl.shapes import simplify_shape
     t = np.linspace(0, 20, 20000)
     shape = np.column_stack([48 + 0.3 * np.sin(t / 3) + 0.0005 * np.cos(50 * t), 2 + t * 0.05])
     out = np.asarray(simplify_shape(shape, tol_m=25))
@@ -1976,9 +1976,8 @@ def test_settings_sanitize_snapshot_and_store(tmp_path):
     assert d["s_gap"] == 3 and isinstance(d["s_gap"], int)       # liczby całkowite zostają całkowite
     assert d["s_provider"] == cfg.PROVIDERS[0] and d["s_bodies"] == ["firanka"] and "bzdura" not in d
     assert d["origin_country"] == "DE" and d[cfg.RULES_KEY] == [{"Kraj": "CH"}]
-    snap = cfg.snapshot({"s_speed": 70.0, "s_fuel": 1.8, "inne": 5}, [{"a": 1}])
-    assert snap == {"s_speed": 70.0}                            # tylko znane klucze formatu; koszty i reguły są wspólne
-    assert cfg.global_snapshot({"s_fuel": 1.8, "s_speed": 70.0, "inne": 5}, [{"a": 1}]) == {"s_fuel": 1.8, cfg.RULES_KEY: [{"a": 1}]}
+    snap = {"s_speed": 70.0}
+    assert cfg.global_part({"s_fuel": 1.8, "s_speed": 70.0, "inne": 5, cfg.RULES_KEY: [{"a": 1}]}) == {"s_fuel": 1.8, cfg.RULES_KEY: [{"a": 1}]}      # wspólne: koszty i reguły
     st_ = Store(tmp_path / "f.db")
     assert st_.list_formats() == [] and st_.get_format("Ania") is None
     st_.save_format("Ania", snap)
@@ -2138,25 +2137,6 @@ def test_extra_pay_counts_only_for_cancelled_orders():
 
 
 # ---------------------------------------------------------------- Symulator (jedyna strona Streamlita)
-def test_calculator_page_loads_and_saves_pool_for_workspace(tmp_path, monkeypatch):
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
-    from ltl.storage import Store
-    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
-    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
-    at.run()
-    assert not at.exception
-    assert [t.label for t in at.tabs] == ["📥 1 · Dane", "📝 2 · Zlecenia", "🏁 3 · Start i punkty", "🏆 4 · Warianty i trasa", "🚚 5 · Warianty FTL"]
-    at.checkbox(key="opt_online").uncheck()
-    next(b for b in at.button if "przykład" in (b.label or "")).click()
-    at.run()
-    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    pool, _ = Store().get_pool("Domyślny")                                   # zlecenia z wyszukiwania dla Kalkulatora (React) w bazie
-    assert len(pool) >= 2 and {"id", "start_postal", "price_eur"} <= set(pool[0])
-    assert not any("Kalkulator" == t.label for t in at.tabs)                  # Kalkulator nie jest już częścią Streamlita
 
 
 def test_valhalla_retries_with_wider_snapping_when_start_cannot_be_routed(monkeypatch):
@@ -2268,217 +2248,8 @@ def test_valhalla_442_ladder_snaps_to_main_roads_then_drops_truck_limits(monkeyp
     assert res.straight_legs == [0] and "442" in res.error and not res.notes
 
 
-def test_ghost_routes_are_grey_labeled_and_light():
-    """Nieaktywne warianty rankingu: jedna uproszczona linia na wariant (wszystkie odcinki), podpis = numer z tabeli, limit liczby."""
-    from ltl.mapview import ghost_routes
-    from ltl.routing import Leg, RouteResult
-    import numpy as np
-    shape = [(50 + i * 0.001, 19 + i * 0.002) for i in range(2000)]
-    r = RouteResult(legs=[Leg(shape=shape, km=1, hours=1), Leg(shape=shape[::-1], km=1, hours=1)])
-    out = ghost_routes([("#2", "T1 + T2", r), ("#3", "T3", RouteResult()), ("#4", "T4", r)])
-    assert [g["label"] for g in out] == ["#2", "#4"]                       # pusta trasa pominięta
-    assert out[0]["title"] == "T1 + T2" and 2 <= len(out[0]["shape"]) < 400  # uproszczona, nie 4000 punktów
-    assert len(ghost_routes([(f"#{i}", "", r) for i in range(100)], limit=40)) == 40
-
-
-def test_calculator_removing_variants_and_orders_recomputes_ranking(tmp_path, monkeypatch):
-    """Usuwanie z wyszukiwania: wariant (zestaw zleceń) ginie z rankingu, usunięte zlecenie znika ze wszystkich wariantów
-    i z puli dla Kalkulatora; „Przywróć wszystko" wraca do pełnej listy."""
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
-    from ltl.storage import Store
-    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
-    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
-    at.run()
-    at.checkbox(key="opt_online").uncheck()
-    next(b for b in at.button if "przykład" in (b.label or "")).click()
-    at.run()
-    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    sets = lambda: ["+".join(sorted(r.variant.order_ids)) for r in at.session_state["ranked"]["ranked"]]
-    start = sets()
-    assert len(start) >= 3
-    # 1) usuń tylko pierwszy wariant: znika z rankingu, jego zlecenia zostają
-    next(b for b in at.button if (b.label or "").startswith("🗑️ Usuń tylko ten wariant")).click()
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert at.session_state["removed"]["variants"] == [start[0]] and start[0] not in sets() and not at.session_state["removed"]["orders"]
-    assert len(sets()) >= len(start) - 1
-    # 2) usuń zlecenie z kolejnego pierwszego wariantu: nie ma go w żadnym wariancie ani w puli dla Kalkulatora
-    victim = at.session_state["ranked"]["ranked"][0].variant.order_ids[0]
-    at.multiselect[next(i for i, m in enumerate(at.multiselect) if (m.label or "") == "Zlecenia do usunięcia")].select(victim)
-    at.run()
-    next(b for b in at.button if (b.label or "").startswith("🗑️ Usuń zaznaczone zlecenia")).click()
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert at.session_state["removed"]["orders"] == [victim]
-    assert all(victim not in s.split("+") for s in sets())
-    assert victim not in {o["id"] for o in Store().get_pool("Domyślny")[0]}
-    # 3) przywróć wszystko
-    next(b for b in at.button if "Przywróć wszystko" in (b.label or "")).click()
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert at.session_state["removed"] == {"aid": at.session_state["removed"]["aid"], "orders": [], "variants": []}
-    assert sets() == start
-
-
-def test_streamlit_ranking_preview_without_estimates_is_a_view_only(tmp_path, monkeypatch):
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
-    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
-    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
-    at.run()
-    at.checkbox(key="opt_online").uncheck()
-    next(b for b in at.button if "przykład" in (b.label or "")).click()
-    at.run()
-    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    checked = [r.variant.order_ids for r in at.session_state["ranked"]["ranked"]]                   # wszystkie sprawdzone na drogach (tabela pokazuje pierwsze s_topn)
-    assert len(checked) >= 3
-    radio = at.radio(key="vt_view_ltl")
-    assert radio.value == "Zysk z szacunkami" and radio.options == ["Zysk z szacunkami", "Zysk bez szacunków", "Tylko ceny z ofert"]
-    for view in ("Zysk bez szacunków", "Tylko ceny z ofert", "Zysk z szacunkami"):
-        at.radio(key="vt_view_ltl").set_value(view)
-        at.run()
-        assert not at.exception, (view, [e.value for e in at.exception])
-        assert [r.variant.order_ids for r in at.session_state["ranked"]["ranked"]] == checked      # podgląd niczego nie przelicza
-        assert any("Podgląd:" in (c.value or "") for c in at.caption) == (view != "Zysk z szacunkami")
-
-
-def test_old_streamlit_workspaces_are_pruned_but_react_ones_and_fresh_ones_stay(tmp_path):
-    from ltl.storage import Store
-    st_ = Store(tmp_path / "w.db")
-    st_.save_sim_workspace("st:old", {"saved_at": "2020-01-01T00:00:00"})
-    st_.save_sim_workspace("st:new", {"saved_at": "2099-01-01T00:00:00"})
-    st_.save_sim_workspace("Domyślny", {"saved_at": "2020-01-01T00:00:00"})                  # stan Symulatora w React (inny klucz) zostaje
-    assert st_.prune_sim_workspaces("st:") == 1
-    assert st_.get_sim_workspace("st:old") is None and st_.get_sim_workspace("st:new") and st_.get_sim_workspace("Domyślny")
-
-
-def _streamlit_with_example(tmp_path, monkeypatch, token="abc123def456", before=None):
-    """Symulator w Streamlicie z wczytanym przykładem i wyszukanymi wariantami (adres ze znacznikiem stanu roboczym ``?w=``)."""
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
-    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
-    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
-    if token:
-        at.query_params["w"] = token
-    if before:
-        before(at)
-    at.run()
-    at.checkbox(key="opt_online").uncheck()
-    next(b for b in at.button if "przykład" in (b.label or "")).click()
-    at.run()
-    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    return at
-
-
 def _variant_sets(at, key="ranked"):
     return [sorted(r.variant.order_ids) for r in at.session_state[key]["ranked"]]
-
-
-def test_streamlit_state_survives_page_refresh_and_a_new_tab_starts_clean(tmp_path, monkeypatch):
-    """F5 w Symulatorze (Streamlit) zaczyna nową sesję, ale adres ma znacznik stanu roboczego (?w=): zlecenia z poprawkami, usunięcia, przypięcia i ręczne warianty wracają."""
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
-    at = _streamlit_with_example(tmp_path, monkeypatch)
-    tok = at.query_params["w"]
-    assert len(tok) >= 6 and at.session_state["ws_sig"]                                         # stan zapisany w bazie
-    n_orders = len(at.session_state["current_orders"])
-    at.session_state["fixed_pending"] = {"T3"}
-    at.run()
-    next(b for b in at.button if "Ponów obliczenia" in (b.label or "")).click()
-    at.run()
-    victim = at.session_state["ranked"]["ranked"][0].variant.order_ids[-1]
-    at.multiselect[next(i for i, m in enumerate(at.multiselect) if (m.label or "") == "Zlecenia do usunięcia")].select(victim)
-    at.run()
-    next(b for b in at.button if (b.label or "").startswith("🗑️ Usuń zaznaczone zlecenia")).click()
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    before = _variant_sets(at)
-    # odświeżenie strony: nowa sesja z tym samym znacznikiem
-    f5 = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
-    f5.query_params["w"] = tok
-    f5.run()
-    assert not f5.exception, [e.value for e in f5.exception]
-    assert len(f5.session_state["current_orders"]) == n_orders and f5.session_state["analysis"]["id"] == 1
-    assert f5.session_state["removed"]["orders"] == [victim] and f5.session_state["fixed_applied"] == frozenset({"T3"}) and f5.session_state["fixed_pending"] == {"T3"}
-    assert any("Przywrócono dane po odświeżeniu strony" in (x.value or "") for x in f5.success)
-    assert _variant_sets(f5) == before                                                           # te same warianty (tabela, usunięcia i przypięcie)
-    # nowa karta bez znacznika: czysty widok (stan nie miesza się między osobami)
-    fresh = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
-    fresh.run()
-    assert not fresh.exception and not fresh.session_state["analysis"] if "analysis" in fresh.session_state else True
-    assert fresh.query_params["w"] != tok
-    # „Wyczyść” kasuje też zapis (po F5 nie wraca)
-    next(b for b in at.button if "Wyczyść" in (b.label or "")).click()
-    at.run()
-    gone = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
-    gone.query_params["w"] = tok
-    gone.run()
-    assert not gone.exception and not ("analysis" in gone.session_state and gone.session_state["analysis"])
-
-
-def test_streamlit_pinned_orders_become_mandatory_after_recompute_and_variants_can_be_edited(tmp_path, monkeypatch):
-    at = _streamlit_with_example(tmp_path, monkeypatch, token="pins12345678")
-    assert _variant_sets(at) == [["T5", "T7"], ["T4", "T7"], ["T3", "T7"]] and at.session_state["fixed_applied"] == frozenset()
-    # przypięcie jeszcze niczego nie zmienia: ranking czeka na „Ponów obliczenia” (jest ostrzeżenie)
-    at.session_state["fixed_pending"] = {"T3"}
-    at.run()
-    assert _variant_sets(at) == [["T5", "T7"], ["T4", "T7"], ["T3", "T7"]] and any("Zmieniono zafixowane zlecenia" in w.value for w in at.warning)
-    next(b for b in at.button if "Ponów obliczenia" in (b.label or "")).click()
-    at.run()
-    assert not at.exception and at.session_state["fixed_applied"] == frozenset({"T3"})
-    assert _variant_sets(at) and all("T3" in s for s in _variant_sets(at))                      # obowiązkowe w każdym wariancie
-    assert not any("Zmieniono zafixowane zlecenia" in w.value for w in at.warning)
-    at.session_state["fixed_pending"] = set()                                                  # odznaczenie i ponowienie obliczeń zwalnia zlecenie
-    at.session_state["vo_base"] = None                                                         # (tabela edytora jest odbudowywana ze stanu przypięć)
-    at.run()
-    next(b for b in at.button if "Ponów obliczenia" in (b.label or "")).click()
-    at.run()
-    assert at.session_state["fixed_applied"] == frozenset() and _variant_sets(at) == [["T5", "T7"], ["T4", "T7"], ["T3", "T7"]]
-    # edycja składu wariantu: zestaw, który się nie mieści, daje komunikat; mieszczący się zmienia wariant w miejscu (bez przestawiania rankingu)
-    pick = lambda oid: next(m for m in at.multiselect if (m.label or "").startswith("➕ Dodaj")).set_value([oid])
-    apply_ = lambda: next(b for b in at.button if (b.label or "").startswith("💾 Zapisz zmiany w wariancie")).click()
-    pick("T1")
-    at.run()
-    apply_()
-    at.run()
-    assert any("Nie da się ułożyć trasy dla zestawu T5 + T7 + T1" in e.value for e in at.error) and not at.session_state["manual_variants"]
-    pick("T4")
-    at.run()
-    apply_()
-    at.run()
-    assert not at.exception and at.session_state["manual_variants"] == [{"kind": "ltl", "ids": ["T4", "T5", "T7"]}]
-    assert _variant_sets(at) == [["T4", "T5", "T7"], ["T4", "T7"], ["T3", "T7"]]               # pierwszy wariant zmieniony w miejscu
-    assert any((d.value["Zlecenia"].astype(str).str.startswith("✏️")).any() for d in at.dataframe if "Zlecenia" in d.value.columns)
-    # „Ponów obliczenia”: ranking liczony od nowa, a ręczny wariant zostaje w nim (✏️) na swoim miejscu
-    next(b for b in at.button if "Ponów obliczenia" in (b.label or "")).click()
-    at.run()
-    assert not at.exception and ["T4", "T5", "T7"] in _variant_sets(at) and ["T5", "T7"] in _variant_sets(at)
-    # usunięcie wariantu usuwa też jego ręczną wersję
-    next(b for b in at.button if (b.label or "").startswith("🗑️ Usuń tylko ten wariant")).click()
-    at.run()
-    assert not at.exception
-
-
-def test_streamlit_owned_orders_are_mandatory_in_every_variant(tmp_path, monkeypatch):
-    import pandas as pd
-    from ltl.ownpoints import OWNED_ORDER_COLS, editor_frame
-    base = editor_frame(OWNED_ORDER_COLS, [{"Zleceniodawca": "Nasz klient", "Kraj zał.": "FR", "Kod zał.": "77140", "Miejscowość zał.": "Nemours", "Kraj rozł.": "GB",
-                                       "Kod rozł.": "G1 1", "Miejscowość rozł.": "Glasgow", "LDM": 3.0, "Waga (t)": 4.0, "Cena (EUR)": 500.0}])
-    at = _streamlit_with_example(tmp_path, monkeypatch, token="owned1234567", before=lambda a: a.session_state.__setitem__("owned_base", base))
-    sets = _variant_sets(at)
-    assert sets and all("O1" in s for s in sets)                                               # posiadane zlecenie jedzie w każdym wariancie
-    assert any("posiadane" in (c.value or "") and "O1" in (c.value or "") for c in at.caption)
-    assert at.session_state["owned_out"].iloc[0]["Zleceniodawca"] == "Nasz klient"
 
 
 def test_in_switzerland_bbox_prefilter_gives_same_result_as_full_ray_casting():
@@ -2533,35 +2304,6 @@ def test_ftl_is_type_or_more_than_11_9_ldm_and_has_no_estimated_price():
     assert "FTL" in out.exclusion.iloc[1] and out.exclusion.iloc[4] == ""                     # FTL z ceną wchodzi do wyszukiwania
     off = classify_orders(df, DEFAULT_RULES, True, FleetProfile(allow_ftl=False, exclude_cabotage=False), DupParams(enabled=False))
     assert [("FTL" in e) for e in off.exclusion] == [False, True, True, True, True, False]
-
-
-def test_calculator_ftl_has_own_ranking_and_switch_really_disables_it(tmp_path, monkeypatch):
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
-    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
-    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=180)
-    at.run()
-    at.checkbox(key="opt_online").uncheck()
-    next(b for b in at.button if "przykład" in (b.label or "")).click()
-    at.run()
-    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    sets = lambda k: sorted("+".join(sorted(r.variant.order_ids)) for r in at.session_state[k]["ranked"])
-    assert "🚚 5 · Warianty FTL" in [t.label for t in at.tabs]
-    assert sets("ranked_ftl") == ["T1", "T2", "T6"]                      # trzy zlecenia 13,6 LDM z przykładu: osobny ranking FTL
-    ltl = sets("ranked")
-    assert ltl and not any(i in ("T1", "T2", "T6") for s in ltl for i in s.split("+"))     # w rankingu LTL nie ma zleceń FTL
-    # wyłączenie FTL: oferty FTL są wykluczone z wyszukiwania, zakładka FTL pokazuje komunikat, LTL bez zmian
-    at.checkbox(key="s_ftl").uncheck()
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert any("Wyszukiwanie FTL jest wyłączone" in i.value for i in at.info)
-    assert sets("ranked") == ltl
-    from ltl.storage import Store
-    pool_ids = {o["id"] for o in Store().get_pool("Domyślny")[0]}
-    assert not ({"T1", "T2", "T6"} & pool_ids)                           # nie trafiają też do puli dla Kalkulatora
 
 
 def test_optimizer_single_order_variants_only_when_allowed():
@@ -2813,41 +2555,6 @@ def test_jeden_model_odpoczynku_i_kursy_walut():
     gbp = to_dataframe([raw("GBP")], "Timocom", gbp_eur=1.25).iloc[0].price_eur
     chf = to_dataframe([raw("CHF")], "Timocom", chf_eur=1.10).iloc[0].price_eur
     assert gbp == 1250.0 and chf == 1100.0
-
-
-def test_kalkulator_koszty_wspolne_i_poziom_duplikatow(tmp_path, monkeypatch):
-    """Koszt zmieniony w jednej sesji jest widoczny w nowej (inny format); poziom duplikatów ustawia szczegóły."""
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
-    from ltl.resources import store as Store          # ta sama baza, której używa aplikacja (zasób jest współdzielony w procesie)
-    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "w.db"))
-    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
-    app = str(Path(__file__).resolve().parent.parent / "app.py")
-    from ltl.settings import load_global
-    Store().save_global_settings({**load_global(Store()), "s_fxauto": False})        # kursy ręczne: pola kursów w Streamlicie są aktywne (przy kursach z NBP są wyszarzone)
-    at = AppTest.from_file(app, default_timeout=180)
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert any("Techniczne" in (e.label or "") for e in at.sidebar.expander)          # tryb otwarty: sekcja techniczna widoczna
-    assert at.number_input(key="s_dvar").disabled and at.number_input(key="s_dvar").value == 50.0     # „Standard”
-    at.radio(key="s_dlevel").set_value("Mocny")
-    at.number_input(key="s_fuel").set_value(2.5)
-    at.number_input(key="s_gbp").set_value(1.3)
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    assert at.number_input(key="s_dvar").value == 70.0
-    g = Store().get_global_settings()
-    assert g["s_fuel"] == 2.5 and g["s_gbp"] == 1.3
-    Store().save_format("Ania", {"s_fuel": 1.0, "s_speed": 72.0})
-    at2 = AppTest.from_file(app, default_timeout=180)
-    at2.query_params["f"] = "Ania"
-    at2.run()
-    assert not at2.exception, [e.value for e in at2.exception]
-    assert at2.number_input(key="s_fuel").value == 2.5 and at2.number_input(key="s_speed").value == 72.0
-    assert at2.radio(key="s_dlevel").value == "Standard"                                 # poziom duplikatów jest osobisty
-    Store().save_global_settings({**g, "s_fuel": 3.0})                                   # zmiana z innej sesji
-    at.run()
-    assert at.number_input(key="s_fuel").value == 3.0                                    # sesja ją podchwytuje
 
 
 def test_cena_szacunkowa_tylko_gdy_przychod_nie_wiekszy_niz_2x_koszt():
@@ -3194,40 +2901,6 @@ def test_timocom_full_paste_is_read_completely_and_repeats_are_collapsed():
     big = df[df.client == "Tovar-Log sp. z o.o."]
     assert len(big) == 2 and (big.status == "Za duże dla naczepy").all() and (big.weight_t > 26).all()      # 27,6 t nie mieści się w 26 t
     assert int(df.price_eur.notna().sum()) == 6 and df[df.client == "YCL sp. z o.o."].iloc[0].price_eur == 2200.0
-
-
-def test_streamlit_and_react_simulators_agree_on_the_timocom_paste(tmp_path, monkeypatch):
-    """Ten sam tekst z giełdy w Symulatorze Streamlit i w Symulatorze React (SimService): te same zlecenia, te same powody odrzuceń i te same warianty z tym samym zyskiem."""
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
-    from ltl import sim_service
-    from ltl.ingest import parse_sources_report
-    from ltl.storage import Store
-    monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
-    monkeypatch.setenv("VALHALLA_URL", "http://127.0.0.1:9")                                       # brak silnika tras: oba interfejsy liczą ranking szacunkowo i szybko
-    import streamlit as st
-    st.cache_resource.clear()                                                                      # baza i geokoder z poprzednich testów (st.cache_resource żyje w procesie)
-    st.cache_data.clear()
-    txt = (Path(__file__).parent / "data" / "timocom_wklejka_85.txt").read_text(encoding="utf-8")
-    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=300)
-    at.query_params["w"] = "agree1234567"
-    at.run()
-    at.checkbox(key="opt_online").uncheck()
-    at.text_area(key="raw_text").set_value(txt)
-    next(b for b in at.button if "Szukaj" in (b.label or "")).click()
-    at.run()
-    assert not at.exception, [e.value for e in at.exception]
-    st_orders = at.session_state["current_orders"]
-    df, _ = parse_sources_report([("Wklejony tekst", txt)], keep_fx=True, t_per_ldm=1.75, max_ldm=15.6, max_weight_t=26)
-    assert len(st_orders) == len(df) == 56 and list(st_orders["id"]) == list(df["id"])          # to samo wczytanie
-    svc = sim_service.SimService(Store(str(tmp_path / "t.db")), "http://127.0.0.1:9")
-    an = svc.analyze(None, sim_service.frame_to_rows(df), online=False)
-    assert an["summary"]["used"] == 7 and an["summary"]["excluded"] == 49
-    res = svc.search(an["analysis_id"])
-    got = {k: [("+".join(sorted(v["order_ids"])), round(v["profit"])) for v in res[k]["variants"]] for k in ("ltl", "ftl")}
-    want_ftl = [("+".join(sorted(r.variant.order_ids)), round(r.ev["profit"])) for r in at.session_state["ranked_ftl"]["ranked"]]
-    assert got["ftl"] == want_ftl and got["ftl"] and got["ltl"] == []
 
 
 def test_timocom_whole_page_paste_skips_menu_filters_and_trailing_panel():

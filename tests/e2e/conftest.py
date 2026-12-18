@@ -1,5 +1,4 @@
-"""Infrastruktura testów przeglądarkowych: uruchamia atrapę Valhalli, API (uvicorn) i - gdy potrzeba - Streamlit na wolnych
-portach z tymczasową bazą, a potem je zatrzymuje. Wymaga: playwright z Chromium oraz zbudowanego frontendu (web/dist).
+"""Infrastruktura testów przeglądarkowych: uruchamia atrapę Valhalli i API (uvicorn) na wolnym porcie z tymczasową bazą, a potem je zatrzymuje. Wymaga: playwright z Chromium oraz zbudowanego frontendu (web/dist).
 
 Uruchomienie:  cd web && npm ci && npm run build && cd ..
                python -m pytest -m e2e tests/e2e -q
@@ -59,26 +58,21 @@ def poll(fn, timeout: float = 12.0, every: float = 0.3):
 
 
 class Stack:
-    def __init__(self, tmp: Path, streamlit: bool, password: str | None, landing: bool = False, env: dict | None = None):
+    def __init__(self, tmp: Path, password: str | None, env: dict | None = None):
         import fake_valhalla
         self.tmp, self.password = tmp, password
         self.db = str(tmp / "t.db")
         self.api_port = free_port()
-        self.st_port = free_port() if streamlit else None
         self.fake, fake_url = fake_valhalla.start()
         self.env = {**os.environ, "HOME": str(tmp), "LTL_DB_PATH": self.db, "LTL_GEOCACHE_PATH": str(tmp / "geo.json"),
                     "VALHALLA_URL": fake_url, "PYTHONPATH": str(ROOT), "STREAMLIT_BROWSER_GATHER_USAGE_STATS": "false"}
         self.env.pop("APP_PASSWORD", None)
         self.env["LTL_NBP"] = "0"                                              # testy nie odpytują NBP (kursy z atrapą: ``env={"LTL_NBP_URL": ...}`` i ręczne „Pobierz teraz”)
         self.env.update(env or {})
-        self.env["LTL_STREAMLIT_LANDING"] = "1" if landing else "0"          # testy Streamlita zaczynają od starego Symulatora (bez tablicy z przejściem do nowego)
         if password:
             self.env["APP_PASSWORD"] = password
         self.api_url = f"http://localhost:{self.api_port}"
-        self.st_url = f"http://localhost:{self.st_port}" if streamlit else None
         self.env["WORKSPACE_URL"] = self.api_url
-        if self.st_url:
-            self.env["CALCULATOR_URL"] = self.st_url
         self.procs: list[subprocess.Popen] = []
 
     def seed(self) -> None:
@@ -113,13 +107,7 @@ class Stack:
     def start(self) -> "Stack":
         self.procs.append(subprocess.Popen([sys.executable, "-m", "uvicorn", "api.app:app", "--port", str(self.api_port), "--log-level", "warning"],
                                            cwd=ROOT, env=self.env))
-        if self.st_port:
-            self.procs.append(subprocess.Popen([sys.executable, "-m", "streamlit", "run", "app.py", "--server.port", str(self.st_port),
-                                                "--server.headless", "true"], cwd=ROOT, env=self.env,
-                                               stdout=open(self.tmp / "streamlit.log", "w"), stderr=subprocess.STDOUT))
         wait_http(f"{self.api_url}/api/session")
-        if self.st_url:
-            wait_http(f"{self.st_url}/_stcore/health")
         return self
 
     def stop(self) -> None:
@@ -165,12 +153,12 @@ def browser(pw):
 
 @pytest.fixture
 def make_stack(tmp_path):
-    """Fabryka: ``make_stack(streamlit=False, password=None, seed=True, landing=False)`` -> uruchomiony Stack (zatrzymywany po teście)."""
+    """Fabryka: ``make_stack(password=None, seed=True, env=None)`` -> uruchomiony Stack (zatrzymywany po teście)."""
     created: list[Stack] = []
 
-    def make(streamlit: bool = False, password: str | None = None, seed: bool = True, landing: bool = False, env: dict | None = None) -> Stack:
+    def make(password: str | None = None, seed: bool = True, env: dict | None = None) -> Stack:
         _need_dist()
-        s = Stack(tmp_path, streamlit, password, landing, env)
+        s = Stack(tmp_path, password, env)
         if seed:
             s.seed()
         created.append(s.start())
@@ -178,10 +166,6 @@ def make_stack(tmp_path):
     yield make
     for s in created:
         s.stop()
-    if os.environ.get("E2E_KEEP_LOGS"):                      # E2E_KEEP_LOGS=1: pokaż log Streamlita po teście (diagnostyka)
-        log = tmp_path / "streamlit.log"
-        if log.exists():
-            print(log.read_text()[-4000:])
 
 
 @pytest.fixture
