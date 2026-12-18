@@ -1623,6 +1623,30 @@ def test_order_status_checked_keeps_the_marked_offer_when_the_same_load_is_on_bo
     assert {o["id"]: o["exclusion"] for o in none["orders"]} == {o["id"]: o["exclusion"] for o in plain["orders"]}
 
 
+def test_fx_status_manual_refresh_and_the_automatic_switch(sim_client, monkeypatch):
+    """Kursy z NBP: stan w API, „Pobierz teraz”, wyłączenie automatu (kursy ręczne, odświeżenie odmowne) i pola kursów w schemacie ustawień (aktywne tylko przy ręcznych kursach)."""
+    from ltl import nbp
+    c = sim_client[0]
+    st = c.get("/api/sim/fx").json()
+    assert st["auto"] is True and st["table"] == "" and st["rates"]["pln"] == 4.25 and st["from_nbp"] is False
+    ui = c.get("/api/sim/settings").json()["groups"]
+    fields = {f["key"]: f for g in ui for f in g["fields"]}
+    assert fields["fx_status"]["kind"] == "fxstatus" and fields["s_fxauto"]["kind"] == "bool"
+    assert all(fields[k]["when"] == {"key": "s_fxauto", "truthy": False} for k in ("s_pln", "s_gbp", "s_chf"))                  # pola kursów wyszarzone przy kursach z NBP
+    table = [{"no": "246/A/NBP/2026", "effectiveDate": "2026-12-18", "rates": [{"code": "EUR", "mid": 4.447}, {"code": "GBP", "mid": 5.3045}, {"code": "CHF", "mid": 4.7825}]}]
+    monkeypatch.setattr(nbp, "fetch_table", lambda timeout=10.0: nbp.parse_table(table))
+    st = c.post("/api/sim/fx/refresh").json()
+    assert st["from_nbp"] and st["rates"] == {"pln": 4.447, "gbp": 1.1928, "chf": 1.0754} and st["table"] == "246/A/NBP/2026"
+    assert c.get("/api/sim/settings").json()["values"]["s_gbp"] == 1.1928
+    # kursy ręczne: automat wyłączony, „Pobierz teraz” odmawia, wpisany kurs zostaje
+    assert c.put("/api/sim/settings", json={"values": {"s_fxauto": False, "s_pln": 4.1}}).json()["values"]["s_pln"] == 4.1
+    r = c.post("/api/sim/fx/refresh")
+    assert r.status_code == 409 and "Włącz" in r.json()["detail"]["message"]
+    assert c.get("/api/sim/fx").json()["auto"] is False and c.get("/api/sim/fx").json()["next_at"] is None
+    # nowe wczytanie ofert w PLN idzie po kursie z ustawień
+    assert c.get("/api/sim/settings").json()["values"]["s_pln"] == 4.1
+
+
 def test_variant_goes_from_the_calculator_to_the_simulator_and_returns(sim_client):
     """Kalkulator -> Symulator: zlecenia wariantu jako obowiązkowe zlecenia posiadane (start, data, punkty), a po drugiej stronie trasa powrotna od końca wariantu
     z miejscem powrotu (baza auta) liczonym w kosztach każdego wariantu."""

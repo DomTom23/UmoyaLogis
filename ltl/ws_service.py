@@ -27,6 +27,7 @@ from .route_edit import apply_edit
 from .schedule import ScheduleParams, from_h
 from .variant_detail import stop_table
 from .settings import DEFAULT_FORMAT, load_global
+from . import nbp
 from . import archive as arch
 from .storage import Locked, PlanConflict, StatusConflict, Store
 from . import route_order
@@ -66,6 +67,9 @@ def jsonable(x):
     return x
 
 
+_FX_KEYS = nbp.FX_KEYS + ("s_fxauto",)               # kursy walut nie wpływają na arkusze tras (ceny zleceń w planie są w EUR) - ich zmiana nie unieważnia pamięci arkuszy
+
+
 @dataclass
 class WsCtx:
     """Kontekst obliczeń (spełnia wymagania ``ws_eval.evaluate_plan``) zbudowany z formatu ustawień."""
@@ -80,7 +84,7 @@ class WsCtx:
 
     @cached_property
     def sig(self) -> tuple:                      # ustawienia kontekstu nie zmieniają się po utworzeniu - podpis liczymy raz
-        return (self.fmt, tuple(sorted((k, str(v)) for k, v in self.vals.items() if k.startswith("s_") or k == "opt_online")))
+        return (self.fmt, tuple(sorted((k, str(v)) for k, v in self.vals.items() if (k.startswith("s_") and k not in _FX_KEYS) or k == "opt_online")))
 
     @cached_property
     def cargo(self):
@@ -473,7 +477,12 @@ class WorkspaceService:
         now = datetime.now().isoformat(timespec="seconds")
         record = arch.build_record(route, vehicle, sheet, plan, ctx.fmt, len(self.store.list_variants(route_id)), now, user)
         return self.store.finish_route(route_id, vrow["id"], user, ("draft", "active"), record, arch.build_orders(sheet, plan), sheet, plan,
-                                       sheet.get("assumptions"), expected_version=vrow["version"], countries=arch.build_countries(sheet))
+                                       self._with_fx(sheet.get("assumptions"), ctx), expected_version=vrow["version"], countries=arch.build_countries(sheet))
+
+    def _with_fx(self, assumptions: dict | None, ctx: WsCtx) -> dict:
+        """Założenia zakończonej trasy z kursami walut z chwili zatwierdzenia (informacyjnie: liczby trasy są zamrożone w migawce, a ceny zleceń są w EUR od dodania do trasy)."""
+        v = ctx.vals
+        return {**(assumptions or {}), "pln_per_eur": v["s_pln"], "eur_per_gbp": v["s_gbp"], "eur_per_chf": v["s_chf"], "fx_source": nbp.source_label(self.store)}
 
     def done_routes(self, ctx: WsCtx, vehicle: dict, scope: str, owner: str) -> list[dict]:
         """Zakończone trasy auta, najnowsza pierwsza - z zamrożonych migawek archiwum (bez liczenia tras po drogach). Zakończona trasa bez migawki

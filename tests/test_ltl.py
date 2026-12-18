@@ -2823,6 +2823,8 @@ def test_kalkulator_koszty_wspolne_i_poziom_duplikatow(tmp_path, monkeypatch):
     monkeypatch.setenv("LTL_DB_PATH", str(tmp_path / "w.db"))
     monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "g.json"))
     app = str(Path(__file__).resolve().parent.parent / "app.py")
+    from ltl.settings import load_global
+    Store().save_global_settings({**load_global(Store()), "s_fxauto": False})        # kursy ręczne: pola kursów w Streamlicie są aktywne (przy kursach z NBP są wyszarzone)
     at = AppTest.from_file(app, default_timeout=180)
     at.run()
     assert not at.exception, [e.value for e in at.exception]

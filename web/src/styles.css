@@ -725,3 +725,7 @@ tr.st-fix > td:first-child { box-shadow: inset 3px 0 0 #4a78d6; }
   .vd-map .sim-map { height: 500px; min-height: 500px; }
 }
 .vd .variant-editor { margin-top: 0; border-top: 0; padding-top: 0; }
+
+/* ---- kursy walut z NBP (ustawienia) ---- */
+.fx-status { display: grid; gap: 4px; margin: 2px 0 6px; justify-items: start; }
+.fx-status .btn-sm { margin-top: 2px; }

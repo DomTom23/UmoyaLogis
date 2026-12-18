@@ -299,10 +299,12 @@ with st.sidebar:
                                      help="Za jeden tunel (Mont Blanc, Fréjus, Tauern…). 0 = nie doliczaj.")
         st.markdown("**Kursy walut** (ceny w ofertach przeliczane na EUR)")
         k1, k2, k3 = st.columns(3)
-        pln_per_eur = k1.number_input("PLN za 1 EUR", 3.0, 6.0, step=0.05, key="s_pln")
-        gbp_eur = k2.number_input("EUR za 1 GBP", 0.5, 2.0, step=0.01, key="s_gbp")
-        chf_eur = k3.number_input("EUR za 1 CHF", 0.5, 2.0, step=0.01, key="s_chf")
-        st.caption("Zmiana kursu wczytuje oferty od nowa (poprawki ręczne w tabeli zostają tylko do czasu zmiany kursu).")
+        fx_auto = bool(st.session_state.get("s_fxauto", True))                  # kursy pobiera NBP (nowy Symulator: „Kursy walut z NBP”); wyłączysz tam
+        pln_per_eur = k1.number_input("PLN za 1 EUR", 3.0, 6.0, step=0.05, key="s_pln", disabled=fx_auto, format="%.4f")
+        gbp_eur = k2.number_input("EUR za 1 GBP", 0.5, 2.0, step=0.01, key="s_gbp", disabled=fx_auto, format="%.4f")
+        chf_eur = k3.number_input("EUR za 1 CHF", 0.5, 2.0, step=0.01, key="s_chf", disabled=fx_auto, format="%.4f")
+        st.caption("Kursy aktualizuje co 12 godzin NBP (wyłączysz to w nowym Symulatorze: Koszty i ceny → „Kursy walut z NBP”). " if fx_auto else
+                   "Zmiana kursu wczytuje oferty od nowa (poprawki ręczne w tabeli zostają tylko do czasu zmiany kursu).")
         st.markdown("**Ceny szacunkowe** (oferty bez ceny)")
         use_est = st.checkbox("Używaj cen szacunkowych", key="s_est",
                               help="Włącznik jest osobisty (w Twoim formacie); reguły poniżej są wspólne. Oferta bez ceny dostaje "

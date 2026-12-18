@@ -168,6 +168,7 @@ def test_simulator_tables_history_points_fx_and_ghosts(make_stack, page):
     page.get_by_label(f"Cena {hand_id}").fill("2500")                                    # ręczna poprawka drugiej oferty
     page.get_by_label(f"Cena {hand_id}").press("Enter")
     page.get_by_role("button", name="Koszty i ceny").click()
+    page.get_by_label("Kursy walut z NBP").uncheck()                                    # kursy wpisane ręcznie (przy kursach z NBP pola są wyszarzone)
     page.get_by_label("Kurs: EUR za 1 GBP").fill("1.5")
     page.get_by_role("tab", name=re.compile("2 · Zlecenia")).click()
     assert poll(lambda: sorted(r["price_eur"] for r in gbp()) == [1500.0, 2500.0], timeout=20)     # 1000 GBP x 1,5; poprawiona ręcznie bez zmian
