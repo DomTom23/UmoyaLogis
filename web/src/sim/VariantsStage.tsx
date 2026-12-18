@@ -110,7 +110,7 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
   const estIds = useMemo(() => new Set(orders.filter((o) => o.price_kind === "szacunek").map((o) => o.id)), [orders]);
   const cols: Col[] = [
     { id: "#", head: "#", cell: (v) => v.rank, cls: () => "strong" },
-    { id: "zlecenia", head: "Zlecenia", cell: (v) => <>{v.manual ? <span title="Wariant zmieniony ręcznie: zostaje w rankingu (także poza pierwszymi pozycjami i gdy jest stratny).">✏️ </span> : null}{v.order_ids.join(" + ")}</>, cls: () => "strong" },
+    { id: "zlecenia", head: "Zlecenia", cell: (v) => <>{v.manual ? <span title="Wariant zmieniony ręcznie: zostaje w rankingu (także poza pierwszymi pozycjami i gdy jest stratny).">✏️ </span> : null}{v.order_ids.join(" + ")}{!v.feasible && <span className="neg" title={`Poza oknami czasowymi: ${v.schedule}`} aria-label="Poza oknami czasowymi"> ⏰</span>}</>, cls: () => "strong" },
     { id: "liczba", head: "Liczba", title: "Ile zleceń jedzie na naczepie.", all: true, r: true, cell: (v) => v.order_ids.length },
     { id: "klienci", head: "Zleceniodawcy", cls: () => "clients-col", tip: (v) => v.clients.join(", "), cell: (v) => v.clients.join(", ") || "—", skip: (vs) => vs.every((v) => !v.clients.length) },
     { id: "szac", head: "Ceny szac.", title: "Zlecenia, których cena jest szacunkowa (oferta bez ceny).", all: true, cell: (v) => v.estimated_ids.join(", ") || "—", skip: (vs) => vs.every((v) => !v.estimated_ids.length) },
@@ -126,18 +126,20 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
     { id: "koszty", head: "Koszty", r: true, cell: (v) => fmtInt(v.cost) },
     { id: "km", head: "Km", title: "Cały przejechany dystans (z pustymi kilometrami).", r: true, cell: (v) => fmtInt(v.km) },
     { id: "puste", head: "Puste", title: "Kilometry bez ładunku.", all: true, r: true, cell: (v) => fmtInt(v.empty_km) },
-    { id: "ckm", head: "€/km", title: "Przychód ze wszystkich zleceń podzielony przez cały przejechany dystans (z pustymi kilometrami).", r: true, cell: (v) => num2(v.eur_per_km) },
+    { id: "ckm", head: "€/km", all: true, title: "Przychód ze wszystkich zleceń podzielony przez cały przejechany dystans (z pustymi kilometrami).", r: true, cell: (v) => num2(v.eur_per_km) },
     { id: "dni", head: "Dni", title: "Czas trasy w dniach.", r: true, cell: (v) => fmtDec1(v.days) },
-    { id: "ldm", head: "LDM", title: "Maks. zajęte metry ładowne.", r: true, cell: (v) => fmtDec1(v.ldm) },
+    { id: "ldm", head: "LDM", all: true, title: "Maks. zajęte metry ładowne.", r: true, cell: (v) => fmtDec1(v.ldm) },
     { id: "t", head: "Ładunek (t)", title: "Maks. masa ładunku na naczepie.", all: true, r: true, cell: (v) => fmtDec1(v.weight_t) },
-    { id: "harm", head: "Harmonogram", cls: (v) => (v.feasible ? "small" : "small neg"), cell: (v) => v.schedule },
-    { id: "koniec", head: "Zakończenie", cell: (v) => v.end || "—" },
-    { id: "trasa", head: "Trasa", title: "▲ załadunek, ▼ rozładunek.", cls: () => "small route-col", cell: (v) => routeText(v), tip: routeText },
+    { id: "harm", head: "Harmonogram", all: true, cls: (v) => (v.feasible ? "small" : "small neg"), cell: (v) => v.schedule },
+    { id: "koniec", head: "Zakończenie", all: true, cell: (v) => v.end || "—" },
+    { id: "trasa", head: "Trasa", all: true, title: "▲ załadunek, ▼ rozładunek.", cls: () => "small route-col", cell: (v) => routeText(v), tip: routeText },
     { id: "przeprawy", head: "Przeprawy i tunele", all: true, cls: () => "small", cell: (v) => v.crossings || "—", skip: (vs) => vs.every((v) => !v.crossings || v.crossings === "—") },
   ];
   const visible = cols.filter((c) => (allCols || !c.all || (c.id === "przeprawy" && shown.some((v) => v.crossings && v.crossings !== "—"))) && !c.skip?.(shown));
 
   let body;
+  let detailEl: ReactNode = null;
+  let savedEl: ReactNode = null;
   if (error) body = <div className="alert warn">{error}</div>;
   else if (!aid && !loading) body = <div className="card"><div className="empty">Najpierw wczytaj oferty w zakładce „Dane”.</div></div>;      // trwa liczenie (np. po F5) = poniżej komunikat o szukaniu
   else if (loading && !ranking) body = <div className="card"><div className="empty">Szukanie najlepszych doładunków i wyznaczanie tras po drogach…{progress && <div className="small muted">{progress}</div>}</div></div>;
@@ -223,39 +225,25 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
             {st.evaluated != null ? <>Sprawdzono {fmtInt(st.evaluated)} kombinacji z {fmtInt(st.candidates ?? null)} ofert{(st.eligible ?? 0) > (st.candidates ?? 0) ? ` (z ${fmtInt(st.eligible ?? null)} kwalifikujących się - zbadano ${fmtInt(st.candidates ?? null)} o najlepszej cenie za km)` : ""}; </> : null}
             na drogach policzono {ranking?.checked ?? pool.length} najlepszych{ranking?.n_hidden ? `, ukryto ${ranking.n_hidden} stratnych` : ""}. ▲ załadunek, ▼ rozładunek. W wariancie maks. {meta?.max_orders ?? "—"} zleceń, a zestaw nie może przekroczyć {String(meta?.max_ldm ?? 15.6).replace(".", ",")} LDM / {String(meta?.max_t ?? 26).replace(".", ",")} t w żadnym punkcie trasy.
           </div>
-          {aid && <SavedRankings aid={aid} kind={kind} keys={shown.map((v) => v.key)} firm={view !== "all"} notify={notify} />}
         </div>
-        {sel && aid && analysis && (
+      </>
+    );
+    savedEl = aid ? <SavedRankings aid={aid} kind={kind} keys={shown.map((v) => v.key)} firm={view !== "all"} notify={notify} /> : null;
+    detailEl = sel && aid && analysis ? (
           <VariantDetail v={sel} aid={aid} kind={kind} orders={orders} all={usable} mandatory={meta?.forced ?? []} fixed={fixed} fixedApplied={fixedApplied} checked={checked} onStatus={onStatus}
                          vias={vias[`${kind}:${sel.key}`] ?? []} onVias={(x) => onVias(`${kind}:${sel.key}`, x)} onBan={() => onBan(sel.key)} onBanWithOrders={(ids) => onBanWithOrders(sel.key, ids)}
                          onRemoveOrders={onRemoveOrders} onSend={() => onSend(sel)} onTranseu={onTranseu} onEditOrder={onEditOrder} onEditMany={onEditMany} onSelectRank={(rank) => { const t = pool.find((x) => x.rank === rank); if (t) setSelKey(t.key); }} notify={notify} tpl={tpl}
                          onEdit={async (ids) => { const r = await onEdit(kind, sel.key, ids); if (r.error) return r.error; if (r.key) setSelKey(r.key); return ""; }} onReorder={(stops) => onReorder(kind, sel.key, stops)} />
-        )}
-      </>
-    );
+        ) : null;
   }
 
   const nBack = removed.length + banned.length;
   return (
     <div className="sim-variants">
-      {originBar}
       {addPoint && <QuickPointDialog points={points} onPoints={onPoints} maxLdm={meta?.max_ldm ?? 15.6} maxT={meta?.max_t ?? 26} onClose={() => setAddPoint(false)} />}
-      {nBack > 0 && (
-        <details className="alert info removed-box" open={false}>
-          <summary>♻️ Usunięte z wyszukiwania: {removed.length} {plural(removed.length, "zlecenie", "zlecenia", "zleceń")}, {banned.length} {plural(banned.length, "wariant", "warianty", "wariantów")}</summary>
-          {removed.length > 0 && (
-            <div className="restore-group"><b>Zlecenia:</b> {removed.map((id) => (
-              <label key={id} className="sim-check"><input type="checkbox" checked={pickOrders.has(id)} onChange={(e) => setPickOrders((s) => { const n = new Set(s); if (e.target.checked) n.add(id); else n.delete(id); return n; })} /><span>{id}</span></label>))}
-              <button className="btn-sm" disabled={!pickOrders.size} onClick={() => { onRestoreSome([...pickOrders], []); setPickOrders(new Set()); }}>♻️ Przywróć zaznaczone zlecenia</button></div>
-          )}
-          {banned.length > 0 && (
-            <div className="restore-group"><b>Warianty (zestawy zleceń):</b> {banned.map((k) => (
-              <label key={k} className="sim-check"><input type="checkbox" checked={pickVariants.has(k)} onChange={(e) => setPickVariants((s) => { const n = new Set(s); if (e.target.checked) n.add(k); else n.delete(k); return n; })} /><span>{k}</span></label>))}
-              <button className="btn-sm" disabled={!pickVariants.size} onClick={() => { onRestoreSome([], [...pickVariants]); setPickVariants(new Set()); }}>♻️ Przywróć zaznaczone warianty</button></div>
-          )}
-          <button className="link-btn" onClick={onRestore} title="Wraca do pełnej listy zleceń i wariantów; ranking przeliczy się od nowa."><RotateCcw size={12} /> Przywróć wszystko</button>
-        </details>
-      )}
+      {body}
+      {aid && (
+        <div className="vs-row">
       {aid && (
         <div className="recompute-row">
           <button className="btn" onClick={onRecompute} title="Liczy ranking od nowa: zafixowane zlecenia (📌 w tabeli „Zlecenia w wariancie”) stają się obowiązkowe w każdym wariancie, a ręcznie zmienione warianty (✏️) są oceniane razem z pozostałymi i wchodzą na właściwe miejsce w rankingu."><RefreshCw size={15} /> Ponów obliczenia</button>
@@ -281,7 +269,27 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
           })}</ul>
         </section>
       )}
-      {body}
+          {savedEl && <div className="card vmod" data-mod="zapisane">{savedEl}</div>}
+        </div>
+      )}
+      {nBack > 0 && (
+        <details className="alert info removed-box" open={false}>
+          <summary>♻️ Usunięte z wyszukiwania: {removed.length} {plural(removed.length, "zlecenie", "zlecenia", "zleceń")}, {banned.length} {plural(banned.length, "wariant", "warianty", "wariantów")}</summary>
+          {removed.length > 0 && (
+            <div className="restore-group"><b>Zlecenia:</b> {removed.map((id) => (
+              <label key={id} className="sim-check"><input type="checkbox" checked={pickOrders.has(id)} onChange={(e) => setPickOrders((s) => { const n = new Set(s); if (e.target.checked) n.add(id); else n.delete(id); return n; })} /><span>{id}</span></label>))}
+              <button className="btn-sm" disabled={!pickOrders.size} onClick={() => { onRestoreSome([...pickOrders], []); setPickOrders(new Set()); }}>♻️ Przywróć zaznaczone zlecenia</button></div>
+          )}
+          {banned.length > 0 && (
+            <div className="restore-group"><b>Warianty (zestawy zleceń):</b> {banned.map((k) => (
+              <label key={k} className="sim-check"><input type="checkbox" checked={pickVariants.has(k)} onChange={(e) => setPickVariants((s) => { const n = new Set(s); if (e.target.checked) n.add(k); else n.delete(k); return n; })} /><span>{k}</span></label>))}
+              <button className="btn-sm" disabled={!pickVariants.size} onClick={() => { onRestoreSome([], [...pickVariants]); setPickVariants(new Set()); }}>♻️ Przywróć zaznaczone warianty</button></div>
+          )}
+          <button className="link-btn" onClick={onRestore} title="Wraca do pełnej listy zleceń i wariantów; ranking przeliczy się od nowa."><RotateCcw size={12} /> Przywróć wszystko</button>
+        </details>
+      )}
+      {detailEl}
+      {originBar}
     </div>
   );
 }

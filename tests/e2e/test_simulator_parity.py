@@ -54,9 +54,9 @@ def test_ranking_filters_columns_steps_and_detail_messages(make_stack, page):
     assert rows.count() == n_all
     # kolumny: domyślnie najważniejsze, po przełączeniu wszystkie
     heads = lambda: [h.inner_text().strip().casefold() for h in page.locator(".ranking thead th").all()]      # nagłówki są wyświetlane wielkimi literami (CSS)
-    assert "trasa" in heads() and "zakończenie" in heads() and "liczba" not in heads()
+    assert "trasa" not in heads() and "zakończenie" not in heads() and "liczba" not in heads() and "zysk/dzień" in heads()
     page.get_by_label("Pokaż wszystkie kolumny tabeli").check()
-    assert "liczba" in heads() and "ładunek (t)" in heads()
+    assert "liczba" in heads() and "ładunek (t)" in heads() and "trasa" in heads() and "harmonogram" in heads()
     # szczegóły: koszty, harmonogram, trasa po drogach i tabela „krok po kroku”
     rows.first.click()
     page.wait_for_selector(".sim-detail .leaflet-container")
@@ -66,9 +66,9 @@ def test_ranking_filters_columns_steps_and_detail_messages(make_stack, page):
     page.wait_for_selector("text=Trasa po drogach dla ciężarówek")
     steps = page.locator(".steps tbody tr")
     assert steps.count() >= 4 and steps.first.locator("td").nth(1).inner_text() in ("1", "S")
-    page.get_by_role("tab", name="Zlecenia w wariancie").click()
+    page.locator("[data-mod=zlecenia] > summary").click()
+    page.wait_for_selector(".orders-tab thead th")
     assert page.locator(".orders-tab thead th", has_text="Kody do wyszukania").count() == 1
-    page.get_by_role("tab", name="Przebieg krok po kroku").click()
 
 
 def test_pin_recompute_and_manual_variant_edit_survive_refresh(make_stack, page):
