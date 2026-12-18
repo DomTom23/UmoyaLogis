@@ -49,14 +49,15 @@ def is_timocom(orders: pd.DataFrame) -> pd.Series:
 
 
 def dup_priority(orders: pd.DataFrame) -> pd.Series:
-    """Która z zduplikowanych ofert zostaje (im wyżej, tym lepsza): oferta niewykluczona > wykluczona; wśród nich **oferta z Timocom wygrywa z Trans.eu**
+    """Która z zduplikowanych ofert zostaje (im wyżej, tym lepsza): oferta niewykluczona > wykluczona; wśród nich **zlecenie ze statusem „Sprawdzone” albo „Fix” (kolumna ``prefer``)**, potem **oferta z Timocom wygrywa z Trans.eu**
     (Timocom podaje zleceniodawcę, a w tabelach ma zostać tylko ono; cenę z duplikatu przejmuje ``adopt_duplicate_prices``); dalej **oferta z ceną z giełdy
     wygrywa z ceną szacunkową** (szacunek to tylko domysł - nie może wyprzeć prawdziwej ceny ani zabrać jej miejsca, a potem sam wypaść
     przez filtr kosztów); na końcu decyduje wyższa cena."""
     alive = (orders["exclusion"] == "").astype(float) * 1e10
     timocom = is_timocom(orders).astype(float) * 5e9
     offered = (orders["price_kind"] == "oferta").astype(float) * 1e9
-    return alive + timocom + offered + orders["price_used_eur"].fillna(0.0)
+    prefer = orders["prefer"].fillna(False).astype(bool).astype(float) * 7e9 if "prefer" in orders.columns else 0.0       # status „Sprawdzone” / „Fix”: wygrywa z Timocom, ale nie z żywą ofertą
+    return alive + prefer + timocom + offered + orders["price_used_eur"].fillna(0.0)
 
 
 def adopt_duplicate_prices(orders: pd.DataFrame, dup_params: DupParams) -> pd.DataFrame:

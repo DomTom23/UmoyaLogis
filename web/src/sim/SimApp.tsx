@@ -16,6 +16,7 @@ import { VariantsStage } from "./VariantsStage";
 import { dropSnaps, hashOf, readSnap, writeSnap } from "./snapshot";
 import { useSimSettings } from "./useSimSettings";
 import { useWorkspace } from "./useWorkspace";
+import { type OrderStatus } from "./status";
 import type { AnalyzeResult, Fx, ManualVariant, OwnedRow, ParseResult, PointRow, SearchResult, SimOrder, SimVariant, Via } from "./types";
 
 type Stage = "dane" | "zlecenia" | "ltl" | "ftl";
@@ -62,6 +63,9 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
   const owned = ws?.owned ?? NO_OWNED;
   const fixed = ws?.fixed ?? NO_IDS;
   const fixedApplied = ws?.fixedApplied ?? NO_IDS;
+  const checked = ws?.checked ?? NO_IDS;
+  const prefer = useMemo(() => [...new Set([...fixedApplied, ...checked])].sort(), [fixedApplied, checked]);          // zlecenia ze statusem: przy duplikacie zostają
+  const preferKey = prefer.join(",");
   const manual = ws?.manual ?? NO_MANUAL;
   const vias = ws?.vias ?? NO_VIAS;
   const returnTo = ws?.returnTo ?? null;                                   // trasa powrotna: dokąd pojazd wraca po ostatnim rozładunku
@@ -73,15 +77,15 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
   const [progressOn, setProgressOn] = useState(false);
   const progress = useQuery({ queryKey: ["sim-progress", progressId], queryFn: () => simApi.progress(progressId), enabled: !!progressId && progressOn, refetchInterval: 400, staleTime: 0, retry: 0, gcTime: 0 });
   // odcisk danych i ustawień, od których zależy kwalifikacja: pod nim pamiętamy w karcie migawkę wyniku (po odświeżeniu strony tabele są od razu)
-  const analysisSig = useMemo(() => (base.length ? hashOf(JSON.stringify([effFmt, online, sim.serverSig, removed, base])) : ""), [effFmt, online, sim.serverSig, removed, base]);
+  const analysisSig = useMemo(() => (base.length ? hashOf(JSON.stringify([effFmt, online, sim.serverSig, removed, base, preferKey])) : ""), [effFmt, online, sim.serverSig, removed, base, preferKey]);
   const freshAnalysis = useRef(false);                                    // „Ponów ustalanie położenia”: serwer ma policzyć od nowa, a nie oddać zapamiętany wynik
   // kwalifikacja zleceń: od nowa po zmianie danych, usunięciach albo ustawień wpływających na wyniki (te same dane = wynik z pamięci serwera, np. po F5)
   const analysis = useQuery({
-    queryKey: ["sim-analyze", effFmt, work.dataRev, online, sim.serverSig],
+    queryKey: ["sim-analyze", effFmt, work.dataRev, online, sim.serverSig, preferKey],
     queryFn: async () => {
       const id = newProgressId(); setProgressId(id);
       const fresh = freshAnalysis.current; freshAnalysis.current = false;
-      const res = await simApi.analyze(effFmt, base, online, removed, id, fresh);
+      const res = await simApi.analyze(effFmt, base, online, removed, id, fresh, prefer);
       if (analysisSig) writeSnap("a", effFmt, analysisSig, res);
       return res;
     },
@@ -152,7 +156,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
     ? `Kurs walut zmieniony od wczytania ofert (${fxChanged.map((k) => `${FX_LABEL[k]}: ${(ws!.fx as Fx)[k]} → ${fxNow![k]}`).join(", ")}) - ${nLegacy} ofert w walucie wczytano starszą wersją, ich ceny są liczone starym kursem.` : "";
 
   const loadOrders = (orders: SimOrder[], extra: Partial<NonNullable<typeof ws>> = {}) => {
-    work.update({ base: orders, removed: [], banned: [], fixed: [], fixedApplied: [], manual: [], vias: {}, ...extra });
+    work.update({ base: orders, removed: [], banned: [], fixed: [], fixedApplied: [], checked: [], manual: [], vias: {}, ...extra });
     go("zlecenia");
   };
   const submit = async (text: string, files: Upload[], append: boolean): Promise<boolean> => {
@@ -180,13 +184,13 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
       await sim.flushNow();
       const res = await simApi.parse({ format: effFmt, text: "", files: [], sources: ws.sources, drop_no_price: settings?.import.opt_drop ?? false, keep_history: false });
       if (res.orders.length) {
-        work.update({ base: res.orders, removed: [], banned: [], fixed: [], fixedApplied: [], manual: [], vias: {}, fx: res.fx.pln ? ({ pln: res.fx.pln, gbp: res.fx.gbp, chf: res.fx.chf } as Fx) : ws.fx });
+        work.update({ base: res.orders, removed: [], banned: [], fixed: [], fixedApplied: [], checked: [], manual: [], vias: {}, fx: res.fx.pln ? ({ pln: res.fx.pln, gbp: res.fx.gbp, chf: res.fx.chf } as Fx) : ws.fx });
         toast("ok", `Wczytano oferty od nowa z bieżącymi kursami walut (${res.orders.length}).`);
       } else toast("warn", "Nie rozpoznano żadnych zleceń w zapamiętanych źródłach.");
     } catch (e) { toast("err", msg(e)); } finally { setParsing(false); }
   };
   const clear = () => {
-    work.update({ base: [], removed: [], banned: [], sources: [], reparsable: true, fx: null, points: [], owned: [], fixed: [], fixedApplied: [], manual: [], vias: {} }); setReport(null);
+    work.update({ base: [], removed: [], banned: [], sources: [], reparsable: true, fx: null, points: [], owned: [], fixed: [], fixedApplied: [], checked: [], manual: [], vias: {} }); setReport(null);
     qc.removeQueries({ queryKey: ["sim-analyze"] }); qc.removeQueries({ queryKey: ["sim-search"] }); dropSnaps();
   };
   // jedna baza zleceń: poprawka wartości zlecenia trafia (po stałym identyfikatorze) także do historii ofert, zapisanych tabel i planów tras w Kalkulatorze;
@@ -232,7 +236,7 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   });
-  const deleteOrder = (id: string) => work.update((w) => ({ base: w.base.filter((r) => r.id !== id), removed: w.removed.filter((x) => x !== id), fixed: w.fixed.filter((x) => x !== id) }));      // jak usunięcie wiersza w edytorze Streamlita
+  const deleteOrder = (id: string) => work.update((w) => ({ base: w.base.filter((r) => r.id !== id), removed: w.removed.filter((x) => x !== id), fixed: w.fixed.filter((x) => x !== id), fixedApplied: w.fixedApplied.filter((x) => x !== id), checked: (w.checked ?? []).filter((x) => x !== id) }));      // jak usunięcie wiersza w edytorze Streamlita
   const addOrder = (o: Partial<SimOrder>) => work.update((w) => {
     let n = 1;
     const taken = new Set(w.base.map((r) => r.id));
@@ -259,9 +263,9 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
   const retryGeo = () => { freshAnalysis.current = true; work.update({}); qc.invalidateQueries({ queryKey: ["sim-analyze"] }); };
 
   // --- warianty: usuwanie, przywracanie, przypinanie, ręczna zmiana składu, punkty pośrednie (stan roboczy zapisuje się na serwerze)
-  const dropFrom = (w: { manual: ManualVariant[]; fixed: string[]; fixedApplied: string[]; vias: Record<string, Via[]> }, ids: string[], keys: string[]) => ({
+  const dropFrom = (w: { manual: ManualVariant[]; fixed: string[]; fixedApplied: string[]; checked?: string[]; vias: Record<string, Via[]> }, ids: string[], keys: string[]) => ({
     manual: w.manual.filter((m) => !keys.includes(setKey(m.ids)) && !m.ids.some((i) => ids.includes(i))),            // usunięty wariant albo zlecenie znika też z ręcznie zmienionych
-    fixed: w.fixed.filter((i) => !ids.includes(i)), fixedApplied: w.fixedApplied.filter((i) => !ids.includes(i)),
+    fixed: w.fixed.filter((i) => !ids.includes(i)), fixedApplied: w.fixedApplied.filter((i) => !ids.includes(i)), checked: (w.checked ?? []).filter((i) => !ids.includes(i)),
   });
   const banVariant = (key: string) => work.update((w) => ({ banned: [...new Set([...w.banned, key])], manual: dropFrom(w, [], [key]).manual }), false);
   const removeOrders = (ids: string[], banKey?: string) => work.update((w) => ({
@@ -269,7 +273,12 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
   const restoreSome = (orderIds: string[], variantKeys: string[]) => work.update((w) => ({
     removed: w.removed.filter((i) => !orderIds.includes(i)), banned: w.banned.filter((k) => !variantKeys.includes(k)) }), orderIds.length > 0);
   const restoreAll = () => work.update({ removed: [], banned: [] });
-  const setFixed = (ids: string[]) => work.update({ fixed: ids }, false);
+  // status zlecenia z listy rozwijanej: działa od razu (Fix = obowiązkowe w rankingu bez „Ponów obliczenia”, Sprawdzone = pierwszeństwo przy duplikacie); jedno z dwóch naraz
+  const setStatus = (ids: string[], st: OrderStatus) => work.update((w) => {
+    const hit = new Set(ids), out = (list: string[]) => list.filter((i) => !hit.has(i));
+    const fixedNext = st === "fix" ? [...new Set([...w.fixed, ...ids])] : out(w.fixed);
+    return { fixed: fixedNext, fixedApplied: fixedNext, checked: st === "checked" ? [...new Set([...(w.checked ?? []), ...ids])] : out(w.checked ?? []) };
+  }, false);
   const recomputeNow = () => { work.update((w) => ({ fixedApplied: w.fixed }), false); setRecompute((n) => n + 1); };
   const setVias = (key: string, list: Via[]) => work.update((w) => { const next = { ...w.vias }; if (list.length) next[key] = list; else delete next[key]; return { vias: next }; }, false);
   const editVariant = async (kind: "ltl" | "ftl", key: string, ids: string[]): Promise<{ error?: string; key?: string }> => {
@@ -284,6 +293,19 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
       toast("ok", "Zapisano zmiany w wariancie. Ranking zostaje bez zmian - „Ponów obliczenia” przeliczy go z tym wariantem.");
       return { key: newKey };
     } catch (e) { return { error: msg(e) }; }
+  };
+
+  const reorderVariant = async (kind: "ltl" | "ftl", key: string, stops: { kind: string; order_id: string }[]): Promise<string> => {
+    if (!aid) return "Brak analizy.";
+    try {
+      const r = await simApi.reorderVariant(aid, kind, key, stops);
+      if (r.error || !r.ranking) return r.error ?? "Nie udało się zmienić kolejności.";
+      qc.setQueryData<SearchResult>(searchKey, (old) => (old ? { ...old, [kind]: r.ranking! } : old));              // wariant zmienia się w miejscu, jego klucz zostaje
+      work.update((w) => ({ manual: [...w.manual.filter((m) => m.kind !== kind || setKey(m.ids) !== key), { kind, ids: r.ids ?? [], stops: r.stops ?? stops }],
+                            vias: Object.fromEntries(Object.entries(w.vias).filter(([k]) => k !== `${kind}:${key}`)) }), false);        // punkty pośrednie dotyczyły starych odcinków
+      qc.invalidateQueries({ queryKey: ["sim-detail", aid, kind, key] });                                             // szczegóły (mapa, tabela, harmonogram) liczą się od nowa
+      return "";
+    } catch (e) { return msg(e); }
   };
 
   const sum = analysis.data?.summary;
@@ -328,9 +350,11 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
             </>
           )}
           {stage === "zlecenia" && <OrdersStage result={analysis.data} loading={analysis.isFetching} progress={progressText} removed={removed} source={source} fxNotice={fxNotice} tpl={Number(settings.values.s_tpl) || 1.75}
+                                                 points={points} onPoints={(p: PointRow[]) => work.update({ points: p }, false)} maxLdm={Number(settings.values.s_maxldm) || 15.6} maxT={Number(settings.values.s_maxt) || 26}
                                                  onReparse={ws.reparsable && ws.sources.length ? reparse : null} onEdit={edit} onEditMany={editMany} onDelete={deleteOrder} onAdd={addOrder} onSaveTable={saveTable} onNext={() => go("ltl")}
                                                  onRemove={(id) => work.update((w) => ({ removed: [...new Set([...w.removed, id])] }))}
-                                                 onRestore={() => work.update({ removed: [] })} onRetryGeo={retryGeo} onTranseu={(o) => setTranseuFor(o)} notify={toast} />}
+                                                 onRestore={() => work.update({ removed: [] })} onRetryGeo={retryGeo} onTranseu={(o) => setTranseuFor(o)} notify={toast}
+                                                 fixed={fixed} checked={checked} onStatus={setStatus} />}
           {(stage === "ltl" || stage === "ftl") && (
             <VariantsStage kind={stage} ranking={search.data?.[stage]} meta={search.data} loading={search.isFetching || analysis.isFetching} progress={progressText} error={searchError}
                            analysis={analysis.data} aid={search.isPlaceholderData ? null : aid} banned={banned} removed={removed} origin={origin}
@@ -338,9 +362,9 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
                            startManual={ws.startManual} startAt={ws.startAt} onStart={(manual, at) => work.update({ startManual: manual, startAt: at }, false)}
                            returnTo={returnTo} onReturn={(r) => work.update({ returnTo: r }, false)}
                            points={points} onPoints={(p: PointRow[]) => work.update({ points: p }, false)} owned={owned} onOwned={(o: OwnedRow[]) => work.update({ owned: o }, false)}
-                           fixed={fixed} fixedApplied={fixedApplied} hasManual={manual.some((m) => m.kind === stage)} onFixed={setFixed} onRecompute={recomputeNow}
+                           fixed={fixed} fixedApplied={fixedApplied} checked={checked} hasManual={manual.some((m) => m.kind === stage)} onStatus={setStatus} onRecompute={recomputeNow}
                            vias={vias} onVias={setVias} onBan={banVariant} onBanWithOrders={(k, ids) => removeOrders(ids, k)} onRemoveOrders={(ids) => removeOrders(ids)}
-                           onRestore={restoreAll} onRestoreSome={restoreSome} onSend={setSendFor} onTranseu={(o) => setTranseuFor(o)} onEdit={editVariant} onEditOrder={edit} onEditMany={editMany} notify={toast}
+                           onRestore={restoreAll} onRestoreSome={restoreSome} onSend={setSendFor} onTranseu={(o) => setTranseuFor(o)} onEdit={editVariant} onReorder={reorderVariant} onEditOrder={edit} onEditMany={editMany} notify={toast}
                            tpl={Number(settings.values.s_tpl) || 1.75} />
           )}
           </div>

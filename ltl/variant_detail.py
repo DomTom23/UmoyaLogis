@@ -48,6 +48,19 @@ def window_text(w) -> str:
     return f"{a:%d.%m %H:%M} – {b:%H:%M}" if a.date() == b.date() else f"{a:%d.%m %H:%M} – {b:%d.%m %H:%M}"
 
 
+def step_labels(stops) -> list[str]:
+    """Numer kroku każdego przystanku - **jedna numeracja dla tabeli „krok po kroku” i pinezek na mapie**: start „S”, powrót „R”, a załadunki, rozładunki i punkty dodatkowe po kolei
+    1, 2, 3… (punkt dodatkowy ma swój numer, więc nie przesuwa numeracji względem mapy)."""
+    out, n = [], 0
+    for s in stops:
+        if s.kind in ("S", "R"):
+            out.append(s.kind)
+        else:
+            n += 1
+            out.append(str(n))
+    return out
+
+
 def stop_table(variant: Variant, route: RouteResult, orders: pd.DataFrame,
                schedule: ScheduleResult | None = None) -> pd.DataFrame:
     """Krok po kroku: co robimy, gdzie, ile jest na naczepie po operacji i ile km/h do następnego przystanku."""
@@ -55,12 +68,10 @@ def stop_table(variant: Variant, route: RouteResult, orders: pd.DataFrame,
     ldm = wt = 0.0
     cum_km = cum_h = 0.0
     rows = []
-    step = 0                                                      # punkt startowy to „S”, a numeracja kroków (1, 2, 3…) zaczyna się po nim
+    labels = step_labels(variant.stops)                           # ta sama numeracja co pinezki na mapie
     for i, s in enumerate(variant.stops):
         leg = route.legs[i] if i < len(route.legs) else None
-        if s.kind != "S":
-            step += 1
-        label = "S" if s.kind == "S" else str(step)
+        label = labels[i]
         if s.kind in ("S", "W", "R"):
             rows.append({"Krok": label, "Operacja": f"{arrow(s.kind)} {'Start pojazdu' if s.kind == 'S' else 'Powrót' if s.kind == 'R' else 'Punkt dodatkowy'}",
                          "Zlecenie": "—" if s.kind in ("S", "R") else s.order_id, "Zleceniodawca": "—",
@@ -102,7 +113,7 @@ def stop_table(variant: Variant, route: RouteResult, orders: pd.DataFrame,
                 parts.append(f"odpoczynek {x.rest_h:.0f} h w drodze")
             return " · ".join(parts)
         df.insert(6, "Status", [status(x) for x in st])
-        df = df.drop(columns=["Data", "Ładunek", "Od startu (km)"])         # z harmonogramem tabela musi się zmieścić na ekranie
+        df = df.drop(columns=["Data", "Od startu (km)"])                    # z harmonogramem tabela musi się zmieścić na ekranie (kolumna „Ładunek” zostaje: LDM i wagę poprawia się w niej)
     return df
 
 

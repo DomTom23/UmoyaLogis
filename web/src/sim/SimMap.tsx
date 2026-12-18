@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import L from "leaflet";
 import { MapContainer, Marker, Pane, Polyline, TileLayer, Tooltip, useMap } from "react-leaflet";
+import { CtrlWheelZoom } from "../CtrlWheelZoom";
 import "leaflet/dist/leaflet.css";
 import { DragVia, viaIcon, type ViaEvent } from "../viaDrag";
 import { fmtInt } from "../format";
@@ -29,7 +30,8 @@ function buildPins(stops: SimMapData["stops"]): Pin[] {
   let num = 0;
   for (const s of stops) {
     const key = `${s.lat.toFixed(3)}|${s.lon.toFixed(3)}`;
-    const n = s.kind === "S" ? "S" : s.kind === "W" ? s.order_id : s.kind === "R" ? "R" : String(++num);
+    if (s.kind !== "S" && s.kind !== "R") num += 1;
+    const n = s.step ?? (s.kind === "S" ? "S" : s.kind === "R" ? "R" : String(num));          // numer z serwera = ten sam co „Krok” w tabeli (punkt dodatkowy też ma numer)
     groups.set(key, [...(groups.get(key) ?? []), { n, s }]);
   }
   return [...groups.values()].map((items) => {
@@ -37,7 +39,7 @@ function buildPins(stops: SimMapData["stops"]): Pin[] {
     const cls = kinds.has("S") ? "S" : kinds.has("W") ? "W" : kinds.has("R") ? "R" : kinds.size > 1 ? "M" : items[0]!.s.kind;
     return {
       lat: items[0]!.s.lat, lon: items[0]!.s.lon, cls, text: items.map((x) => x.n).join(","),
-      lines: items.map((x) => `${ARROW[x.s.kind as keyof typeof ARROW] ?? ""} ${x.s.kind === "S" || x.s.kind === "W" || x.s.kind === "R" ? `${KIND[x.s.kind as keyof typeof KIND]} ${x.s.kind === "W" ? x.s.order_id : ""}` : `${x.n}. ${KIND[x.s.kind as keyof typeof KIND] ?? x.s.kind} ${x.s.order_id}`} · ${place(x.s)}`),
+      lines: items.map((x) => `${ARROW[x.s.kind as keyof typeof ARROW] ?? ""} ${x.s.kind === "S" || x.s.kind === "R" ? KIND[x.s.kind] : `${x.n}. ${KIND[x.s.kind as keyof typeof KIND] ?? x.s.kind} ${x.s.order_id}`} · ${place(x.s)}`),
     };
   });
 }
@@ -79,6 +81,7 @@ export function SimMap({ data, ghosts = [], vias = [], onVia, onGhost, busy = fa
           {ghosts.length > 0 && <div><span className="lg-bar ghost" />pozostałe warianty (#)</div>}
         </div>
         <MapContainer center={[50, 10]} zoom={5} className="map sim-map" scrollWheelZoom zoomAnimation={false} fadeAnimation={false} markerZoomAnimation={false}>
+          <CtrlWheelZoom />
           <TileLayer attribution="&copy; OpenStreetMap" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
           {/* pozostałe warianty pod wybraną trasą: najpierw wszystkie obrysy, potem wszystkie linie - jedna linia nie zakrywa drugiej */}
           <Pane name="ghost-halo" style={{ zIndex: 380 }}>

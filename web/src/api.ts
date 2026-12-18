@@ -150,8 +150,8 @@ export const simApi = {
   example: () => req<{ text: string }>("GET", "/api/sim/example"),
   parse: (b: { format?: string; text: string; files: { name: string; data: string }[]; drop_no_price: boolean; keep_history: boolean; current?: SimOrder[]; sources?: TextSource[] }) =>
     req<ParseResult>("POST", "/api/sim/parse", b),
-  analyze: (fmt: string | undefined, orders: SimOrder[], online: boolean, removed: string[], progressId?: string, fresh = false) =>
-    req<AnalyzeResult>("POST", "/api/sim/analyze", { format: fmt, orders, online, removed, progress_id: progressId, fresh }),
+  analyze: (fmt: string | undefined, orders: SimOrder[], online: boolean, removed: string[], progressId?: string, fresh = false, prefer: string[] = []) =>
+    req<AnalyzeResult>("POST", "/api/sim/analyze", { format: fmt, orders, online, removed, progress_id: progressId, fresh, prefer }),
   /** Postęp długich obliczeń pod identyfikatorem nadanym przez przeglądarkę: ``geo`` = ustalanie położenia kodów, ``routes`` = trasy po drogach dla wariantów. */
   progress: (pid: string) => req<{ phase?: "geo" | "routes"; done?: number; total?: number }>("GET", `/api/sim/progress/${encodeURIComponent(pid)}`),
   search: (fmt: string | undefined, analysisId: string, origin: Origin | null, startAt: string | null, banned: string[], points: PointRow[],
@@ -163,6 +163,9 @@ export const simApi = {
   /** Zmiana składu wariantu w miejscu (lista nowych zleceń); odpowiedź ma ``error``, gdy nie da się ułożyć trasy. */
   editVariant: (aid: string, kind: string, key: string, ids: string[]) =>
     req<{ ranking?: Ranking; key?: string; ids?: string[]; error?: string }>("POST", `/api/sim/analysis/${aid}/variant`, { kind, key, ids }),
+  /** Ręczna kolejność przystanków wariantu (przeciąganie w „Przebiegu krok po kroku”); odpowiedź ma ``error``, gdy kolejność jest niemożliwa (rozładunek przed załadunkiem, przepełniona naczepa). */
+  reorderVariant: (aid: string, kind: string, key: string, stops: { kind: string; order_id: string }[]) =>
+    req<{ ranking?: Ranking; key?: string; ids?: string[]; stops?: { kind: string; order_id: string }[]; error?: string }>("POST", `/api/sim/analysis/${aid}/variant/order`, { kind, key, stops }),
   checkPostal: (country: string, postal: string, city: string, online: boolean) => req<PostalCheck>("POST", "/api/sim/geo/check", { country, postal, city, online }),
   postalStatus: (online: boolean) => req<{ db: PostalCheck["db"]; cache_report: PostalCheck["cache_report"] }>("GET", "/api/sim/geo/status" + q({ online: String(online) })),
   rankings: () => req<{ rankings: SavedRanking[] }>("GET", "/api/sim/rankings"),

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Download, RefreshCw, RotateCcw } from "lucide-react";
+import { Download, Plus, RefreshCw, RotateCcw } from "lucide-react";
 import { fmtDec1, fmtInt, plural } from "../format";
 import { downloadCsv } from "./csv";
 import { FIXED_LABEL, fixedState } from "./fixed";
+import type { OrderStatus } from "./status";
 import { codeMatch, parseCodes } from "./filters";
 import { PointsPanel } from "./PointsPanel";
+import { QuickPointDialog } from "./QuickPointDialog";
 import { SavedRankings } from "./SavedRankings";
 import { VariantDetail } from "./VariantDetail";
 import type { AnalyzeResult, Origin, OwnedRow, PointRow, Ranking, SearchResult, SimOrder, SimStop, SimVariant, Via } from "./types";
@@ -14,12 +16,13 @@ const KIND_ARROW: Record<SimStop["kind"], string> = { L: "▲", U: "▼", S: "�
 const eur = (v: number) => `${fmtInt(v)} EUR`;
 const num2 = (v: number) => v.toFixed(2).replace(".", ",");
 
-type RankView = "all" | "firm" | "only";
+type RankView = "all" | "firm" | "only" | "checked";
 const RANK_VIEWS: [RankView, string][] = [["all", "Zysk z szacunkami"], ["firm", "Zysk bez szacunków"], ["only", "Tylko ceny z ofert"]];
 
 /** Podgląd rankingu (tylko widok): „all” = domyślna tabela, „firm” = wszystkie sprawdzone warianty wg zysku po odjęciu cen szacunkowych,
- *  „only” = tylko warianty bez żadnej ceny szacunkowej i z dodatnim zyskiem. */
-export function rankView(main: SimVariant[], pool: SimVariant[], view: RankView): SimVariant[] {
+ *  „only” = tylko warianty bez żadnej ceny szacunkowej i z dodatnim zyskiem, „checked” = tylko warianty złożone wyłącznie ze zleceń zaufanych (Sprawdzone, Fix, własne i posiadane). */
+export function rankView(main: SimVariant[], pool: SimVariant[], view: RankView, trusted: ReadonlySet<string> = new Set()): SimVariant[] {
+  if (view === "checked") return pool.filter((v) => v.order_ids.every((id) => trusted.has(id)));
   if (view === "firm") return [...pool].sort((a, b) => (b.profit_firm ?? b.profit) - (a.profit_firm ?? a.profit));
   if (view === "only") return pool.filter((v) => !v.estimated_ids.length && v.profit > 0);
   return main;
@@ -53,19 +56,20 @@ const SORT: Record<string, (v: SimVariant) => number | string> = {
 };
 
 export function VariantsStage({ kind, ranking, meta, loading, progress, error, analysis, aid, banned, removed, origin, onOrigin, returnTo, onReturn, startManual, startAt, onStart, points, onPoints, owned, onOwned,
-                                fixed, fixedApplied, hasManual, onFixed, onRecompute, vias, onVias, onBan, onBanWithOrders, onRemoveOrders, onRestore, onRestoreSome, onSend, onTranseu,
-                                onEdit, onEditOrder, onEditMany, notify, tpl }: {
+                                fixed, fixedApplied, checked, hasManual, onStatus, onRecompute, vias, onVias, onBan, onBanWithOrders, onRemoveOrders, onRestore, onRestoreSome, onSend, onTranseu,
+                                onEdit, onReorder, onEditOrder, onEditMany, notify, tpl }: {
   kind: "ltl" | "ftl"; ranking: Ranking | undefined; meta: SearchResult | undefined; loading: boolean; progress?: string; error: string;
   analysis: AnalyzeResult | undefined; aid: string | null; banned: string[]; removed: string[]; origin: Origin; onOrigin: (o: Origin) => void;
   returnTo: Origin | null; onReturn: (r: Origin | null) => void;
   startManual: boolean; startAt: string; onStart: (manual: boolean, at: string) => void; points: PointRow[]; onPoints: (p: PointRow[]) => void;
-  owned: OwnedRow[]; onOwned: (o: OwnedRow[]) => void; fixed: string[]; fixedApplied: string[]; hasManual: boolean; onFixed: (ids: string[]) => void; onRecompute: () => void;
+  owned: OwnedRow[]; onOwned: (o: OwnedRow[]) => void; fixed: string[]; fixedApplied: string[]; checked: string[]; hasManual: boolean; onStatus: (ids: string[], st: OrderStatus) => void; onRecompute: () => void;
   vias: Record<string, Via[]>; onVias: (key: string, v: Via[]) => void;
   onBan: (key: string) => void; onBanWithOrders: (key: string, ids: string[]) => void; onRemoveOrders: (ids: string[]) => void; onRestore: () => void;
   onRestoreSome: (orders: string[], variants: string[]) => void; onSend: (v: SimVariant) => void; onTranseu: (orders: SimOrder[]) => void;
-  onEdit: (kind: "ltl" | "ftl", key: string, ids: string[]) => Promise<{ error?: string; key?: string }>; onEditOrder: (id: string, field: string, value: number | string | null) => void; onEditMany: (id: string, patch: Record<string, string | number | null>) => void; notify: Notify; tpl: number;
+  onEdit: (kind: "ltl" | "ftl", key: string, ids: string[]) => Promise<{ error?: string; key?: string }>; onReorder: (kind: "ltl" | "ftl", key: string, stops: { kind: string; order_id: string }[]) => Promise<string>; onEditOrder: (id: string, field: string, value: number | string | null) => void; onEditMany: (id: string, patch: Record<string, string | number | null>) => void; notify: Notify; tpl: number;
 }) {
   const [selKey, setSelKey] = useState<string | null>(null);
+  const [addPoint, setAddPoint] = useState(false);
   const [view, setView] = useState<RankView>("all");                      // podgląd tabeli: nie zmienia rankingu ani obliczeń
   const [fClients, setFClients] = useState<string[]>([]);
   const [fText, setFText] = useState("");
@@ -76,7 +80,8 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
   const [pickVariants, setPickVariants] = useState<Set<string>>(new Set());
   const variants = useMemo(() => ranking?.variants ?? [], [ranking]);
   const pool = useMemo(() => [...variants, ...(ranking?.more ?? [])], [variants, ranking]);              // wszystkie sprawdzone na drogach
-  const ranked = useMemo(() => rankView(variants, pool, view), [variants, pool, view]);
+  const trusted = useMemo(() => new Set([...checked, ...fixed, ...fixedApplied, ...(meta?.forced ?? [])]), [checked, fixed, fixedApplied, meta?.forced]);     // zlecenia, którym ufamy: Sprawdzone, Fix, własne i posiadane
+  const ranked = useMemo(() => rankView(variants, pool, view, trusted), [variants, pool, view, trusted]);
   const orders = useMemo(() => [...(analysis?.orders ?? []), ...(meta?.own_orders ?? [])], [analysis, meta]);
   const usable = useMemo(() => orders.filter((o) => !o.exclusion), [orders]);                             // zlecenia biorące udział w wyszukiwaniu
   const codes = useMemo(() => parseCodes(fCodes), [fCodes]);
@@ -109,6 +114,8 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
     { id: "liczba", head: "Liczba", title: "Ile zleceń jedzie na naczepie.", all: true, r: true, cell: (v) => v.order_ids.length },
     { id: "klienci", head: "Zleceniodawcy", cls: () => "clients-col", tip: (v) => v.clients.join(", "), cell: (v) => v.clients.join(", ") || "—", skip: (vs) => vs.every((v) => !v.clients.length) },
     { id: "szac", head: "Ceny szac.", title: "Zlecenia, których cena jest szacunkowa (oferta bez ceny).", all: true, cell: (v) => v.estimated_ids.join(", ") || "—", skip: (vs) => vs.every((v) => !v.estimated_ids.length) },
+    { id: "spr", head: "Sprawdzone", title: "Ile zleceń wariantu ma status Sprawdzone, Fix albo jest własne / posiadane (zaufane).", r: true, skip: () => !trusted.size,
+      cell: (v) => <span className={v.order_ids.every((i) => trusted.has(i)) ? "badge checked" : ""}>{v.order_ids.filter((i) => trusted.has(i)).length}/{v.order_ids.length}</span> },
     { id: "zysk", head: "Zysk", r: true, cls: (v) => `profit-col ${v.profit < 0 ? "neg" : v.profit > 0 ? "pos" : ""}`,
       cell: (v) => <>{fmtInt(v.profit)}{v.profit_firm != null && <span className={`profit-sub ${v.profit_firm < 0 ? "neg" : ""}`} title="Zysk po odjęciu przychodu z cen szacunkowych (tylko ceny z ofert)">bez szac. {fmtInt(v.profit_firm)}</span>}</> },
     { id: "firm", head: "Bez szac.", title: "Zysk po odjęciu przychodu z cen szacunkowych (widoczny w podglądzie rankingu).", r: true, cls: (v) => ((v.profit_firm ?? v.profit) < 0 ? "neg" : ""),
@@ -163,16 +170,17 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
           <div className="sim-toolbar"><span className="small muted">{shown.length} {plural(shown.length, "wariant", "warianty", "wariantów")}, {view === "firm" ? "od największego zysku bez szacunków" : "od najbardziej zyskownego"} ({ranking?.estimated ? "szacunek: linie proste" : "po rzeczywistych trasach"}). Kliknij wiersz, aby zobaczyć trasę na mapie.</span>
             {pool.length > 0 && (
               <div className="seg" role="radiogroup" aria-label="Podgląd rankingu" title="Tylko podgląd: nie zmienia rankingu ani obliczeń. Pokazuje te same warianty sprawdzone na drogach w innej kolejności albo tylko te na cenach z ofert.">
-                {RANK_VIEWS.map(([k, label]) => <button key={k} role="radio" aria-checked={view === k} className={view === k ? "on" : ""} onClick={() => setView(k)}>{label}</button>)}
+                {[...RANK_VIEWS, ...(checked.length || view === "checked" ? [["checked", "Tylko sprawdzone"] as [RankView, string]] : [])].map(([k, label]) => <button key={k} role="radio" aria-checked={view === k} className={view === k ? "on" : ""} onClick={() => setView(k)}>{label}</button>)}
               </div>
             )}
             <label className="sim-check" title="Domyślnie tabela pokazuje najważniejsze kolumny: zlecenia, zysk, koszty, dystans, cena/km, czas i trasę."><input type="checkbox" checked={allCols} onChange={(e) => setAllCols(e.target.checked)} /><span>Pokaż wszystkie kolumny tabeli</span></label>
+            {kind === "ltl" && <button className="btn-sm" onClick={() => setAddPoint(true)} title="Miejsce, które trasa musi zahaczyć po drodze (kraj i kod pocztowy); opcjonalnie z ładunkiem. Ranking przeliczy się od razu."><Plus size={14} /> Dodaj punkt dodatkowy{points.length ? ` (${points.length})` : ""}</button>}
             <button className="btn-sm" onClick={() => downloadCsv(`warianty_${kind}.csv`, ["#", "Zlecenia", "Zleceniodawcy", "Zysk", "Zysk bez szacunków", "Zysk/dzień", "Przychód", "Koszty", "Km", "Km puste", "Dni", "LDM", "Waga t", "Harmonogram", "Przeprawy"],
               shown.map((v) => [v.rank, v.order_ids.join(" + "), v.clients.join(", "), Math.round(v.profit), Math.round(v.profit_firm ?? v.profit), Math.round(v.profit_per_day), Math.round(v.revenue), Math.round(v.cost), Math.round(v.km), Math.round(v.empty_km), v.days, v.ldm, v.weight_t, v.schedule, v.crossings]))}>
               <Download size={14} /> CSV</button></div>
           {view !== "all" && (
             <div className="small muted rank-view-note" role="note">
-              Podgląd: {view === "firm" ? "kolejność wg zysku po odjęciu przychodu z cen szacunkowych" : "tylko warianty bez cen szacunkowych (przychód wyłącznie z ofert)"}
+              Podgląd: {view === "firm" ? "kolejność wg zysku po odjęciu przychodu z cen szacunkowych" : view === "checked" ? "tylko warianty złożone wyłącznie ze zleceń Sprawdzonych, Fix, własnych i posiadanych" : "tylko warianty bez cen szacunkowych (przychód wyłącznie z ofert)"}
               {" "}- spośród {pool.length} {plural(pool.length, "wariantu", "wariantów", "wariantów")} sprawdzonych na drogach (liczbę zmienia ustawienie „Dokładność”). Ranking i obliczenia się nie zmieniają.
             </div>
           )}
@@ -218,10 +226,10 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
           {aid && <SavedRankings aid={aid} kind={kind} keys={shown.map((v) => v.key)} firm={view !== "all"} notify={notify} />}
         </div>
         {sel && aid && analysis && (
-          <VariantDetail v={sel} aid={aid} kind={kind} orders={orders} all={usable} mandatory={meta?.forced ?? []} fixed={fixed} fixedApplied={fixedApplied} onFixed={onFixed}
+          <VariantDetail v={sel} aid={aid} kind={kind} orders={orders} all={usable} mandatory={meta?.forced ?? []} fixed={fixed} fixedApplied={fixedApplied} checked={checked} onStatus={onStatus}
                          vias={vias[`${kind}:${sel.key}`] ?? []} onVias={(x) => onVias(`${kind}:${sel.key}`, x)} onBan={() => onBan(sel.key)} onBanWithOrders={(ids) => onBanWithOrders(sel.key, ids)}
                          onRemoveOrders={onRemoveOrders} onSend={() => onSend(sel)} onTranseu={onTranseu} onEditOrder={onEditOrder} onEditMany={onEditMany} onSelectRank={(rank) => { const t = pool.find((x) => x.rank === rank); if (t) setSelKey(t.key); }} notify={notify} tpl={tpl}
-                         onEdit={async (ids) => { const r = await onEdit(kind, sel.key, ids); if (r.error) return r.error; if (r.key) setSelKey(r.key); return ""; }} />
+                         onEdit={async (ids) => { const r = await onEdit(kind, sel.key, ids); if (r.error) return r.error; if (r.key) setSelKey(r.key); return ""; }} onReorder={(stops) => onReorder(kind, sel.key, stops)} />
         )}
       </>
     );
@@ -231,6 +239,7 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
   return (
     <div className="sim-variants">
       {originBar}
+      {addPoint && <QuickPointDialog points={points} onPoints={onPoints} maxLdm={meta?.max_ldm ?? 15.6} maxT={meta?.max_t ?? 26} onClose={() => setAddPoint(false)} />}
       {nBack > 0 && (
         <details className="alert info removed-box" open={false}>
           <summary>♻️ Usunięte z wyszukiwania: {removed.length} {plural(removed.length, "zlecenie", "zlecenia", "zleceń")}, {banned.length} {plural(banned.length, "wariant", "warianty", "wariantów")}</summary>
@@ -266,7 +275,7 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
                 <span className={`badge fixed ${st}`}>{FIXED_LABEL[st]}</span> <b>{id}</b>
                 {o ? <span className="small"> {o.client || "—"} · {o.start_country} {o.start_postal} → {o.end_country} {o.end_postal} · {fmtDec1(o.ldm)} LDM · {fmtInt(o.price_used_eur ?? o.price_eur)} EUR</span>
                    : <span className="small neg"> (poza wyszukiwaniem - usunięte albo wykluczone)</span>}
-                {fixed.includes(id) && <button className="link-btn" onClick={() => onFixed(fixed.filter((x) => x !== id))} aria-label={`Odfixuj ${id}`} title="Zdejmuje zafixowanie (zmianę wprowadza „Ponów obliczenia”).">✕</button>}
+                {fixed.includes(id) && <button className="link-btn" onClick={() => onStatus([id], "")} aria-label={`Odfixuj ${id}`} title="Zdejmuje zafixowanie (zmianę wprowadza „Ponów obliczenia”).">✕</button>}
               </li>
             );
           })}</ul>

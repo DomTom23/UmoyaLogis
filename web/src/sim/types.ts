@@ -67,7 +67,7 @@ export interface SearchResult {
   end_note?: string; returns?: boolean;                           // miejsce powrotu (trasa powrotna): uwaga o lokalizacji i czy ranking liczy powrót
 }
 export interface SimMapData {
-  stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];
+  stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string; step?: string }[];     // step = numer kroku (ten sam co w tabeli „krok po kroku”)
   legs: [number, number][][]; straight_legs: number[]; error: string; notes: string[];
   leg_info?: { from: string; from_kind: string; to: string; to_kind: string; km: number; h: number }[];          // dymek odcinka po najechaniu
 }
@@ -84,7 +84,7 @@ export interface OwnedRow {
   ldm: number | null; weight: number | null; price: number | null; date: string; unload_date: string;
 }
 /** Ręcznie zmieniony wariant: bierze udział w rankingu po „Ponów obliczenia”. */
-export interface ManualVariant { kind: "ltl" | "ftl"; ids: string[] }
+export interface ManualVariant { kind: "ltl" | "ftl"; ids: string[]; stops?: { kind: string; order_id: string }[] }          // stops = ręcznie ułożona kolejność przystanków (przeciąganie w „Przebiegu krok po kroku”)
 /** Punkt pośredni trasy wariantu (przeciągnięcie linii na mapie). */
 export interface Via { id: number; leg: number; lat: number; lon: number }
 /** Stan roboczy zapisywany na serwerze (per format): przeżywa odświeżenie, nową kartę i inne urządzenie. */
@@ -93,7 +93,8 @@ export interface Workspace {
   points: PointRow[]; startManual: boolean; startAt: string; rev?: string;
   owned: OwnedRow[];                       // zlecenia posiadane
   fixed: string[];                         // przypięte zlecenia (zaznaczone 📌)
-  fixedApplied: string[];                  // przypięte zlecenia użyte w ostatnim wyszukiwaniu (zmiana wchodzi po „Ponów obliczenia”)
+  fixedApplied: string[];                  // przypięte zlecenia użyte w ostatnim wyszukiwaniu (status „Fix” wchodzi od razu; po „Ponów obliczenia” także stare zaznaczenia)
+  checked?: string[];                      // zlecenia ze statusem „Sprawdzone” (wygrywają przy duplikacie, ranking pokazuje, ile ich jest w wariancie)
   manual: ManualVariant[];                 // ręcznie zmienione warianty
   vias: Record<string, Via[]>;             // punkty pośrednie wybranego wariantu: klucz = rodzaj + klucz wariantu
   returnTo: Origin | null;                 // miejsce powrotu po ostatnim rozładunku (trasa powrotna); null = bez powrotu
@@ -117,7 +118,7 @@ export interface VariantDetail {
   schedule: { feasible: boolean; max_late_h: number; total_h: number; start: string; end: string; wait_h: number; rest_h: number; auto_start: boolean; windows: boolean };
   late: string[]; crossings: Crossing[]; fees: { channel: number; alpine: number };
   estimated_in: string[]; estimated_revenue: number;
-  steps: Record<string, string | number | null>[]; orders_table: Record<string, string | number | null>[]; flags: Record<string, string[]>; mandatory: string[];
+  steps: Record<string, string | number | null>[]; steps_meta?: { kind: SimStop["kind"]; order_id: string }[]; orders_table: Record<string, string | number | null>[]; flags: Record<string, string[]>; mandatory: string[];
 }
 export interface SavedRanking { name: string; n_rows: number; created_at: string; updated_at: string; note: string }
 export interface PostalCheck {

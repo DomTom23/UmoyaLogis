@@ -62,6 +62,7 @@ class AnalyzeBody(BaseModel):
     orders: list[dict] = Field(max_length=MAX_ORDERS)
     online: bool = True
     removed: list[str] = Field([], max_length=MAX_ORDERS)
+    prefer: list[str] = Field([], max_length=MAX_ORDERS)       # numery zleceń ze statusem „Sprawdzone” / „Fix”: wygrywają przy duplikacie
     progress_id: str | None = Field(None, max_length=64)       # identyfikator z przeglądarki: pod nim odpytuje się postęp (``GET /api/sim/progress/{id}``)
     fresh: bool = False                                        # policz od nowa, nawet gdy serwer pamięta wynik dla tych samych danych (ponowne ustalanie położenia kodów)
 
@@ -92,6 +93,17 @@ class EditVariantBody(BaseModel):
     kind: str = Field(pattern="^(ltl|ftl)$")
     key: str = Field(max_length=4000)
     ids: list[str] = Field(max_length=100)
+
+
+class StopRef(BaseModel):
+    kind: str = Field(pattern="^[SLUWR]$")
+    order_id: str = Field(max_length=64)
+
+
+class ReorderBody(BaseModel):
+    kind: str = Field(pattern="^(ltl|ftl)$")
+    key: str = Field(max_length=4000)
+    stops: list[StopRef] = Field(max_length=200)           # przystanki wariantu w nowej kolejności
 
 
 class PostalBody(BaseModel):
@@ -213,7 +225,7 @@ def make_router(auth, get_store) -> APIRouter:
 
     @router.post("/analyze")
     def analyze(b: AnalyzeBody, user: dict | None = Depends(auth)):
-        return fast_json(sim().analyze(fmt_of(b.format, user), b.orders, b.online, b.removed, b.progress_id, b.fresh))
+        return fast_json(sim().analyze(fmt_of(b.format, user), b.orders, b.online, b.removed, b.progress_id, b.fresh, b.prefer))
 
 
     @router.post("/search")
@@ -237,6 +249,14 @@ def make_router(auth, get_store) -> APIRouter:
     def edit_variant(aid: str, b: EditVariantBody):
         try:
             return fast_json(sim().edit_variant(aid, b.kind, b.key, b.ids))
+        except AnalysisGone as e:
+            gone(e)
+
+    @router.post("/analysis/{aid}/variant/order")
+    def reorder_variant(aid: str, b: ReorderBody):
+        """Ręczna kolejność przystanków wariantu (przeciąganie w „Przebiegu krok po kroku”)."""
+        try:
+            return fast_json(sim().reorder_variant(aid, b.kind, b.key, [{"kind": x.kind, "order_id": x.order_id} for x in b.stops]))
         except AnalysisGone as e:
             gone(e)
 

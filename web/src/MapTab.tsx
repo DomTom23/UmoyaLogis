@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import L from "leaflet";
 import { CircleMarker, MapContainer, Polyline, TileLayer, Tooltip, useMap } from "react-leaflet";
+import { CtrlWheelZoom } from "./CtrlWheelZoom";
 import "leaflet/dist/leaflet.css";
 import { api } from "./api";
 import type { RouteSheet } from "./types";
@@ -40,6 +41,7 @@ export function MapTab({ routes, fmt, selectedId, onSelect, onEdit }: {
       {routes.length === 0 && <div className="empty">Brak tras do pokazania na mapie.</div>}
       {q.isLoading && <div className="small muted pad">Wyznaczanie trasy…</div>}
       <MapContainer center={[50, 10]} zoom={5} className="map" scrollWheelZoom zoomAnimation={false} fadeAnimation={false} markerZoomAnimation={false}>
+          <CtrlWheelZoom />
         <TileLayer attribution="&copy; OpenStreetMap" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
         {r && d && (
           <span key={r.route_id}>

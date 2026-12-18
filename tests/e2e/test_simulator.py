@@ -197,7 +197,7 @@ def test_simulator_tables_history_points_fx_and_ghosts(make_stack, page):
     page.get_by_role("tab", name=re.compile("3 · Warianty")).click()
     page.wait_for_selector(".ranking tbody tr", timeout=60000)
     page.get_by_text("Start pojazdu i punkty dodatkowe").click()
-    page.get_by_role("button", name="Dodaj punkt").click()
+    page.get_by_role("button", name="Dodaj punkt", exact=True).click()
     page.get_by_label("Kod punktu 1").fill("00-001")
     page.get_by_role("button", name="Zastosuj punkty").click()
     page.wait_for_selector(".ranking tbody tr", timeout=60000)

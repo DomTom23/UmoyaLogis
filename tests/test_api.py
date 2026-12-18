@@ -1542,6 +1542,87 @@ def test_sim_variant_edit_pins_manual_owned_detail_and_postal_check(sim_client):
     assert c.delete("/api/sim/rankings/Tydzień 50").json()["rankings"] == []
 
 
+def test_sim_steps_can_be_reordered_by_hand_and_numbering_matches_the_map(sim_client):
+    """„Przebieg krok po kroku”: numery kroków = numery pinezek na mapie (S, 1, 2, ... także z punktem dodatkowym i powrotem), a kolejność przystanków można zmienić ręcznie
+    (przeciąganie): ten sam skład i klucz wariantu, nowa trasa; odmowa dla rozładunku przed załadunkiem, przekroczonego limitu naczepy, ruszonego startu i nieaktualnej listy."""
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False}})
+    an = c.post("/api/sim/analyze", json={"orders": _sim_rows3(), "online": False}).json()
+    aid = an["analysis_id"]
+    pt = {"country": "DE", "postal": "20095", "desc": "po drodze"}
+    base = {"analysis_id": aid, "origin": {"country": "PL", "postal": "00-001"}, "points": [pt], "end": {"country": "PL", "postal": "00-001"}}
+    res = c.post("/api/sim/search", json=base).json()
+    assert res["ltl"]["variants"]
+    key = next(v["key"] for v in res["ltl"]["variants"] if len(v["order_ids"]) >= 2)
+    d = c.post(f"/api/sim/analysis/{aid}/detail", json={"kind": "ltl", "key": key}).json()
+    stops = d["map"]["stops"]
+    labels = [x["step"] for x in stops]
+    assert labels[0] == "S" and labels[-1] == "R" and labels[1:-1] == [str(i) for i in range(1, len(stops) - 1)]     # S, 1, 2, 3... R: bez dziur (punkt dodatkowy też ma numer)
+    assert any(x["kind"] == "W" for x in stops)
+    assert [r["Krok"] for r in d["steps"]] == labels and len(d["steps_meta"]) == len(d["steps"])
+    assert [(m["kind"], m["order_id"]) for m in d["steps_meta"]] == [(x["kind"], x["order_id"]) for x in stops]
+
+    cur = [{"kind": x["kind"], "order_id": x["order_id"]} for x in stops]
+    ok_order = c.post(f"/api/sim/analysis/{aid}/variant/order", json={"kind": "ltl", "key": key, "stops": cur}).json()
+    assert ok_order["key"] == key and ok_order["stops"] == cur and "error" not in ok_order
+
+    # zamiana dwóch sąsiednich załadunków (jeśli się da) zmienia kolejność w odpowiedzi i w szczegółach, a klucz zostaje
+    loads = [i for i, x in enumerate(cur) if x["kind"] == "L"]
+    swapped = None
+    for i in range(len(cur) - 1):
+        a, b = cur[i], cur[i + 1]
+        if a["kind"] == "L" and b["kind"] == "L":
+            swapped = cur[:i] + [b, a] + cur[i + 2:]
+            break
+    assert swapped is not None and loads
+    sw = c.post(f"/api/sim/analysis/{aid}/variant/order", json={"kind": "ltl", "key": key, "stops": swapped}).json()
+    assert "error" not in sw and sw["stops"] == swapped and sw["key"] == key
+    assert [v for v in sw["ranking"]["variants"] + sw["ranking"]["more"] if v["key"] == key][0]["manual"] is True
+    d2 = c.post(f"/api/sim/analysis/{aid}/detail", json={"kind": "ltl", "key": key}).json()
+    assert [(m["kind"], m["order_id"]) for m in d2["steps_meta"]] == [(x["kind"], x["order_id"]) for x in swapped]
+    assert [r["Krok"] for r in d2["steps"]] == labels                                             # numery nadal rosną po kolei, zmienia się tylko, co pod nimi stoi
+
+    # odmowy
+    first_u = next(i for i, x in enumerate(cur) if x["kind"] == "U")
+    uid = cur[first_u]["order_id"]
+    li = next(i for i, x in enumerate(cur) if x["kind"] == "L" and x["order_id"] == uid)
+    bad = cur[:]
+    bad[li], bad[first_u] = bad[first_u], bad[li]                                                 # rozładunek przed załadunkiem
+    assert "rozładunek" in c.post(f"/api/sim/analysis/{aid}/variant/order", json={"kind": "ltl", "key": key, "stops": bad}).json()["error"]
+    assert "Start" in c.post(f"/api/sim/analysis/{aid}/variant/order", json={"kind": "ltl", "key": key, "stops": cur[1:] + cur[:1]}).json()["error"]
+    assert "Powrót" in c.post(f"/api/sim/analysis/{aid}/variant/order", json={"kind": "ltl", "key": key, "stops": cur[:1] + cur[-1:] + cur[1:-1]}).json()["error"]
+    assert "nie pasuje" in c.post(f"/api/sim/analysis/{aid}/variant/order", json={"kind": "ltl", "key": key, "stops": cur[:-1]}).json()["error"]
+    assert c.post(f"/api/sim/analysis/{aid}/variant/order", json={"kind": "ltl", "key": "nie-ma", "stops": cur}).status_code == 410
+
+    # ręczna kolejność przeżywa „Ponów obliczenia” (klucz zapytania niesie ``stops``)
+    again = c.post("/api/sim/search", json={**base, "manual": [{"kind": "ltl", "ids": list(sw["ids"]), "stops": swapped}]}).json()
+    mine = [v for v in again["ltl"]["variants"] + again["ltl"]["more"] if v["key"] == key]
+    assert len(mine) == 1 and mine[0]["manual"] is True
+    d3 = c.post(f"/api/sim/analysis/{aid}/detail", json={"kind": "ltl", "key": key}).json()
+    assert [(m["kind"], m["order_id"]) for m in d3["steps_meta"]] == [(x["kind"], x["order_id"]) for x in swapped]
+
+
+def test_order_status_checked_keeps_the_marked_offer_when_the_same_load_is_on_both_exchanges(sim_client):
+    """Status „Sprawdzone” / „Fix” (``prefer`` w analizie): ta sama oferta na Timocom i Trans.eu - bez statusu zostaje Timocom, ze statusem na Trans.eu zostaje Trans.eu;
+    zmiana statusu daje nową analizę (inny wynik), a ten sam zestaw statusów - wynik z pamięci serwera."""
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False}})
+    a1 = _sim_rows()[0]
+    twin = {**a1, "id": "T9", "source": "Trans.eu", "client": "Alfa (Trans.eu)"}
+    rows = [a1, twin, _sim_rows()[1]]
+    plain = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    by = {o["id"]: o for o in plain["orders"]}
+    assert by["A1"]["exclusion"] == "" and "duplikat A1" in by["T9"]["exclusion"] and "prefer" not in by["A1"]
+    marked = c.post("/api/sim/analyze", json={"orders": rows, "online": False, "prefer": ["T9"]}).json()
+    by2 = {o["id"]: o for o in marked["orders"]}
+    assert by2["T9"]["exclusion"] == "" and "duplikat T9" in by2["A1"]["exclusion"]
+    assert marked["analysis_id"] != plain["analysis_id"] and marked["summary"]["used"] == plain["summary"]["used"]
+    again = c.post("/api/sim/analyze", json={"orders": rows, "online": False, "prefer": ["T9"]}).json()
+    assert again["analysis_id"] != marked["analysis_id"] and {o["id"]: o["exclusion"] for o in again["orders"]} == {o["id"]: o["exclusion"] for o in marked["orders"]}
+    none = c.post("/api/sim/analyze", json={"orders": rows, "online": False, "prefer": ["B2"]}).json()           # status zlecenia bez duplikatu nic nie zmienia
+    assert {o["id"]: o["exclusion"] for o in none["orders"]} == {o["id"]: o["exclusion"] for o in plain["orders"]}
+
+
 def test_variant_goes_from_the_calculator_to_the_simulator_and_returns(sim_client):
     """Kalkulator -> Symulator: zlecenia wariantu jako obowiązkowe zlecenia posiadane (start, data, punkty), a po drugiej stronie trasa powrotna od końca wariantu
     z miejscem powrotu (baza auta) liczonym w kosztach każdego wariantu."""
