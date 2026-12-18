@@ -7,14 +7,14 @@ z giełdy muszą mieć załadunek w limicie dni od niej (jak między zleceniami)
 """
 from __future__ import annotations
 
+import json
 from typing import Callable, Iterable, Optional
 
 import pandas as pd
 
+from .cargo import CargoRules, effective_ldm
 from .geo import ROAD_FACTOR, haversine_km
 from .optimizer import Stop
-
-MAX_LDM, MAX_T = 13.6, 24.0
 
 
 def _f(x) -> Optional[float]:
@@ -43,10 +43,13 @@ def _s(x) -> str:
     return "" if x is None or (isinstance(x, float) and x != x) else str(x).strip()
 
 
-def build_extra_points(rows: Iterable[dict], geocode: Callable[[str, str], tuple]
+def build_extra_points(rows: Iterable[dict], geocode: Callable[[str, str], tuple], rules: CargoRules | None = None
                        ) -> tuple[list[Stop], pd.DataFrame, list[str]]:
     """rows: country, postal, desc, ldm, weight, price, date, drop_country, drop_postal, drop_desc.
-    geocode(country, postal) -> (lat, lon, źródło). Zwraca (przystanki bez ładunku, własne zlecenia, uwagi)."""
+    geocode(country, postal) -> (lat, lon, źródło). ``rules`` = reguły ładunku (przelicznik t/LDM i limity zestawu; domyślne z ``cargo``).
+    Zwraca (przystanki bez ładunku, własne zlecenia, uwagi)."""
+    rules = rules or CargoRules()
+    max_ldm, max_t, tpl = rules.max_ldm, rules.max_weight_t, rules.t_per_ldm or 0.0
     stops, own, notes, n = [], [], [], 0
     for r in rows:
         postal = _s(r.get("postal"))
@@ -71,11 +74,15 @@ def build_extra_points(rows: Iterable[dict], geocode: Callable[[str, str], tuple
                          "punkt zostaje zwykłym przystankiem.")
             has_cargo = False
         if has_cargo:
-            ldm = ldm if ldm is not None else min(MAX_LDM, wt / MAX_T * MAX_LDM)
-            wt = wt if wt is not None else ldm / MAX_LDM * MAX_T
-            if ldm > MAX_LDM + 1e-9 or wt > MAX_T + 1e-9:
+            if tpl > 0:                                       # 1 LDM = tpl t: brakującą wartość uzupełnia przelicznik, a waga większa niż wynika z LDM podnosi LDM
+                ldm = min(max_ldm, wt / tpl) if ldm is None else effective_ldm(ldm, wt, tpl)
+                wt = wt if wt is not None else ldm * tpl
+            else:
+                ldm = ldm if ldm is not None else min(max_ldm, wt / max_t * max_ldm)
+                wt = wt if wt is not None else ldm / max_ldm * max_t
+            if ldm > max_ldm + 1e-9 or wt > max_t + 1e-9:
                 notes.append(f"Punkt {tag}: ładunek ({ldm:g} LDM, {wt:g} t) nie mieści się na naczepie "
-                             f"({MAX_LDM:g} LDM / {MAX_T:g} t) - pominięto, punkt zostaje zwykłym przystankiem.")
+                             f"({max_ldm:g} LDM / {max_t:g} t) - pominięto, punkt zostaje zwykłym przystankiem.")
                 has_cargo = False
         if not has_cargo:
             stops.append(Stop(order_id=tag, kind="W", country=country, postal=postal, city=desc,
@@ -104,3 +111,90 @@ def build_extra_points(rows: Iterable[dict], geocode: Callable[[str, str], tuple
             "price_kind": "własny", "price_note": "własne dane z punktu dodatkowego", "exclusion": "",
         })
     return stops, pd.DataFrame(own), notes
+
+
+def build_owned_orders(rows: Iterable[dict], geocode: Callable[[str, str], tuple], rules: CargoRules | None = None) -> tuple[pd.DataFrame, list[str]]:
+    """**Punkty posiadane**: zlecenia, które już mamy (przyjęte, załadowane albo umówione) - jadą w KAŻDYM wariancie jako obowiązkowe, a kolejne zlecenia z giełdy
+    są dobierane wokół nich (limit naczepy liczy się razem z nimi). Wiersz: ``client``, ``country``/``postal``/``city`` (załadunek), ``drop_country``/``drop_postal``/
+    ``drop_city`` (rozładunek), ``ldm`` i/lub ``weight`` (oba puste = cała naczepa: 13,6 LDM / 24 t), ``price`` (puste = 0), ``date`` (załadunek), ``unload_date``.
+    Numery ``O1``, ``O2``…; to samo zlecenie własne co w punkcie dodatkowym z ładunkiem (ta sama obsługa w optymalizatorze: ``forced_ids``), ale z pełnym opisem.
+    Zwraca (tabela zleceń, uwagi); wiersz bez kodu załadunku albo rozładunku jest pomijany z uwagą."""
+    from .parsers import FULL_TRUCK_LDM, FULL_TRUCK_TONS
+    rules = rules or CargoRules()
+    max_ldm, max_t, tpl = rules.max_ldm, rules.max_weight_t, rules.t_per_ldm or 0.0
+    own, notes, n = [], [], 0
+    for r in rows:
+        postal, drop_postal = _s(r.get("postal")), _s(r.get("drop_postal"))
+        if not postal and not drop_postal and not _s(r.get("client")):
+            continue                                                  # pusty wiersz edytora
+        n += 1
+        tag = f"O{n}"
+        country = (_s(r.get("country")) or "PL").upper()
+        dc = (_s(r.get("drop_country")) or country).upper()
+        if not postal or not drop_postal:
+            notes.append(f"Zlecenie posiadane {tag}: podaj kod pocztowy załadunku i rozładunku - wiersz pominięto.")
+            n -= 1
+            continue
+        if len(country) != 2 or len(dc) != 2:
+            notes.append(f"Zlecenie posiadane {tag}: podaj dwuliterowe kody krajów - wiersz pominięto.")
+            n -= 1
+            continue
+        ldm, wt, price = _f(r.get("ldm")), _f(r.get("weight")), _f(r.get("price"))
+        if ldm is None and wt is None:
+            ldm, wt = FULL_TRUCK_LDM, FULL_TRUCK_TONS
+        elif tpl > 0:
+            ldm = min(max_ldm, wt / tpl) if ldm is None else effective_ldm(ldm, wt, tpl)
+            wt = wt if wt is not None else ldm * tpl
+        else:
+            ldm = ldm if ldm is not None else min(max_ldm, wt / max_t * max_ldm)
+            wt = wt if wt is not None else ldm / max_ldm * max_t
+        if ldm > max_ldm + 1e-9 or wt > max_t + 1e-9:
+            notes.append(f"Zlecenie posiadane {tag}: ładunek ({ldm:g} LDM, {wt:g} t) nie mieści się na naczepie ({max_ldm:g} LDM / {max_t:g} t) - pominięto.")
+            n -= 1
+            continue
+        lat, lon, src = geocode(country, postal)
+        dlat, dlon, dsrc = geocode(dc, drop_postal)
+        for label, code_src, c, p in (("załadunek", src, country, postal), ("rozładunek", dsrc, dc, drop_postal)):
+            if code_src == "kraj":
+                notes.append(f"Zlecenie posiadane {tag}, {label} ({c} {p}): nie udało się zlokalizować kodu - użyto środka kraju.")
+        client = _s(r.get("client")) or f"posiadane {tag}"
+        km = float(haversine_km(lat, lon, dlat, dlon)) * ROAD_FACTOR
+        own.append({
+            "id": tag, "source": "Posiadane", "start_country": country, "start_postal": postal, "start_city": _s(r.get("city")),
+            "end_country": dc, "end_postal": drop_postal, "end_city": _s(r.get("drop_city")),
+            "load_date": _date(r.get("date")), "unload_date": _date(r.get("unload_date")), "weight_t": round(wt, 2), "ldm": round(ldm, 2),
+            "distance_km": None, "price_eur": price if price is not None else 0.0,
+            "client": client, "load_type": "LTL", "vehicles": "", "body": "",
+            "extras": "", "description": "", "status": "Posiadane zlecenie",
+            "defaults_used": "posiadane zlecenie" + ("" if price is not None else ", bez ceny"),
+            "start_lat": float(lat), "start_lon": float(lon), "end_lat": float(dlat), "end_lon": float(dlon),
+            "distance_est_km": round(km), "price_used_eur": price if price is not None else 0.0,
+            "price_kind": "własny", "price_note": "posiadane zlecenie (wpisane ręcznie)", "exclusion": "",
+        })
+    return pd.DataFrame(own), notes
+
+
+# ---- tabele edytorów punktów (Streamlit): stałe typy kolumn, pusta tabela albo odtworzona z zapisanych wierszy
+POINT_COLS = {"Kraj": str, "Kod pocztowy": str, "Opis": str, "Ładunek LDM": float, "Ładunek (t)": float, "Cena (EUR)": float, "Data odbioru": "date",
+           "Zrzut: kraj": str, "Zrzut: kod": str, "Zrzut: opis": str}
+OWNED_ORDER_COLS = {"Zleceniodawca": str, "Kraj zał.": str, "Kod zał.": str, "Miejscowość zał.": str, "Kraj rozł.": str, "Kod rozł.": str, "Miejscowość rozł.": str,
+              "LDM": float, "Waga (t)": float, "Cena (EUR)": float, "Data zał.": "date", "Data rozł.": "date"}
+
+
+def editor_frame(cols: dict, records=None) -> pd.DataFrame:
+    """Tabela edytora o stałych typach kolumn (pusta albo z zapisanych wierszy)."""
+    df = pd.DataFrame(records or [], columns=list(cols))
+    for c, t in cols.items():
+        if t == "date":
+            df[c] = pd.to_datetime(df[c], errors="coerce")
+        elif t is float:
+            df[c] = pd.to_numeric(df[c], errors="coerce").astype(float)
+        else:
+            df[c] = df[c].where(df[c].notna(), "").astype(str) if len(df) else pd.Series(dtype=str)
+    return df
+
+
+def editor_records(df) -> list:
+    if df is None or len(df) == 0:
+        return []
+    return json.loads(df.to_json(orient="records", date_format="iso", force_ascii=False))

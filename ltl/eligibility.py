@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+FTL_MIN_LDM = 11.9          # zlecenie powyżej tylu LDM to FTL (cały pojazd), niezależnie od typu podanego w ofercie
+
 DEFAULT_BODIES = ("firanka", "standard", "mega")
 ALL_BODIES = ("firanka", "standard", "mega", "jumbo", "plandeka", "chłodnia", "izoterma", "skrzynia",
               "sztywna zabudowa", "walkingfloor", "coilmulde", "platforma", "niskopodwoziowy", "inne")
@@ -20,6 +22,13 @@ class FleetProfile:
     exclude_cabotage: bool = True                # kabotaż: załadunek i rozładunek w tym samym kraju
 
 
+def is_ftl(df: pd.DataFrame) -> pd.Series:
+    """FTL = typ „FTL" z oferty albo więcej niż ``FTL_MIN_LDM`` LDM (brak LDM nie czyni zlecenia FTL)."""
+    ldm = pd.to_numeric(df["ldm"], errors="coerce") if "ldm" in df.columns else pd.Series(float("nan"), index=df.index)
+    typ = df["load_type"].fillna("").astype(str).str.strip().str.upper() if "load_type" in df.columns else pd.Series("", index=df.index)
+    return (typ == "FTL") | (ldm > FTL_MIN_LDM)
+
+
 def _body_ok(body: str, accepted: tuple) -> bool:
     toks = [t.split("(")[0].strip().lower() for t in body.split(",") if t.strip()]
     return not toks or any(t in accepted for t in toks)
@@ -28,7 +37,8 @@ def _body_ok(body: str, accepted: tuple) -> bool:
 def check_eligibility(df: pd.DataFrame, fleet: FleetProfile) -> pd.Series:
     """Powód wykluczenia dla każdej oferty ('' = nadaje się)."""
     reasons = []
-    for r in df.itertuples():
+    ftl = is_ftl(df)
+    for r, r_ftl in zip(df.itertuples(), ftl):
         why = []
         if getattr(r, "status", "") == "Za duże dla naczepy":
             why.append("za duże dla naczepy")
@@ -46,7 +56,7 @@ def check_eligibility(df: pd.DataFrame, fleet: FleetProfile) -> pd.Series:
         if fleet.exclude_cabotage and getattr(r, "start_country", "") and \
                 getattr(r, "start_country", "") == getattr(r, "end_country", None):
             why.append("kabotaż (ten sam kraj)")
-        if not fleet.allow_ftl and (getattr(r, "load_type", "") or "") == "FTL":
+        if not fleet.allow_ftl and r_ftl:
             why.append("FTL")
         reasons.append(", ".join(why))
     return pd.Series(reasons, index=df.index)

@@ -1,0 +1,252 @@
+Tovar-Log sp. z o.o.
+4,9
+08.12 +22
+PL
+00-002 
+Warszawa
+08.12 +23
+PL
+81-364 
+Gdynia
+373
+-
+1/1
+11,25
+27,60
+Niskopodwoziówka, Autotransporter, Platforma, Naczepa niskopodwoziowa semi
+-
+Nie
+Tovar-Log sp. z o.o.
+4,9
+08.12 +22
+PL
+00-002 
+Warszawa
+08.12 +23
+PL
+81-364 
+Gdynia
+373
+-
+1/1
+11,25
+27,60
+Niskopodwoziówka, Autotransporter, Platforma, Naczepa niskopodwoziowa semi
+-
+Nie
+OptiQ Transport sp. z o.o.
+5,0
+14.12 +3
+PL
+00-002 
+Warszawa
+15.12 +3
+DE
+01587 
+Riesa
+661
+-
+1/1
+13,60
+22,00
+Plandeka, Firanka (Tautliner), Mega
+-
+Nie
+Liner J. Krywko sp.k.
+5,0
+15.12 +1
+PL
+00-002 
+Warszawa
+16.12 +2
+GB
+PE34 3AB 
+King's Lynn
+1776
+-
+1/1
+6,20
+1,00
+Plandeka, Firanka (Tautliner), Mega
+-
+Nie
+"Log-Way-Solution" sp. z o.o.
+5,0
+14.12 +4
+PL
+00-002 
+Warszawa
+15.12 +6
+DE
+29439 
+Lüchow
+816
+1500,00 EUR
+1/1
+13,60
+24,00
+Plandeka, Firanka (Tautliner)
+-
+Nie
+CARGO LOGISTIC SOLUTION sp. z o.o.
+5,0
+15.12 +3
+PL
+00-002 
+Warszawa (Śródmieście)
+22.12 +3
+ES
+33001 
+Oviedo
+2786
+-
+1/1
+6,00
+1,50
+Plandeka, Chłodnia, Firanka (Tautliner), Skrzynia
+-
+Nie
+YCL sp. z o.o.
+5,0
+15.12 +1
+PL
+00-002 
+Warszawa
+18.12
+CH
+8001 
+Zürich
+1348
+2200,00 EUR
+1/1
+7,00
+7,00
+Plandeka, Firanka (Tautliner)
+Lokalizacja GPS
+Nie
+YCL sp. z o.o.
+5,0
+15.12 +1
+PL
+00-002 
+Warszawa
+18.12
+CH
+8001 
+Zürich
+1348
+2200,00 EUR
+1/1
+7,00
+7,00
+Plandeka, Firanka (Tautliner)
+Lokalizacja GPS
+Nie
+"Grupa Transportowa" sp. z o.o.
+ – 
+16.12 +2
+PL
+00-002 
+Warszawa
+17.12 +4
+RO
+100028 
+Ploieşti
+1366
+-
+1/1
+13,60
+15,00
+Chłodnia
+-
+Nie
+Asstra Polska sp. z o.o.
+5,0
+16.12 +1
+PL
+00-002 
+Warszawa
+18.12 +3
+SE
+400 10 
+Göteborg
+1309
+-
+1/1
+13,00
+15,00
+Plandeka, Chłodnia, Firanka (Tautliner), Skrzynia, Mega
+-
+Nie
+Map-Log Kft
+ – 
+16.12 +2
+PL
+00-477 
+Warszawa (Śródmieście)
+17.12 +8
+HU
+2151 
+Fót
+817
+120,00 EUR
+1/1
+0,50
+0,04
+Plandeka, Skrzynia
+-
+Nie
+Villart Logistic SL
+4,7
+16.12 +2
+PL
+00-510 
+Warszawa (Śródmieście)
+21.12 +3
+FR
+74100 
+Annemasse
+1627
+3000,00 EUR
+1/1
+13,60
+24,00
+Plandeka, Chłodnia, Firanka (Tautliner), Skrzynia, Mega
+-
+Nie
+UAB "Magnus Logistics"
+5,0
+31.12
+PL
+00-647 
+Warsaw
+05.01
+BG
+1000 
+Sofia
+1546
+-
+1/1
+13,60
+10,00
+Chłodnia
+-
+Nie
+UAB "Magnus Logistics"
+5,0
+16.12 +2
+PL
+00-647 
+Varšuva
+16.12 +2
+HU
+1239 
+Budapest
+871
+-
+1/1
+13,60
+15,00
+Chłodnia
+-
+Nie
