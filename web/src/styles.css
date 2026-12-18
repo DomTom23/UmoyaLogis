@@ -697,3 +697,31 @@ h1 { font-size: 24px; font-weight: 650; letter-spacing: -.01em; } .page-head { m
 .badge.checked { background: #e8f6ec; color: #1c6b36; border: 1px solid #7cc592; }
 tr.st-checked > td:first-child, tr.st-fix > td:first-child { box-shadow: inset 3px 0 0 #7cc592; }
 tr.st-fix > td:first-child { box-shadow: inset 3px 0 0 #4a78d6; }
+
+/* ---- układ ekranu wariantów: moduły ustawione w atrapie „Układ rankingu wariantów” ----
+   Kolejność: baner, ranking (10 kolumn), rząd [Ponów obliczenia | Zafixowane | Zapisane rankingi], usunięte, szczegóły (nagłówek, mapa 7/12 obok wskaźników, trasy i ostrzeżeń 5/12,
+   krok po kroku, edycja zleceń, zlecenia - zwinięte), na końcu start i punkty dodatkowe (zwinięte). Poniżej 1280 px moduły układają się jeden pod drugim. */
+.vs-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--space, 12px); align-items: start; }
+.vs-row > * { margin: 0; min-width: 0; }
+.vs-row .recompute-row { flex-direction: column; align-items: flex-start; gap: 8px; height: 100%; }
+.vs-row .recompute-row .alert { flex: none; min-width: 0; width: 100%; }
+.vs-row .fixed-panel { height: 100%; }
+.vd { display: grid; gap: var(--space, 12px); min-width: 0; }
+.vd > * { min-width: 0; }
+.vmod { margin: 0; }
+.vm-head { padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.vm-head h4 { margin: 0; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.vm-body { padding: 12px 16px 14px; min-width: 0; }
+.vmod-fold > summary { cursor: pointer; padding: 10px 16px; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.vmod-fold[open] > summary { border-bottom: 1px solid var(--line); }
+.vd-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space, 12px); align-items: start; }
+.vd-side { display: grid; gap: var(--space, 12px); min-width: 0; }
+.vd-map .sim-map { height: 420px; min-height: 420px; }
+.vd .sim-cards { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
+.vd-head .remove-box { padding: 0 16px 12px; }
+.vd-head > .card-head { border-radius: var(--radius) var(--radius) 0 0; }
+@media (min-width: 1280px) {
+  .vd-top { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+  .vd-map .sim-map { height: 500px; min-height: 500px; }
+}
+.vd .variant-editor { margin-top: 0; border-top: 0; padding-top: 0; }

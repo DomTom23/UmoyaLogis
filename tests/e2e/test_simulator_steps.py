@@ -101,8 +101,8 @@ def test_step_table_edits_orders_and_is_shared_with_the_other_tables(make_stack,
     assert poll(lambda: (lambda r: r.get("client") == "Z kroku" and r.get("ldm") == 1.5)(
         next((r for r in s.api("/api/sim/workspace").get("base", []) if r["id"] == oid), {})), timeout=20)
     # ta sama zmiana jest w tabeli zleceń wariantu (jedna baza zleceń)
-    page.get_by_role("tab", name="Zlecenia w wariancie").click()
-    assert page.get_by_label(f"Zleceniodawca {oid}").input_value() == "Z kroku"
+    page.locator("[data-mod=zlecenia] > summary").click()
+    assert page.locator("[data-mod=zlecenia]").get_by_label(f"Zleceniodawca {oid}").input_value() == "Z kroku"
 
 
 def test_map_zooms_only_with_ctrl_and_wheel_otherwise_scrolls_the_page(make_stack, page):

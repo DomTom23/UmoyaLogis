@@ -27,6 +27,7 @@ def test_map_pins_are_numbered_on_top_and_route_shows_info_on_hover(make_stack, 
     page.goto(s.api_url + "/symulator")
     load_example(page)
     open_best_variant(page)
+    page.wait_for_timeout(1000)                                                              # pinezki są przerysowywane, gdy dojdą szare trasy pozostałych wariantów
     pins = page.locator(".pin")
     assert pins.count() >= 2
     texts = [p.inner_text() for p in pins.all()]
@@ -52,7 +53,7 @@ def test_variant_panel_tables_allow_editing_orders(make_stack, page):
     page.goto(s.api_url + "/symulator")
     load_example(page)
     open_best_variant(page)
-    # domyślna zakładka „Przebieg krok po kroku” ma tabelę „Zlecenia w wariancie - edycja” z edytowalnymi komórkami
+    # moduł „Zlecenia w wariancie - edycja” (pod krokami trasy) ma tabelę „Zlecenia w wariancie - edycja” z edytowalnymi komórkami
     first = page.locator(".variant-editor tbody tr").first
     oid = first.locator("td.strong").inner_text().strip()
     client = page.get_by_label(f"Zleceniodawca {oid}")
@@ -72,6 +73,7 @@ def test_variant_panel_tables_allow_editing_orders(make_stack, page):
     pop.get_by_role("button", name="Zapisz").click()
     assert poll(lambda: next((r for r in s.api("/api/sim/workspace").get("base", []) if r["id"] == oid), {}).get("start_city") == "Testowo", timeout=20)
     # druga zakładka („Zlecenia w wariancie”) też edytuje te same wartości
-    page.get_by_role("tab", name="Zlecenia w wariancie").click()
-    assert page.get_by_label(f"Zleceniodawca {oid}").input_value() == "Nowy z panelu"
-    assert page.get_by_role("button", name=re.compile(f"Zmień: Rozładunek {oid}")).count() == 1
+    page.locator("[data-mod=zlecenia] > summary").click()
+    orders = page.locator("[data-mod=zlecenia]")                                            # te same pola są też w module edycji, więc zakres: moduł „Zlecenia w wariancie”
+    assert orders.get_by_label(f"Zleceniodawca {oid}").input_value() == "Nowy z panelu"
+    assert orders.get_by_role("button", name=re.compile(f"Zmień: Rozładunek {oid}")).count() == 1

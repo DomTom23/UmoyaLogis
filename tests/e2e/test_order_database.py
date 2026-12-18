@@ -38,7 +38,7 @@ def test_table_edits_in_the_simulator_are_saved_in_the_order_database(make_stack
     page.wait_for_selector(".ranking tbody tr", timeout=60000)
     page.locator(".ranking tbody tr").first.click()
     page.wait_for_selector(".sim-detail .leaflet-container")
-    page.get_by_role("tab", name="Zlecenia w wariancie").click()
+    page.locator("[data-mod=zlecenia] > summary").click()
     edit = page.locator(".orders-tab tbody tr input[aria-label^='Waga']").first
     oid = edit.get_attribute("aria-label").split()[-1]
     uid2 = _uid(s, oid)

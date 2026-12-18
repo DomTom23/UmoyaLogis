@@ -7,6 +7,7 @@ import { PlaceEditor } from "../PlaceEditor";
 import { NumCell, TextCell } from "./cells";
 import type { ViaEvent } from "../viaDrag";
 import { FIXED_LABEL, fixedState } from "./fixed";
+import { Mod } from "./Mod";
 import { STATUS_HELP, StatusSelect, statusOf, type OrderStatus } from "./status";
 import type { SimOrder, SimStop, SimVariant, Via, VariantDetail as Detail } from "./types";
 
@@ -203,7 +204,6 @@ function VariantEditor({ rows, mandatory, fixed, fixedApplied, checked, onStatus
   };
   return (
     <div className="variant-editor">
-      <h4 className="h4">Zlecenia w wariancie - edycja</h4>
       <p className="small muted"><b>Status</b> z listy działa od razu: 📌 <b>Fix (w realizacji)</b> = zlecenie jedzie w każdym wariancie (ranking liczy się od nowa), nie da się go usunąć z wariantu i wygrywa duplikat;
         ✓ <b>Sprawdzone</b> = oferta potwierdzona (wygrywa duplikat, ranking pokazuje, ile zleceń wariantu jest sprawdzonych). <b>Usuń</b> i <b>Dodaj</b> zmieniają skład tego wariantu: trasa, koszty i zysk liczą się od razu,
         a ranking nie jest przestawiany, dopóki nie klikniesz „Ponów obliczenia”. Wariant zmieniony ręcznie ma ✏️ i zostaje w rankingu. Lista „Dodaj” zaczyna się od zleceń Fix, których ten wariant jeszcze nie ma.</p>
@@ -262,7 +262,6 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fix
 }) {
   const qc = useQueryClient();
   const [showGhosts, setShowGhosts] = useState(true);
-  const [tab, setTab] = useState<"steps" | "orders">("steps");
   const [busy, setBusy] = useState(false);
   const [pickRemove, setPickRemove] = useState<Set<string>>(new Set());
   const viasKey = JSON.stringify(vias);
@@ -290,7 +289,8 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fix
   const sch = d?.schedule;
 
   return (
-    <div className="card sim-detail">
+    <div className="sim-detail vd">
+      <section className="card vmod vd-head" data-mod="naglowek" aria-label="Nagłówek wariantu">
       <div className="card-head">
         <div><h3 className="h3">Wariant #{v.rank}{v.manual ? " ✏️" : ""}: {v.order_ids.join(" + ")}</h3><p className="small muted">{v.clients.join(", ") || "—"}</p></div>
         <div className="toolbar">
@@ -298,7 +298,39 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fix
           <button className="btn primary" onClick={onSend}><Send size={15} /> Wyślij do Kalkulatora</button>
         </div>
       </div>
-      <div className="sim-cards sim-pad">
+      <details className="remove-box">
+        <summary>🗑️ Usuń zlecenia lub ten wariant z wyszukiwania</summary>
+        <p className="small muted">Usunięcie przelicza wszystkie warianty od nowa na zmniejszonej liście zleceń (na miejsce usuniętych wchodzą kolejne). Możesz to cofnąć w sekcji „Usunięte z wyszukiwania” nad tabelą.</p>
+        <div className="remove-list">{removable.map((id) => (
+          <label key={id} className="sim-check"><input type="checkbox" checked={pickRemove.has(id)} onChange={(e) => setPickRemove((s) => { const n = new Set(s); if (e.target.checked) n.add(id); else n.delete(id); return n; })} />
+            <span>{id} · {byId.get(id)?.client || "—"}</span></label>))}</div>
+        <div className="sim-actions nopad">
+          <button className="btn" disabled={!pickRemove.size} onClick={() => { onRemoveOrders([...pickRemove]); setPickRemove(new Set()); }} title="Zlecenia znikną ze wszystkich wariantów (np. oferta już nieaktualna)."><Trash2 size={15} /> Usuń zaznaczone zlecenia ({pickRemove.size})</button>
+          <button className="btn" onClick={onBan} title="Ukrywa tę kombinację zleceń; same zlecenia zostają dostępne w innych wariantach."><Trash2 size={15} /> Usuń tylko ten wariant</button>
+          <button className="btn" disabled={!removable.length} onClick={() => onBanWithOrders(removable)} title="Usuwa wszystkie zlecenia tego wariantu - znikną też z innych wariantów, które ich używają."><Trash2 size={15} /> Usuń wariant razem ze zleceniami</button>
+        </div>
+      </details>
+      </section>
+      <div className="vd-top">
+        <Mod id="mapa" title="Mapa trasy" className="vd-map">
+        <p className="small muted">Przeciągnij fragment niebieskiej linii na inną drogę, aby zmienić przebieg trasy (koszty przeliczą się od razu). Punkt pośredni przesuniesz przeciągnięciem, a usuniesz dwuklikiem lub prawym przyciskiem myszy. Szare linie z numerami to pozostałe warianty z tabeli.</p>
+        {detail.isLoading && <div className="empty">Wyznaczanie trasy po drogach…</div>}
+        {detail.isError && <div className="alert warn">Nie udało się pobrać szczegółów wariantu: {detail.error instanceof Error ? detail.error.message : String(detail.error)}</div>}
+        {d && <Suspense fallback={<div className="empty">Ładowanie mapy…</div>}>
+          <SimMap data={d.map} ghosts={showGhosts ? ghosts.data?.ghosts ?? [] : []} vias={d.vias} onVia={onVia} onGhost={onSelectRank} busy={busy || detail.isFetching} fitToken={`${aid}-${kind}-${v.key}`} />
+        </Suspense>}
+        <div className="sim-actions nopad map-actions">
+          <label className="sim-check map-opt"><input type="checkbox" checked={showGhosts} onChange={(e) => setShowGhosts(e.target.checked)} />
+            <span>Pokaż pozostałe warianty z rankingu (szare, podpisane numerem #)</span></label>
+          {ghosts.data && showGhosts && v.rank > 0 && <span className="small muted">Szare linie z numerami: {ghosts.data.ghosts.length} z pozostałych wariantów z tabeli.</span>}
+          <button className="btn-sm" disabled={!vias.length || busy} onClick={() => onVia({ action: "reset" })}>Usuń punkty pośrednie ({vias.length})</button>
+          <button className="btn-sm" disabled={busy} onClick={recalc} title="Liczy trasę od nowa z pominięciem pamięci podręcznej (np. po chwilowej awarii serwera tras)."><RefreshCw size={12} /> Przelicz trasę ponownie</button>
+        </div>
+        {vias.length > 0 && <div className="small muted">Punkty pośrednie: {vias.length}. Koszty zostały przeliczone dla zmienionej trasy.</div>}
+        </Mod>
+        <div className="vd-side">
+          <Mod id="kpi" title="Wskaźniki wariantu">
+      <div className="sim-cards">
         <div className={`kpi profit ${(k?.profit ?? v.profit) < 0 ? "negative" : ""}`} title="Przychód minus koszty operacyjne."><span>Zysk</span><b className={(k?.profit ?? v.profit) < 0 ? "neg" : ""}>{eur(k?.profit ?? v.profit)}</b>
           <em><span className={(k?.profit_per_day ?? v.profit_per_day) < 0 ? "neg" : ""}>{eur(k?.profit_per_day ?? v.profit_per_day)} / dzień</span>
             {v.profit_firm != null && <> · <span className={`kpi-sub ${v.profit_firm < 0 ? "neg" : ""}`} title="Zysk po odjęciu przychodu z cen szacunkowych: tylko ceny z ofert">bez cen szac. {eur(v.profit_firm)}</span></>}</em></div>
@@ -312,10 +344,14 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fix
           <b className={(sch ? sch.feasible : v.feasible) ? "pos" : "neg"}>{(sch ? sch.feasible : v.feasible) ? "✓ w oknach" : `⚠ +${fmtDec1(sch?.max_late_h ?? 0)} h`}</b>
           <em>{sch ? `${fmtDec1(sch.total_h / 24)} dnia od wyjazdu` : " "}</em></div>
       </div>
-      <div className="sim-pad"><Chain stops={v.stops} />
+          </Mod>
+          <Mod id="trasa" title="Trasa i harmonogram">
+        <Chain stops={v.stops} />
         {sch && <div className="small muted" data-testid="schedule-line">Harmonogram: wyjazd {sch.start} → koniec {sch.end} (czekanie na okna {fmtInt(sch.wait_h)} h, odpoczynki {fmtInt(sch.rest_h)} h).{sch.auto_start ? " Wyjazd automatyczny: pojazd rusza tak, żeby zdążyć na początek pierwszego okna." : ""}</div>}
         {k && <div className="small muted">Koszty: paliwo {eur(k.fuel)} + myto {eur(k.tolls)} + praca {eur(k.labor)}{k.fees ? ` + przeprawy ${eur(k.fees)}` : ""}{k.idle_cost ? ` + czekanie ${eur(k.idle_cost)} (${k.idle_days} dni ponad dni pracy)` : ""}
           {" "}({fmtDec1(k.days)} dnia × {fmtInt(k.day_cost)} EUR; {String(k.handling_h).replace(".", ",")} h na każdy załadunek i rozładunek). Naczepa: maks. {fmtDec1(k.peak_ldm)} LDM, {fmtDec1(k.peak_weight_t)} t.</div>}
+          </Mod>
+          <Mod id="alerty" title="Ostrzeżenia i przeprawy">
         {d?.late.length ? <div className="alert warn" role="alert">⏰ Ten wariant nie mieści się w oknach czasowych: {d.late.join("; ")}. Zmień datę wyjazdu, tolerancję spóźnienia albo wybierz inny wariant.</div> : null}
         {d && d.route.notes.length > 0 && <div className="alert info">Trasę wyznaczono po uproszczeniu zapytania ({d.route.notes.join("; ")}) - sprawdź przebieg na mapie.</div>}
         {d && d.crossings.map((c) => c.kind === "channel_tunnel" || c.kind === "channel_ferry"
@@ -332,57 +368,34 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fix
             zysk wariantu jest tyle wart, na ile trafne są te szacunki.{v.profit_firm != null && <> Zysk bez cen szacunkowych: <b className={v.profit_firm < 0 ? "neg" : ""}>{eur(v.profit_firm)}</b>{v.profit_firm < 0 ? " 🔴" : ""}.</>}
             <ul className="est-rules">{(v.estimated ?? []).map((e) => <li key={e.id}><b>{e.id}: ~{eur(e.price)}</b> <span className="muted">({e.rule || "reguła"})</span><div className="small">{e.note}</div></li>)}</ul>
           </div>
-        )}</div>
-      <div className="sim-pad">
-        <p className="small muted">Przeciągnij fragment niebieskiej linii na inną drogę, aby zmienić przebieg trasy (koszty przeliczą się od razu). Punkt pośredni przesuniesz przeciągnięciem, a usuniesz dwuklikiem lub prawym przyciskiem myszy. Szare linie z numerami to pozostałe warianty z tabeli.</p>
-        {detail.isLoading && <div className="empty">Wyznaczanie trasy po drogach…</div>}
-        {detail.isError && <div className="alert warn">Nie udało się pobrać szczegółów wariantu: {detail.error instanceof Error ? detail.error.message : String(detail.error)}</div>}
-        {d && <Suspense fallback={<div className="empty">Ładowanie mapy…</div>}>
-          <SimMap data={d.map} ghosts={showGhosts ? ghosts.data?.ghosts ?? [] : []} vias={d.vias} onVia={onVia} onGhost={onSelectRank} busy={busy || detail.isFetching} fitToken={`${aid}-${kind}-${v.key}`} />
-        </Suspense>}
-        <div className="sim-actions nopad map-actions">
-          <label className="sim-check map-opt"><input type="checkbox" checked={showGhosts} onChange={(e) => setShowGhosts(e.target.checked)} />
-            <span>Pokaż pozostałe warianty z rankingu (szare, podpisane numerem #)</span></label>
-          {ghosts.data && showGhosts && v.rank > 0 && <span className="small muted">Szare linie z numerami: {ghosts.data.ghosts.length} z pozostałych wariantów z tabeli.</span>}
-          <button className="btn-sm" disabled={!vias.length || busy} onClick={() => onVia({ action: "reset" })}>Usuń punkty pośrednie ({vias.length})</button>
-          <button className="btn-sm" disabled={busy} onClick={recalc} title="Liczy trasę od nowa z pominięciem pamięci podręcznej (np. po chwilowej awarii serwera tras)."><RefreshCw size={12} /> Przelicz trasę ponownie</button>
+        )}
+          </Mod>
         </div>
-        {vias.length > 0 && <div className="small muted">Punkty pośrednie: {vias.length}. Koszty zostały przeliczone dla zmienionej trasy.</div>}
       </div>
-
-      <details className="sim-pad remove-box">
-        <summary>🗑️ Usuń zlecenia lub ten wariant z wyszukiwania</summary>
-        <p className="small muted">Usunięcie przelicza wszystkie warianty od nowa na zmniejszonej liście zleceń (na miejsce usuniętych wchodzą kolejne). Możesz to cofnąć w sekcji „Usunięte z wyszukiwania” nad tabelą.</p>
-        <div className="remove-list">{removable.map((id) => (
-          <label key={id} className="sim-check"><input type="checkbox" checked={pickRemove.has(id)} onChange={(e) => setPickRemove((s) => { const n = new Set(s); if (e.target.checked) n.add(id); else n.delete(id); return n; })} />
-            <span>{id} · {byId.get(id)?.client || "—"}</span></label>))}</div>
-        <div className="sim-actions nopad">
-          <button className="btn" disabled={!pickRemove.size} onClick={() => { onRemoveOrders([...pickRemove]); setPickRemove(new Set()); }} title="Zlecenia znikną ze wszystkich wariantów (np. oferta już nieaktualna)."><Trash2 size={15} /> Usuń zaznaczone zlecenia ({pickRemove.size})</button>
-          <button className="btn" onClick={onBan} title="Ukrywa tę kombinację zleceń; same zlecenia zostają dostępne w innych wariantach."><Trash2 size={15} /> Usuń tylko ten wariant</button>
-          <button className="btn" disabled={!removable.length} onClick={() => onBanWithOrders(removable)} title="Usuwa wszystkie zlecenia tego wariantu - znikną też z innych wariantów, które ich używają."><Trash2 size={15} /> Usuń wariant razem ze zleceniami</button>
-        </div>
-      </details>
-
-      <div className="sim-pad">
-        <nav className="tabs sub" role="tablist" aria-label="Szczegóły wariantu">
-          <button role="tab" aria-selected={tab === "steps"} className={tab === "steps" ? "on" : ""} onClick={() => setTab("steps")}>Przebieg krok po kroku</button>
-          <button role="tab" aria-selected={tab === "orders"} className={tab === "orders" ? "on" : ""} onClick={() => setTab("orders")}>Zlecenia w wariancie</button>
-        </nav>
+      <Mod id="kroki" title="Przebieg krok po kroku">
         {!d && <div className="empty">Ładowanie…</div>}
-        {d && tab === "steps" && (
+        {d && (
           <>
             <StepsTable rows={d.steps} meta={d.steps_meta ?? []} orders={byId} onReorder={onReorder} onEditOrder={onEditOrder} onEditMany={onEditMany} />
-            <VariantEditor rows={d.orders_table} mandatory={mandatory} fixed={fixed} fixedApplied={fixedApplied} checked={checked} onStatus={onStatus} others={all} onSave={onEdit} orders={byId} onEditOrder={onEditOrder} onEditMany={onEditMany} />
           </>
         )}
-        {d && tab === "orders" && (
+      </Mod>
+      <Mod id="edycja" title="Zlecenia w wariancie - edycja">
+        {!d && <div className="empty">Ładowanie…</div>}
+        {d && (
+            <VariantEditor rows={d.orders_table} mandatory={mandatory} fixed={fixed} fixedApplied={fixedApplied} checked={checked} onStatus={onStatus} others={all} onSave={onEdit} orders={byId} onEditOrder={onEditOrder} onEditMany={onEditMany} />
+        )}
+      </Mod>
+      <Mod id="zlecenia" title="Zlecenia w wariancie" fold defaultOpen={false}>
+        {!d && <div className="empty">Ładowanie…</div>}
+        {d && (
           <>
             <p className="small muted">Kolumna „Kody do wyszukania” pozwala znaleźć ofertę na giełdzie bez nazwy zleceniodawcy (pomagają też LDM, waga i cena). Zleceniodawcę, miejsca, daty, LDM, wagę, dystans i cenę można poprawić w tabeli - zmiana zapisuje się w zleceniu (także w historii ofert i w trasach Kalkulatora) i przelicza wyniki.</p>
             <OrdersTable rows={d.orders_table} flags={d.flags} tpl={tpl} orders={byId} onEditOrder={onEditOrder} onEditMany={onEditMany} />
           </>
         )}
-        {d && tab === "orders" && <div className="small muted">{rows.length} {plural(rows.length, "zlecenie", "zlecenia", "zleceń")} w wariancie, w kolejności załadunków.</div>}
-      </div>
+        {d && <div className="small muted">{rows.length} {plural(rows.length, "zlecenie", "zlecenia", "zleceń")} w wariancie, w kolejności załadunków.</div>}
+      </Mod>
     </div>
   );
 }
