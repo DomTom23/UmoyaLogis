@@ -43,8 +43,8 @@ from .schedule import from_h, order_windows
 from .settings import (COUNTRY_KEY, DEFAULT_FORMAT, FORMAT_KEYS, GLOBAL_KEYS, RULES_KEY, SETTING_KEYS, global_part, load_global, sanitize,
                        settings_ui)
 from .storage import OUTCOMES, Store
-from .variant_detail import order_table, stop_table
-from .variant_edit import build_variant
+from .variant_detail import order_table, step_labels, stop_table
+from .variant_edit import build_variant, reorder_stops
 from .ws_eval import make_route_fn
 from .ws_service import jsonable
 
@@ -177,7 +177,7 @@ class SimService:
         self._progress: OrderedDict[str, dict] = OrderedDict()      # postęp długich obliczeń (ustalanie położenia, trasy po drogach) - przeglądarka go odpytuje
 
     # kolumny zleceń, które NIE wpływają na wyszukiwanie (tylko na opisy w tabelach): ich zmiana nie unieważnia wyniku
-    SEARCH_NEUTRAL = ("client", "uid", "description", "vehicles", "body", "extras", "defaults_used", "status", "dup_also", "quality_note", "price_note", "price_rule", "source")
+    SEARCH_NEUTRAL = ("prefer", "client", "uid", "description", "vehicles", "body", "extras", "defaults_used", "status", "dup_also", "quality_note", "price_note", "price_rule", "source")
 
     def _search_key(self, p: SimParams, opt_orders: pd.DataFrame, start, waypoints, forced, fixed, banned, manual, end, sched) -> str:
         """Odcisk wszystkiego, od czego zależy ranking: ustawienia, dane zleceń (bez opisów), start, punkty dodatkowe, obowiązkowe i zafixowane zlecenia, usunięte warianty,
@@ -185,7 +185,8 @@ class SimService:
         cols = [c for c in opt_orders.columns if c not in self.SEARCH_NEUTRAL]
         frame = hashlib.sha1(pd.util.hash_pandas_object(opt_orders[cols].astype(str), index=True).values.tobytes()).hexdigest()
         extra = json.dumps([p.values, repr(start), repr(tuple(waypoints)), list(forced), list(fixed), sorted(banned),
-                            sorted((m.get("kind"), sorted(m.get("ids") or [])) for m in (manual or []) if isinstance(m, dict)), repr(end), repr(sched)],
+                            sorted((m.get("kind"), sorted(m.get("ids") or []), [(x.get("kind"), x.get("order_id")) for x in (m.get("stops") or []) if isinstance(x, dict)])
+                                   for m in (manual or []) if isinstance(m, dict)), repr(end), repr(sched)],
                            sort_keys=True, default=str)
         return hashlib.sha1((frame + extra).encode()).hexdigest()
 
@@ -303,7 +304,7 @@ class SimService:
         same = [o["id"] for o in state.get("base") or []
                 if (str(o.get("start_country") or "").upper(), sq(o.get("start_postal")), str(o.get("end_country") or "").upper(), sq(o.get("end_postal"))) in mine]
         state.update(owned=owned, points=seed.get("points") or [], returnTo=seed.get("return_to"), startManual=bool(seed.get("start_at")), startAt=seed.get("start_at") or "",
-                     fixed=[], fixedApplied=[], manual=[], vias={}, banned=[], removed=sorted(set(state.get("removed") or []) | set(same)), fromCalculator=seed.get("info"))
+                     fixed=[], fixedApplied=[], checked=[], manual=[], vias={}, banned=[], removed=sorted(set(state.get("removed") or []) | set(same)), fromCalculator=seed.get("info"))
         state.pop("rev", None)
         rev = self.save_workspace(name, state)
         o = seed.get("origin") or {}
@@ -427,9 +428,10 @@ class SimService:
 
     # ------------------------------------------------------------------ krok 2: kwalifikacja zleceń
     def analyze(self, fmt: str | None, rows: list[dict], online: bool = True, removed: list[str] | None = None, progress_id: str | None = None,
-                fresh: bool = False) -> dict:
+                fresh: bool = False, prefer: list[str] | None = None) -> dict:
         """Ceny (z oferty / szacunkowe), kwalifikacja do zestawu, duplikaty, położenie i dystans. Wynik pamięta serwer.
 
+        ``prefer`` = numery zleceń ze statusem „Sprawdzone” albo „Fix”: przy duplikacie zostaje właśnie ono (przed ofertą z Timocom), ale nigdy zamiast żywej oferty wykluczonej z innego powodu.
         Te same dane i ustawienia (np. po odświeżeniu strony) nie są kwalifikowane od nowa: serwer oddaje zapamiętany wynik pod nowym ``analysis_id``
         (ranking z ``search`` też jest wtedy z pamięci). ``fresh`` = policz od nowa (przycisk „Ponów ustalanie położenia”, gdy usługi kodów znów działają)."""
         name = self.format_name(fmt)
@@ -444,6 +446,8 @@ class SimService:
             df = assign_uids(df)
         if removed:
             df = df[~df["id"].isin(set(removed))].reset_index(drop=True)
+        if prefer and not df.empty:                                  # zlecenia ze statusem „Sprawdzone” / „Fix”: przy duplikacie zostaje to zlecenie (``pipeline.dup_priority``)
+            df = df.assign(prefer=df["id"].isin({str(i) for i in prefer}))
         if df.empty:
             return {"analysis_id": None, "orders": [], "summary": {"total": 0, "used": 0, "excluded": 0, "reasons": [], "estimated": 0,
                                                                     "unlocated": []}}
@@ -609,15 +613,28 @@ class SimService:
         a["ctx"] = ctx
         out = {}
         for kind, cands, st in (("ltl", ltl_c, stats), ("ftl", ftl_c, ftl_stats)):
-            manual_ids = [list(m["ids"]) for m in (manual or []) if isinstance(m, dict) and m.get("kind") == kind and m.get("ids")]
+            manual_rows = [m for m in (manual or []) if isinstance(m, dict) and m.get("kind") == kind and m.get("ids")]
+            manual_ids = [list(m["ids"]) for m in manual_rows]
             cands_run = list(cands)
-            for ids in manual_ids:                              # ręcznie zmienione warianty biorą udział w rankingu na równi z pozostałymi
+            for m in manual_rows:                               # ręcznie zmienione warianty biorą udział w rankingu na równi z pozostałymi
+                ids = list(m["ids"])
                 mkey = "+".join(sorted(ids))
-                if mkey in banned_set or any("+".join(sorted(c.order_ids)) == mkey for c in cands_run):
+                if mkey in banned_set:
                     continue
-                mv, _why = build_variant(opt_orders, ids, p.cost, p.opt, start_stop, waypoints, forced_ids, time_ctx, end_stop)
-                if mv is not None:
+                at = next((n for n, c in enumerate(cands_run) if "+".join(sorted(c.order_ids)) == mkey), None)
+                custom = m.get("stops") or []                    # kolejność przystanków ułożona przeciąganiem w „Przebiegu krok po kroku”
+                if at is not None and not custom:
+                    continue
+                if at is None:
+                    mv, _why = build_variant(opt_orders, ids, p.cost, p.opt, start_stop, waypoints, forced_ids, time_ctx, end_stop)
+                    if mv is None:
+                        continue
                     cands_run.append(mv)
+                    at = len(cands_run) - 1
+                if custom:
+                    ordered, _why = reorder_stops(cands_run[at], custom, opt_orders, p.opt.max_ldm, p.opt.max_weight_t)
+                    if ordered is not None:
+                        cands_run[at] = ordered
             manual_keys = {"+".join(sorted(ids)) for ids in manual_ids}
             a.setdefault("manual_keys", {})[kind] = manual_keys
             ranked, estimated, all_loss, n_main, n_hidden = self._rank(cands_run, p, time_ctx, get_route, progress, manual_keys)
@@ -724,7 +741,7 @@ class SimService:
                 route = r.route
                 return jsonable({
                     "stops": [{"kind": s.kind, "order_id": s.order_id, "lat": s.lat, "lon": s.lon, "country": s.country,
-                               "postal": s.postal, "city": s.city} for s in r.variant.stops],
+                               "postal": s.postal, "city": s.city, "step": lab} for s, lab in zip(r.variant.stops, step_labels(r.variant.stops))],
                     "legs": [[(float(la), float(lo)) for la, lo in leg.shape] for leg in route.legs], "leg_info": leg_info(r.variant.stops, route),
                     "straight_legs": list(route.straight_legs), "error": route.error, "notes": route.notes})
         raise AnalysisGone(f"{kind}:{key}")
@@ -813,8 +830,8 @@ class SimService:
         late = [f"{x.order_id} {'załadunek' if x.kind == 'L' else 'rozładunek'} (+{x.late_h:.1f} h)" for x in sch.stops if x.late_h > 1e-9]
         return jsonable({
             "key": key, "kind": kind, "vias": self.vias_out(via_list),
-            "map": {"stops": [{"kind": s.kind, "order_id": s.order_id, "lat": s.lat, "lon": s.lon, "country": s.country, "postal": s.postal, "city": s.city}
-                              for s in v.stops],
+            "map": {"stops": [{"kind": s.kind, "order_id": s.order_id, "lat": s.lat, "lon": s.lon, "country": s.country, "postal": s.postal, "city": s.city, "step": lab}
+                              for s, lab in zip(v.stops, step_labels(v.stops))],
                     "legs": [[(float(la), float(lo)) for la, lo in leg.shape] for leg in route.legs], "leg_info": leg_info(v.stops, route),
                     "straight_legs": list(route.straight_legs), "error": route.error, "notes": list(route.notes)},
             "route": {"has_real": bool(route.has_real), "provider": route.provider, "km": route.km, "hours": route.hours,
@@ -831,7 +848,7 @@ class SimService:
             "crossings": [{"kind": c.kind, "name": c.name, "leg": c.leg, "icon": c.icon, "label": c.label} for c in ev["crossings"]],
             "fees": {"channel": p.cost.channel_crossing_eur, "alpine": p.cost.alpine_tunnel_eur},
             "estimated_in": est_in, "estimated_revenue": sum(float(price.get(i) or 0.0) for i in est_in),
-            "steps": frame_to_rows(steps), "orders_table": frame_to_rows(otab), "flags": flags,
+            "steps": frame_to_rows(steps), "steps_meta": [{"kind": s.kind, "order_id": s.order_id} for s in v.stops], "orders_table": frame_to_rows(otab), "flags": flags,
             "mandatory": list(ctx["forced"]),
         })
 
@@ -877,6 +894,22 @@ class SimService:
         mk.discard(old_key)
         mk.add(new_key)
         return {"ranking": self.ranking_out(a, kind), "key": new_key, "ids": list(nv.order_ids)}
+
+    def reorder_variant(self, aid: str, kind: str, key: str, stops: list[dict]) -> dict:
+        """Ręczna kolejność przystanków wariantu (przeciąganie w „Przebiegu krok po kroku”): ten sam skład zleceń i klucz, nowa trasa, koszty i harmonogram. Wariant zmienia się
+        **w miejscu** w rankingu (bez przestawiania). Odpowiedź niesie ranking i kolejność albo powód odmowy (``error``)."""
+        a = self._analysis(aid, searched=True)
+        ctx = a["ctx"]
+        p, time_ctx = ctx["p"], ctx["time_ctx"]
+        old = self._ranked(a, kind, key)
+        nv, why = reorder_stops(old.variant, stops, ctx["orders"], p.opt.max_ldm, p.opt.max_weight_t)
+        if nv is None:
+            return {"error": why}
+        route = ctx["route"](nv, [])
+        new_r = Ranked(nv, route, evaluate_route(nv, route, p.cost, time_ctx))
+        a["searches"][kind] = [new_r if "+".join(sorted(r.variant.order_ids)) == key else r for r in a["searches"][kind]]
+        a.setdefault("manual_keys", {}).setdefault(kind, set()).add(key)
+        return {"ranking": self.ranking_out(a, kind), "key": key, "ids": list(nv.order_ids), "stops": [{"kind": s.kind, "order_id": s.order_id} for s in nv.stops]}
 
     # ------------------------------------------------------------------ diagnostyka kodu pocztowego
     def check_postal(self, country: str, postal: str, city: str = "", online: bool = True) -> dict:

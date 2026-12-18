@@ -5,10 +5,12 @@ import { simApi } from "../api";
 import { fmtDec1, fmtInt, heavyTitle, plural } from "../format";
 import { PlaceEditor } from "../PlaceEditor";
 import { AddOrderDialog } from "./AddOrderDialog";
+import { QuickPointDialog } from "./QuickPointDialog";
+import { STATUS_HELP, StatusSelect, statusOf, type OrderStatus } from "./status";
 import { downloadCsv } from "./csv";
 import { NumCell, TextCell, WindowCell } from "./cells";
 import { codeMatch, parseCodes } from "./filters";
-import type { AnalyzeResult, SimOrder, Unlocated } from "./types";
+import type { AnalyzeResult, PointRow, SimOrder, Unlocated } from "./types";
 
 type Notify = (level: "ok" | "warn" | "err", text: string) => void;
 type SortKey = "id" | "client" | "from" | "to" | "load_date" | "ldm" | "weight_t" | "dist" | "price_eur" | "used" | "profit";
@@ -58,8 +60,10 @@ function UnlocatedPanel({ codes, onRetry, onSaved, notify }: { codes: Unlocated[
   );
 }
 
-export function OrdersStage({ result, loading, progress, removed, source, fxNotice, tpl, onReparse, onEdit, onEditMany, onRemove, onDelete, onRestore, onAdd, onSaveTable, onRetryGeo, onTranseu, onNext, notify }: {
+export function OrdersStage({ result, loading, progress, removed, source, fxNotice, tpl, points, onPoints, maxLdm = 15.6, maxT = 26, fixed, checked, onStatus, onReparse, onEdit, onEditMany, onRemove, onDelete, onRestore, onAdd, onSaveTable, onRetryGeo, onTranseu, onNext, notify }: {
   result: AnalyzeResult | undefined; loading: boolean; progress?: string; removed: string[]; source: string; tpl?: number;
+  points: PointRow[]; onPoints: (p: PointRow[]) => void; maxLdm?: number; maxT?: number;
+  fixed: string[]; checked: string[]; onStatus: (ids: string[], st: OrderStatus) => void;                 // status zlecenia z listy: Fix / Sprawdzone (działa od razu)
   fxNotice: string; onReparse: (() => void) | null;
   onEdit: (id: string, field: string, value: number | string | null) => void; onEditMany: (id: string, patch: Record<string, string | number | null>) => void; onRemove: (id: string) => void; onDelete: (id: string) => void; onRestore: () => void;
   onAdd: (o: Partial<SimOrder>) => void; onSaveTable: (name: string, overwrite: boolean) => Promise<void>; onRetryGeo: () => void; onTranseu: (orders: SimOrder[]) => void; onNext: () => void; notify: Notify;
@@ -72,6 +76,7 @@ export function OrdersStage({ result, loading, progress, removed, source, fxNoti
   const [toCodes, setToCodes] = useState("");
   const [details, setDetails] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [addingPoint, setAddingPoint] = useState(false);
   const [tableName, setTableName] = useState("");
   const [overwrite, setOverwrite] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "id", desc: false });
@@ -181,6 +186,7 @@ export function OrdersStage({ result, loading, progress, removed, source, fxNoti
           <span className="small muted">{rows.length} z {orders.length} zleceń{loading ? ` · przeliczanie…${progress ? ` ${progress}` : ""}` : ""}. Zleceniodawcę, daty, LDM, wagę, dystans i cenę można poprawić w tabeli; filtry zmieniają tylko widok.</span>
           <span className="toolbar">
             <button className="btn-sm" onClick={() => setAdding(true)}><Plus size={14} /> Dodaj zlecenie</button>
+            <button className="btn-sm" onClick={() => setAddingPoint(true)} title="Miejsce, które trasa musi zahaczyć po drodze (kraj i kod pocztowy); opcjonalnie z ładunkiem."><Plus size={14} /> Dodaj punkt dodatkowy{points.length ? ` (${points.length})` : ""}</button>
             <button className="btn-sm" onClick={() => downloadCsv("zlecenia.csv", ["Nr", "Zleceniodawca", "Kraj zał.", "Kod zał.", "Miasto zał.", "Kraj rozł.", "Kod rozł.", "Miasto rozł.", "Data zał.", "Data rozł.", "LDM", "Waga t", "Km", "Cena oferty", "Cena użyta", "Cena z", "Reguła szacunku", "Opis szacunku", "Zysk samodzielnie", "Powód wykluczenia"],
               rows.map((o) => [o.id, o.client, o.start_country, o.start_postal, o.start_city, o.end_country, o.end_postal, o.end_city, o.load_date, o.unload_date, o.ldm, o.weight_t, dist(o), o.price_eur, o.price_used_eur, o.price_kind, o.price_kind === "szacunek" ? o.price_rule : "", o.price_kind === "szacunek" ? o.price_note : "", o.profit_single_eur, o.exclusion]))}>
               <Download size={14} /> CSV</button>
@@ -191,12 +197,12 @@ export function OrdersStage({ result, loading, progress, removed, source, fxNoti
             <thead><tr>
               {head("id", "Nr")}<th title="Giełda, z której pochodzi oferta (Timocom, Trans.eu), albo „Ręcznie”.">Źródło</th><th title="FTL = cały pojazd, LTL = ładunek częściowy. Typ można zmienić - FTL trafia do osobnego rankingu.">Typ</th>{head("client", "Zleceniodawca")}{head("from", "Załadunek")}{head("to", "Rozładunek")}{head("load_date", "Data")}
               {head("ldm", "LDM", "r")}{head("weight_t", "Waga t", "r")}{head("dist", "Km", "r")}{head("price_eur", "Cena oferty", "r")}
-              {head("used", "Cena użyta", "r")}{head("profit", "Zysk samodz.", "r")}<th>Status</th>
+              {head("used", "Cena użyta", "r")}{head("profit", "Zysk samodz.", "r")}<th>Status</th><th title={STATUS_HELP}>Status zlecenia</th>
               {details && <><th>Okno załadunku (od – do)</th><th>Okno rozładunku (od – do)</th><th>Pojazdy</th><th>Nadwozie</th><th>Dodatki</th><th>Opis oferty</th><th>Uwagi</th></>}<th />
             </tr></thead>
             <tbody>
               {rows.slice(0, limit).map((o) => (
-                <tr key={o.id} className={o.exclusion ? "excluded" : ""}>
+                <tr key={o.id} className={`${o.exclusion ? "excluded" : ""} ${statusOf(o.id, fixed, checked) ? `st-${statusOf(o.id, fixed, checked)}` : ""}`}>
                   <td className="strong">{o.id}
                     {o.dup_also && <div className="dup-also" title="Ta sama oferta jest też na drugiej giełdzie; wykluczono ją jako duplikat (powód widać w jej wierszu), żeby przychód nie liczył się dwa razy.">też: {o.dup_also}</div>}</td>
                   <td className="small nowrap">{o.source || "—"}</td>
@@ -229,6 +235,7 @@ export function OrdersStage({ result, loading, progress, removed, source, fxNoti
                       : <span className="muted">—</span>}</td>
                   <td className={`r ${o.profit_single_eur != null ? (o.profit_single_eur > 0 ? "pos" : "neg") : ""}`}>{o.profit_single_eur != null ? fmtInt(o.profit_single_eur) : "—"}</td>
                   <td className="small">{o.exclusion ? <span className="why" title={o.exclusion}>{o.exclusion}</span> : <span className="used-b">w wyszukiwaniu</span>}</td>
+                  <td><StatusSelect id={o.id} value={statusOf(o.id, fixed, checked)} onChange={(i, v) => onStatus([i], v)} /></td>
                   {details && <>
                     <td className="small nowrap"><WindowCell from={o.load_from} to={o.load_to} label={`Okno załadunku ${o.id}`} onCommit={(a, b) => onEditMany(o.id, { load_from: a, load_to: b })} /></td>
                     <td className="small nowrap"><WindowCell from={o.unload_from} to={o.unload_to} label={`Okno rozładunku ${o.id}`} onCommit={(a, b) => onEditMany(o.id, { unload_from: a, unload_to: b })} /></td>
@@ -243,7 +250,7 @@ export function OrdersStage({ result, loading, progress, removed, source, fxNoti
                             onClick={() => { if (window.confirm(`Usunąć zlecenie ${o.id} z tabeli bezpowrotnie? (W historii ofert zostanie.)`)) onDelete(o.id); }}><Trash2 size={14} /></button></td>
                 </tr>
               ))}
-              {!rows.length && <tr><td colSpan={details ? 22 : 15} className="empty">Brak zleceń spełniających filtr.</td></tr>}
+              {!rows.length && <tr><td colSpan={details ? 23 : 16} className="empty">Brak zleceń spełniających filtr.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -260,6 +267,7 @@ export function OrdersStage({ result, loading, progress, removed, source, fxNoti
           <button className="btn" disabled={!tableName.trim()} onClick={saveTable}><Save size={15} /> Zapisz tabelę</button>
         </div>
       </div>
+      {addingPoint && <QuickPointDialog points={points} onPoints={onPoints} maxLdm={maxLdm} maxT={maxT} onClose={() => setAddingPoint(false)} />}
       {adding && <AddOrderDialog tpl={tpl} onClose={() => setAdding(false)} onAdd={(o) => { setAdding(false); onAdd(o); }} />}
     </div>
   );

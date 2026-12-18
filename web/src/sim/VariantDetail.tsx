@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, RefreshCw, Save, Search, Send, Trash2 } from "lucide-react";
 import { ApiError, simApi } from "../api";
@@ -7,6 +7,7 @@ import { PlaceEditor } from "../PlaceEditor";
 import { NumCell, TextCell } from "./cells";
 import type { ViaEvent } from "../viaDrag";
 import { FIXED_LABEL, fixedState } from "./fixed";
+import { STATUS_HELP, StatusSelect, statusOf, type OrderStatus } from "./status";
 import type { SimOrder, SimStop, SimVariant, Via, VariantDetail as Detail } from "./types";
 
 const SimMap = lazy(() => import("./SimMap").then((m) => ({ default: m.SimMap })));
@@ -33,24 +34,84 @@ function Chain({ stops }: { stops: SimStop[] }) {
 const text = (v: Cell): string => (v === null || v === undefined ? "—" : String(v));
 const allDash = (rows: Record<string, Cell>[], col: string) => rows.every((r) => text(r[col]) === "—");
 
-/** Tabela „krok po kroku”: kolumny z serwera (zależą od okien czasowych), bez kolumny zleceniodawcy, gdy nikt go nie podał. */
-function StepsTable({ rows }: { rows: Record<string, Cell>[] }) {
+type StopRef = { kind: SimStop["kind"]; order_id: string };
+
+/**
+ * Tabela „krok po kroku”: kolumny z serwera (zależą od okien czasowych), bez kolumny zleceniodawcy, gdy nikt go nie podał. Numer kroku jest ten sam co na pinezce mapy.
+ * Wiersze załadunków, rozładunków i punktów dodatkowych można przeciągać za uchwyt ⠿ (albo strzałkami ▲▼) - to ręczna kolejność przystanków wariantu (start zostaje pierwszy, powrót ostatni);
+ * zleceniodawcę, miejsce i datę oraz LDM i wagę zlecenia poprawia się wprost w komórkach (zapis idzie do jednej bazy zleceń, wyniki liczą się od nowa).
+ */
+function StepsTable({ rows, meta, orders, onReorder, onEditOrder, onEditMany }: {
+  rows: Record<string, Cell>[]; meta: StopRef[]; orders: Map<string, SimOrder>; onReorder: (stops: StopRef[]) => Promise<string>; onEditOrder: EditFn; onEditMany: EditManyFn;
+}) {
+  const fromRef = useRef<number | null>(null);
+  const [dragging, setDragging] = useState<number | null>(null);
+  const [mark, setMark] = useState<{ i: number; after: boolean } | null>(null);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
   if (!rows.length) return <div className="empty">Brak kroków.</div>;
   const cols = Object.keys(rows[0]!).filter((c) => !(c === "Zleceniodawca" && allDash(rows, c)));
   const help: Record<string, string> = {
-    Krok: "S = start pojazdu; kolejne punkty trasy mają numery 1, 2, 3…", Okno: "Okno załadunku/rozładunku z oferty.",
-    "Na naczepie po": "Zajęte miejsce i masa po tej operacji.", "Do następnego": "Odcinek po drogach do kolejnego punktu.", Ładunek: "Ile ładunku zlecenia jest brane lub zostawiane w tym punkcie.",
+    Krok: "S = start pojazdu, R = powrót; kolejne punkty trasy mają numery 1, 2, 3… - takie same jak na pinezkach mapy.", Okno: "Okno załadunku/rozładunku z oferty.",
+    "Na naczepie po": "Zajęte miejsce i masa po tej operacji.", "Do następnego": "Odcinek po drogach do kolejnego punktu.", Ładunek: "Ile ładunku zlecenia jest brane lub zostawiane w tym punkcie (do poprawienia).",
+  };
+  const ok = meta.length === rows.length;                                           // metadane przystanków dochodzą razem z tabelą
+  const canMove = (i: number) => ok && ["L", "U", "W"].includes(meta[i]!.kind);
+  const lo = ok ? meta.findIndex((m) => m.kind !== "S") : 0, hi = ok ? meta.length - 1 - (meta[meta.length - 1]!.kind === "R" ? 1 : 0) : 0;
+  const move = async (i: number, to: number) => {
+    if (!ok || to === i || to < lo || to > hi) return;
+    const next = meta.slice();
+    const [x] = next.splice(i, 1);
+    next.splice(to, 0, x!);
+    setBusy(true); setErr("");
+    try { const m = await onReorder(next.map((n) => ({ kind: n.kind, order_id: n.order_id }))); if (m) setErr(m); } finally { setBusy(false); }
+  };
+  const end = () => { fromRef.current = null; setDragging(null); setMark(null); };
+  const dropOn = (i: number, after: boolean) => {
+    const f = fromRef.current;
+    end();
+    if (f === null) return;
+    let to = after ? i + 1 : i;
+    if (f < to) to -= 1;
+    void move(f, to);
   };
   return (
-    <div className="table-scroll detail-scroll"><table className="mini steps">
-      <thead><tr>{cols.map((c) => <th key={c} title={help[c]} className={c.includes("(km)") ? "r" : ""}>{c}</th>)}</tr></thead>
-      <tbody>{rows.map((r, i) => (
-        <tr key={i}>{cols.map((c) => {
-          const v = ["Ładunek", "Na naczepie po", "Do następnego"].includes(c) ? text(r[c]).replace(/(\d)\.(\d)/g, "$1,$2") : text(r[c]);      // liczby po polsku (przecinek), daty dd.mm zostają
-          return <td key={c} className={`${c === "Krok" || c === "Zlecenie" ? "strong" : ""} ${c.includes("(km)") ? "r" : ""} ${c === "Status" && v.includes("⚠") ? "neg" : ""}`}>{v}</td>;
-        })}</tr>
-      ))}</tbody>
-    </table></div>
+    <div className="table-scroll detail-scroll">
+      <table className="mini steps">
+        <thead><tr><th className="grip-h" title="Przeciągnij wiersz (⠿) albo użyj strzałek, żeby zmienić kolejność punktów."> </th>{cols.map((c) => <th key={c} title={help[c]} className={c.includes("(km)") ? "r" : ""}>{c}</th>)}</tr></thead>
+        <tbody>{rows.map((r, i) => {
+          const m = ok ? meta[i]! : null;
+          const oid = m?.order_id ?? "";
+          const o = m && (m.kind === "L" || m.kind === "U") ? orders.get(oid) : undefined;                // własne i posiadane (P…, O…) nie są zleceniami z giełdy
+          const side = m?.kind === "L" ? "start" : "end";
+          const n = text(r["Krok"]);
+          return (
+            <tr key={i} className={`${dragging === i ? "dragging" : ""} ${mark?.i === i ? (mark.after ? "drop-after" : "drop-before") : ""}`}
+                onDragOver={(e) => { if (fromRef.current === null || fromRef.current === i || i < lo || i > hi) return; e.preventDefault(); const b = e.currentTarget.getBoundingClientRect(); setMark({ i, after: e.clientY > b.top + b.height / 2 }); }}
+                onDrop={(e) => { e.preventDefault(); if (mark && mark.i === i) dropOn(i, mark.after); else end(); }}>
+              <td className="grip-cell">{canMove(i) && <>
+                <span className="grip" draggable aria-label={`Przeciągnij krok ${n}`} title="Przeciągnij, żeby zmienić kolejność punktów"
+                      onDragStart={(e) => { e.dataTransfer.setData("text/plain", `krok ${n}`); e.dataTransfer.effectAllowed = "move"; const tr = e.currentTarget.closest("tr"); if (tr) e.dataTransfer.setDragImage(tr, 12, 12); fromRef.current = i; setTimeout(() => setDragging(i), 0); }}
+                      onDragEnd={end}>⠿</span>
+                <button className="mv" disabled={busy || i - 1 < lo} aria-label={`Krok ${n} wyżej`} title="Przesuń wyżej" onClick={() => void move(i, i - 1)}>▲</button>
+                <button className="mv" disabled={busy || i + 1 > hi} aria-label={`Krok ${n} niżej`} title="Przesuń niżej" onClick={() => void move(i, i + 1)}>▼</button></>}</td>
+              {cols.map((c) => {
+                const raw = text(r[c]);
+                const v = ["Ładunek", "Na naczepie po", "Do następnego"].includes(c) ? raw.replace(/(\d)\.(\d)/g, "$1,$2") : raw;      // liczby po polsku (przecinek), daty dd.mm zostają
+                let cell: ReactNode = v;
+                if (o) {
+                  if (c === "Zleceniodawca") cell = <TextCell value={raw === "—" ? "" : raw} label={`Krok ${n} ${oid}: zleceniodawca`} onCommit={(x) => onEditOrder(oid, "client", x)} />;
+                  else if (c === "Miejsce") cell = <PlaceDate o={o} side={side} onEdit={onEditOrder} onEditMany={onEditMany} labels={{ place: `Krok ${n} ${oid}: miejsce`, date: `Krok ${n} ${oid}: data` }} />;
+                  else if (c === "Ładunek") cell = <span className="load-cell"><NumCell value={Number(o.ldm)} label={`Krok ${n} ${oid}: LDM`} onCommit={(x) => onEditOrder(oid, "ldm", x)} /> LDM · <NumCell value={Number(o.weight_t)} label={`Krok ${n} ${oid}: tony`} onCommit={(x) => onEditOrder(oid, "weight_t", x)} /> t</span>;
+                }
+                return <td key={c} className={`${c === "Krok" || c === "Zlecenie" ? "strong" : ""} ${c.includes("(km)") ? "r" : ""} ${c === "Status" && v.includes("⚠") ? "neg" : ""}`}>{cell}</td>;
+              })}
+            </tr>
+          );
+        })}</tbody>
+      </table>
+      {err && <div className="alert warn" role="alert">{err}</div>}
+    </div>
   );
 }
 
@@ -58,16 +119,16 @@ type EditFn = (id: string, field: string, value: number | string | null) => void
 type EditManyFn = (id: string, patch: Record<string, string | number | null>) => void;
 
 /** Miejsce załadunku / rozładunku zlecenia do poprawienia w komórce (kraj, kod, miejscowość) razem z datą; zapis idzie do jednej bazy zleceń i przelicza wyniki. */
-function PlaceDate({ o, side, onEdit, onEditMany }: { o: SimOrder; side: "start" | "end"; onEdit: EditFn; onEditMany: EditManyFn }) {
+function PlaceDate({ o, side, onEdit, onEditMany, labels }: { o: SimOrder; side: "start" | "end"; onEdit: EditFn; onEditMany: EditManyFn; labels?: { place: string; date: string } }) {
   const v = { country: String(o[`${side}_country`] ?? ""), postal: String(o[`${side}_postal`] ?? ""), city: String(o[`${side}_city`] ?? "") };
   const dateKey = side === "start" ? "load_date" : "unload_date";
   const name = side === "start" ? "Załadunek" : "Rozładunek";
   return (
     <div className="place-date">
-      <PlaceEditor label={`${name} ${o.id}`} value={v} onSave={(p) => onEditMany(o.id, { [`${side}_country`]: p.country, [`${side}_postal`]: p.postal, [`${side}_city`]: p.city })}>
+      <PlaceEditor label={labels?.place ?? `${name} ${o.id}`} value={v} onSave={(p) => onEditMany(o.id, { [`${side}_country`]: p.country, [`${side}_postal`]: p.postal, [`${side}_city`]: p.city })}>
         <span className="chip-place"><b>{v.country}</b><span>{v.postal}{v.city ? ` ${v.city}` : ""}</span></span>
       </PlaceEditor>
-      <input type="date" value={String(o[dateKey] ?? "").slice(0, 10)} aria-label={`${side === "start" ? "Data załadunku" : "Data rozładunku"} ${o.id}`} onChange={(e) => onEdit(o.id, dateKey, e.target.value || null)} />
+      <input type="date" value={String(o[dateKey] ?? "").slice(0, 10)} aria-label={labels?.date ?? `${side === "start" ? "Data załadunku" : "Data rozładunku"} ${o.id}`} onChange={(e) => onEdit(o.id, dateKey, e.target.value || null)} />
     </div>
   );
 }
@@ -116,8 +177,8 @@ function OrdersTable({ rows, flags, tpl, orders, onEditOrder, onEditMany }: { ro
  * Edycja składu wariantu: 📌 = zlecenie obowiązkowe w każdym wariancie (zmianę wprowadza „Ponów obliczenia”), „Usuń” i „Dodaj” zmieniają skład tego wariantu
  * (trasa, koszty i zysk liczą się od razu, ranking nie jest przestawiany do czasu „Ponów obliczenia”). Wariant zmieniony ręcznie ma ✏️ i zostaje w rankingu.
  */
-function VariantEditor({ rows, mandatory, fixed, fixedApplied, onFixed, others, onSave, orders, onEditOrder, onEditMany }: {
-  rows: Record<string, Cell>[]; mandatory: string[]; fixed: string[]; fixedApplied: string[]; onFixed: (ids: string[]) => void;
+function VariantEditor({ rows, mandatory, fixed, fixedApplied, checked, onStatus, others, onSave, orders, onEditOrder, onEditMany }: {
+  rows: Record<string, Cell>[]; mandatory: string[]; fixed: string[]; fixedApplied: string[]; checked: string[]; onStatus: (ids: string[], st: OrderStatus) => void;
   others: SimOrder[]; onSave: (ids: string[]) => Promise<string>; orders: Map<string, SimOrder>; onEditOrder: EditFn; onEditMany: EditManyFn;
 }) {
   const ids = rows.map((r) => String(r["Zlecenie"]));
@@ -131,10 +192,9 @@ function VariantEditor({ rows, mandatory, fixed, fixedApplied, onFixed, others, 
   const fixedFree = free.filter((o) => fixed.includes(o.id));                 // zafixowane, których ten wariant jeszcze nie ma: lista „do wdrożenia”
   const rest = free.filter((o) => !fixed.includes(o.id));
   const label = (o: SimOrder) => `${o.id} · ${o.client || "—"} · ${o.start_country} ${o.start_postal} → ${o.end_country} ${o.end_postal} · ${fmtInt(o.price_used_eur ?? o.price_eur)} EUR`;
-  const toggleFixed = (id: string, on: boolean) => onFixed(on ? [...new Set([...fixed, id])] : fixed.filter((x) => x !== id));
   const save = async () => {
     if (ids.filter((i) => drop.has(i)).some((i) => mand.has(i))) { setErr("Własnych i posiadanych zleceń nie można usunąć z wariantu - są obowiązkowe (usuń je w „Start i punkty dodatkowe”)."); return; }
-    if (ids.filter((i) => drop.has(i)).some((i) => fixed.includes(i))) { setErr("Zafixowane zlecenie jest obowiązkowe: najpierw odznacz zafixowanie (📌), potem je usuń."); return; }
+    if (ids.filter((i) => drop.has(i)).some((i) => fixed.includes(i))) { setErr("Zlecenie ze statusem Fix jest obowiązkowe: najpierw zmień jego status (na „— brak” albo „Sprawdzone”), potem je usuń."); return; }
     setBusy(true); setErr("");
     try {
       const msg = await onSave([...ids.filter((i) => !drop.has(i)), ...add]);
@@ -144,20 +204,19 @@ function VariantEditor({ rows, mandatory, fixed, fixedApplied, onFixed, others, 
   return (
     <div className="variant-editor">
       <h4 className="h4">Zlecenia w wariancie - edycja</h4>
-      <p className="small muted">📌 <b>Zafixowane</b> zlecenie jest obowiązkowe w każdym wariancie, dopóki go nie odznaczysz (zmianę wprowadza „Ponów obliczenia” nad rankingiem), a aplikacja pamięta je razem z jego statusem
-        (lista „Zafixowane zlecenia” nad rankingiem). <b>Usuń</b> i <b>Dodaj</b> zmieniają skład tego wariantu: trasa, koszty i zysk liczą się od razu, a ranking nie jest przestawiany, dopóki nie klikniesz „Ponów obliczenia”.
-        Wariant zmieniony ręcznie ma ✏️ i zostaje w rankingu. Lista „Dodaj” zaczyna się od zafixowanych zleceń, których ten wariant jeszcze nie ma.</p>
+      <p className="small muted"><b>Status</b> z listy działa od razu: 📌 <b>Fix (w realizacji)</b> = zlecenie jedzie w każdym wariancie (ranking liczy się od nowa), nie da się go usunąć z wariantu i wygrywa duplikat;
+        ✓ <b>Sprawdzone</b> = oferta potwierdzona (wygrywa duplikat, ranking pokazuje, ile zleceń wariantu jest sprawdzonych). <b>Usuń</b> i <b>Dodaj</b> zmieniają skład tego wariantu: trasa, koszty i zysk liczą się od razu,
+        a ranking nie jest przestawiany, dopóki nie klikniesz „Ponów obliczenia”. Wariant zmieniony ręcznie ma ✏️ i zostaje w rankingu. Lista „Dodaj” zaczyna się od zleceń Fix, których ten wariant jeszcze nie ma.</p>
       <div className="table-scroll detail-scroll"><table className="mini">
-        <thead><tr><th title="Zafixowane = obowiązkowe w każdym wariancie, do odznaczenia. Własne i posiadane zlecenia są obowiązkowe zawsze.">📌 Zafixowane</th><th title="Zaznacz i kliknij „Zapisz zmiany w wariancie”.">Usuń</th>
+        <thead><tr><th title={STATUS_HELP}>Status</th><th title="Zaznacz i kliknij „Zapisz zmiany w wariancie”.">Usuń</th>
           <th>Zlecenie</th><th>Zleceniodawca</th><th>🟢▲ Załadunek</th><th>🔴▼ Rozładunek</th><th className="r">LDM</th><th className="r">Waga (t)</th><th className="r">Cena (EUR)</th></tr></thead>
         <tbody>{rows.map((r) => {
           const id = String(r["Zlecenie"]);
           const st = fixedState(id, fixed, fixedApplied);
           return (
             <tr key={id}>
-              <td className="fixed-cell"><input type="checkbox" checked={mand.has(id) || fixed.includes(id)} disabled={mand.has(id)} aria-label={`Zafixuj ${id}`} onChange={(e) => toggleFixed(id, e.target.checked)}
-                         title={mand.has(id) ? "Własne i posiadane zlecenia są obowiązkowe zawsze." : "Zafixowane = obowiązkowe w każdym wariancie po „Ponów obliczenia”."} />
-                {mand.has(id) ? <span className="badge fixed own">obowiązkowe</span> : st && <span className={`badge fixed ${st}`} title={FIXED_LABEL[st]}>{st === "release" ? "do zwolnienia" : "zafixowane"}</span>}</td>
+              <td className="fixed-cell"><StatusSelect id={id} value={statusOf(id, fixed, checked)} locked={mand.has(id)} onChange={(i, v) => onStatus([i], v)} />
+                {mand.has(id) ? <span className="badge fixed own">obowiązkowe</span> : st && st !== "applied" && <span className={`badge fixed ${st}`} title={FIXED_LABEL[st]}>{st === "release" ? "do zwolnienia" : "czeka na ponowienie"}</span>}</td>
               <td><input type="checkbox" checked={drop.has(id)} aria-label={`Usuń ${id} z wariantu`} onChange={(e) => setDrop((d) => { const n = new Set(d); if (e.target.checked) n.add(id); else n.delete(id); return n; })} /></td>
               <td className="strong">{id}</td>
               {(() => {
@@ -196,10 +255,10 @@ function VariantEditor({ rows, mandatory, fixed, fixedApplied, onFixed, others, 
 }
 
 /** Szczegóły wybranego wariantu: trasa na mapie (z edycją przebiegu), koszty, harmonogram, przeprawy, krok po kroku i zlecenia. */
-export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fixedApplied, onFixed, vias, onVias, onBan, onBanWithOrders, onRemoveOrders, onSend, onTranseu, onEdit, onEditOrder, onEditMany, onSelectRank, notify, tpl }: {
-  v: SimVariant; aid: string; kind: "ltl" | "ftl"; orders: SimOrder[]; all: SimOrder[]; mandatory: string[]; fixed: string[]; fixedApplied: string[]; onFixed: (ids: string[]) => void;
+export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fixedApplied, checked, onStatus, vias, onVias, onBan, onBanWithOrders, onRemoveOrders, onSend, onTranseu, onEdit, onReorder, onEditOrder, onEditMany, onSelectRank, notify, tpl }: {
+  v: SimVariant; aid: string; kind: "ltl" | "ftl"; orders: SimOrder[]; all: SimOrder[]; mandatory: string[]; fixed: string[]; fixedApplied: string[]; checked: string[]; onStatus: (ids: string[], st: OrderStatus) => void;
   vias: Via[]; onVias: (vias: Via[]) => void; onBan: () => void; onBanWithOrders: (ids: string[]) => void; onRemoveOrders: (ids: string[]) => void; onSend: () => void;
-  onTranseu: (orders: SimOrder[]) => void; onEdit: (ids: string[]) => Promise<string>; onEditOrder: EditFn; onEditMany: EditManyFn; onSelectRank?: (rank: number) => void; notify: Notify; tpl: number;
+  onTranseu: (orders: SimOrder[]) => void; onEdit: (ids: string[]) => Promise<string>; onReorder: (stops: StopRef[]) => Promise<string>; onEditOrder: EditFn; onEditMany: EditManyFn; onSelectRank?: (rank: number) => void; notify: Notify; tpl: number;
 }) {
   const qc = useQueryClient();
   const [showGhosts, setShowGhosts] = useState(true);
@@ -312,8 +371,8 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fix
         {!d && <div className="empty">Ładowanie…</div>}
         {d && tab === "steps" && (
           <>
-            <StepsTable rows={d.steps} />
-            <VariantEditor rows={d.orders_table} mandatory={mandatory} fixed={fixed} fixedApplied={fixedApplied} onFixed={onFixed} others={all} onSave={onEdit} orders={byId} onEditOrder={onEditOrder} onEditMany={onEditMany} />
+            <StepsTable rows={d.steps} meta={d.steps_meta ?? []} orders={byId} onReorder={onReorder} onEditOrder={onEditOrder} onEditMany={onEditMany} />
+            <VariantEditor rows={d.orders_table} mandatory={mandatory} fixed={fixed} fixedApplied={fixedApplied} checked={checked} onStatus={onStatus} others={all} onSave={onEdit} orders={byId} onEditOrder={onEditOrder} onEditMany={onEditMany} />
           </>
         )}
         {d && tab === "orders" && (

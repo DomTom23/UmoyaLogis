@@ -43,3 +43,35 @@ def build_variant(orders: pd.DataFrame, ids: list[str], cost, opt: OptimizerPara
     if time_ctx is not None and time_ctx.params.enabled:
         why += " albo w oknach czasowych ofert (wyłącz „Uwzględniaj okna czasowe” w ustawieniach, żeby to sprawdzić)"
     return None, f"Nie da się ułożyć trasy dla zestawu {' + '.join(ids)}: {why}. Razem {ldm:g} LDM, {wt:g} t."
+
+
+def reorder_stops(variant: Variant, spec: list[dict], orders: pd.DataFrame, max_ldm: float, max_weight_t: float) -> tuple[Variant | None, str]:
+    """Ręczna kolejność przystanków wariantu (przeciąganie w „Przebiegu krok po kroku”): ``spec`` = lista ``{"kind", "order_id"}`` w żądanej kolejności, dokładnie te same przystanki
+    co w wariancie. Start pojazdu zostaje pierwszy, powrót ostatni; każde zlecenie musi mieć załadunek przed rozładunkiem, a naczepa w żadnym punkcie nie może przekroczyć limitu
+    LDM / t. Okna czasowe nie są warunkiem - wariant z przekroczonym terminem dostaje ostrzeżenie w harmonogramie, bo to użytkownik wybrał kolejność. Zwraca (nowy wariant, komunikat)."""
+    have = [(s.kind, str(s.order_id)) for s in variant.stops]
+    want = [(str(x.get("kind")), str(x.get("order_id"))) for x in (spec or []) if isinstance(x, dict)]
+    if sorted(want) != sorted(have):
+        return None, "Lista przystanków nie pasuje do tego wariantu (odśwież widok i spróbuj jeszcze raz)."
+    if have[0][0] == "S" and want[0] != have[0]:
+        return None, "Start pojazdu zostaje na początku trasy."
+    if have[-1][0] == "R" and want[-1] != have[-1]:
+        return None, "Powrót zostaje na końcu trasy."
+    pos = {k: i for i, k in enumerate(want)}
+    for kind, oid in want:
+        if kind == "U" and ("L", oid) in pos and pos[("L", oid)] > pos[(kind, oid)]:
+            return None, f"Zlecenie {oid}: rozładunek nie może być przed załadunkiem."
+    by_id = orders.set_index("id")
+    cur_l = cur_w = peak_l = peak_w = 0.0
+    for kind, oid in want:
+        if kind not in ("L", "U") or oid not in by_id.index:
+            continue
+        sign = 1.0 if kind == "L" else -1.0
+        cur_l += sign * float(by_id.at[oid, "ldm"])
+        cur_w += sign * float(by_id.at[oid, "weight_t"])
+        peak_l, peak_w = max(peak_l, cur_l), max(peak_w, cur_w)
+        if cur_l > max_ldm + 1e-9 or cur_w > max_weight_t + 1e-9:
+            return None, (f"Po załadunku {oid} na naczepie byłoby {cur_l:g} LDM / {cur_w:g} t - ponad limit {max_ldm:g} LDM / {max_weight_t:g} t. "
+                          "Rozładuj wcześniej inne zlecenie.")
+    by_key = {(s.kind, str(s.order_id)): s for s in variant.stops}
+    return dataclasses.replace(variant, stops=[by_key[k] for k in want], peak_ldm=peak_l, peak_weight_t=peak_w), ""

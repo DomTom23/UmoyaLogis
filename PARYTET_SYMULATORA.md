@@ -105,6 +105,13 @@ poprawione przy ponownym wklejeniu - `tests/test_api.py::test_one_order_database
 trasa powrotna, „Znajdź na Trans.eu”, praca dalej na wariancie z Kalkulatora i powrót (`tests/e2e/test_calc_to_sim.py::test_variant_goes_from_calculator_to_simulator_and_return_trip`),
 przeliczanie cen w walutach po bieżącym kursie, eksport CSV tabeli zleceń.
 
+Dodatki z przeglądu użyteczności (też tylko React; logika w `ltl/`, więc ranking jest ten sam):
+- **Mapy przybliżają się kółkiem tylko z Ctrl** (bez klawisza strona się przewija, na mapie pojawia się podpowiedź) - `tests/e2e/test_simulator_steps.py::test_map_zooms_only_with_ctrl_and_wheel_otherwise_scrolls_the_page`.
+- **Numeracja kroków = numery pinezek na mapie** (S, 1, 2, 3… R; punkt dodatkowy ma swój numer, `variant_detail.step_labels`; ta sama numeracja jest teraz w tabeli Streamlita) - `tests/test_cargo_rules.py::test_reorder_stops_keeps_the_set_of_stops_and_respects_trailer_limits`, `tests/e2e/test_simulator_steps.py::test_step_numbers_match_map_pins_and_order_can_be_changed`.
+- **Ręczna kolejność przystanków** w „Przebiegu krok po kroku” (przeciąganie ⠿ albo ▲▼; start pierwszy, powrót ostatni, załadunek przed rozładunkiem, limit naczepy; wariant zostaje w rankingu jako ✏️ i przeżywa „Ponów obliczenia”) i **edycja zleceń w komórkach kroków** - `tests/test_api.py::test_sim_steps_can_be_reordered_by_hand_and_numbering_matches_the_map`, `tests/e2e/test_simulator_steps.py::test_step_table_edits_orders_and_is_shared_with_the_other_tables`.
+- **Szybki punkt dodatkowy** przy tabeli zleceń i rankingu (kraj + kod; opcjonalnie data, LDM, waga, kwota i miejsce zrzutu) - `tests/e2e/test_quick_point.py::test_quick_point_next_to_the_orders_table_closes_with_esc_and_shows_up_in_steps`.
+- **Status zlecenia z listy rozwijanej** (Fix w realizacji = obowiązkowe w każdym wariancie od razu, bez „Ponów obliczenia”; Sprawdzone = pierwszeństwo przy duplikacie, kolumna w rankingu i podgląd „Tylko sprawdzone”) - `tests/test_api.py::test_order_status_checked_keeps_the_marked_offer_when_the_same_load_is_on_both_exchanges`, `tests/e2e/test_order_status.py::test_status_dropdown_in_the_orders_table_and_in_the_variant_editor`.
+
 ## Otwarte
 - **B13** (wklejanie bloku z Excela do tabeli zleceń) - jedyna znana funkcja Streamlita bez odpowiednika. Do decyzji, czy jest potrzebna, zanim Streamlit zostanie usunięty.
 - Przed usunięciem Streamlita: kilka dni pracy na React z przyciskiem zgłaszania braków; jeśli nic nie wyjdzie, usunąć `calculator.py`, `ltl/ui.py`, `ltl/send_ui.py`, `ltl/mapview.py`,

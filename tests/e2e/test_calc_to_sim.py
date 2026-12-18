@@ -1,4 +1,4 @@
-"""Kalkulator -> Symulator: mapa tylko z wybraną trasą, zafixowane zlecenia (status w pamięci, lista „Dodaj”), przekazanie wariantu do Symulatora
+"""Kalkulator -> Symulator: mapa tylko z wybraną trasą, zafixowane zlecenia (status Fix z listy działa od razu i jest w pamięci), przekazanie wariantu do Symulatora
 (dalej na jego podstawie i trasa powrotna)."""
 import re
 
@@ -34,7 +34,7 @@ def test_calculator_map_shows_only_the_selected_route(make_stack, page):
     assert until(page, lambda: blue() == n0, 20)
 
 
-def test_fixed_orders_panel_status_and_deploy_list(make_stack, page):
+def test_fix_status_from_the_dropdown_applies_at_once_and_survives_reload(make_stack, page):
     s = make_stack()
     page.goto(s.api_url + "/symulator")
     load_example(page)
@@ -43,22 +43,16 @@ def test_fixed_orders_panel_status_and_deploy_list(make_stack, page):
     assert "T3" in rows.nth(2).inner_text()
     rows.nth(2).click()                                                    # wariant T3 + T7
     page.wait_for_selector(".variant-editor tbody tr")
-    page.get_by_label("Zafixuj T3").check()
+    page.get_by_label("Status T3", exact=True).select_option("fix")                                        # status działa od razu: ranking liczy się od nowa z T3 w każdym wariancie
     panel = page.get_by_label("Zafixowane zlecenia", exact=True).first
     panel.wait_for()
-    assert "T3" in panel.inner_text() and "czeka na „Ponów obliczenia”" in panel.inner_text()      # status zafixowanego zlecenia
-    assert page.locator(".variant-editor .badge.fixed").first.inner_text() == "zafixowane"
-    # lista „Dodaj” w innym wariancie zaczyna się od zafixowanych (do wdrożenia)
-    rows.nth(0).click()
+    assert "T3" in panel.inner_text() and "zafixowane · obowiązkowe" in panel.inner_text()                # status zafixowanego zlecenia (bez „czeka na Ponów obliczenia”)
+    assert until(page, lambda: page.locator(".ranking tbody tr").count() > 0 and all("T3" in r.inner_text() for r in page.locator(".ranking tbody tr").all()), 60)
+    page.locator(".ranking tbody tr").first.click()
     page.wait_for_selector(".variant-editor tbody tr")
-    select = page.get_by_label("Dodaj zlecenie do wariantu")
-    group = select.locator("optgroup").first
-    assert group.get_attribute("label").startswith("📌 Zafixowane") and group.locator("option").count() == 1 and "T3" in group.locator("option").first.inner_text()
-    page.get_by_role("button", name="Wdróż zafixowane").click()
-    assert page.locator(".editor-add .chip-add.fixed").inner_text().startswith("📌 T3")
-    page.get_by_role("button", name="Zapisz zmiany w wariancie").click()
-    page.wait_for_selector(".ranking tbody tr:has-text('✏️')")
-    assert "T3" in page.locator(".sim-detail h3").inner_text()
+    assert page.get_by_label("Status T3", exact=True).input_value() == "fix"
+    # lista „Dodaj” nie ma grupy „do wdrożenia”: każdy wariant ma już zafixowane zlecenie
+    assert page.get_by_label("Dodaj zlecenie do wariantu").locator("optgroup", has_text="Zafixowane").count() == 0
     # zafixowane zostaje w pamięci (stan roboczy na serwerze) razem ze statusem - także po odświeżeniu strony
     assert poll(lambda: s.api("/api/sim/workspace").get("fixed") == ["T3"], timeout=20)
     page.reload()

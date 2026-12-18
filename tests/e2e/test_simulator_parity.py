@@ -65,7 +65,7 @@ def test_ranking_filters_columns_steps_and_detail_messages(make_stack, page):
     assert page.get_by_text("Km pełne / puste").count() == 1 and "razem" in page.locator(".kpi", has_text="Km pełne / puste").inner_text()
     page.wait_for_selector("text=Trasa po drogach dla ciężarówek")
     steps = page.locator(".steps tbody tr")
-    assert steps.count() >= 4 and steps.first.locator("td").first.inner_text() in ("1", "S")
+    assert steps.count() >= 4 and steps.first.locator("td").nth(1).inner_text() in ("1", "S")
     page.get_by_role("tab", name="Zlecenia w wariancie").click()
     assert page.locator(".orders-tab thead th", has_text="Kody do wyszukania").count() == 1
     page.get_by_role("tab", name="Przebieg krok po kroku").click()
@@ -83,10 +83,8 @@ def test_pin_recompute_and_manual_variant_edit_survive_refresh(make_stack, page)
     ids = [r.locator("td").nth(2).inner_text() for r in page.locator(".variant-editor tbody tr").all()]
     assert len(ids) >= 2
     keep = ids[0]
-    # przypięcie: ostrzeżenie do czasu „Ponów obliczenia”, potem zlecenie jest w każdym wariancie
-    page.get_by_label(f"Zafixuj {keep}").check()
-    page.wait_for_selector("text=Zmieniono zafixowane zlecenia")
-    page.get_by_role("button", name="Ponów obliczenia").click()
+    # status Fix z listy przy zleceniu działa od razu (bez „Ponów obliczenia”): zlecenie jest w każdym wariancie
+    page.get_by_label(f"Status {keep}", exact=True).select_option("fix")
     assert until(page, lambda: bool(log) and log[-1].json().get("fixed_applied") == [keep], 60)
     page.wait_for_selector(".ranking tbody tr")
     assert all(keep in r.locator("td").nth(1).inner_text() for r in page.locator(".ranking tbody tr").all())
@@ -95,7 +93,7 @@ def test_pin_recompute_and_manual_variant_edit_survive_refresh(make_stack, page)
     page.locator(".ranking tbody tr").first.click()
     page.get_by_label(f"Usuń {keep} z wariantu").check()
     page.get_by_role("button", name="Zapisz zmiany w wariancie").click()
-    page.wait_for_selector("text=najpierw odznacz zafixowanie")
+    page.wait_for_selector("text=najpierw zmień jego status")
     page.get_by_label(f"Usuń {keep} z wariantu").uncheck()
     # dodanie zlecenia zmienia wariant w miejscu i oznacza go ✏️; ranking nie jest przestawiany
     ids = [r.locator("td").nth(2).inner_text() for r in page.locator(".variant-editor tbody tr").all()]
@@ -114,10 +112,9 @@ def test_pin_recompute_and_manual_variant_edit_survive_refresh(make_stack, page)
     page.wait_for_selector(".sim-layout")
     open_variants(page)
     assert page.locator(".ranking tbody tr:has-text('✏️')").count() == 1
-    # odpięcie i ponowienie obliczeń zwalnia zlecenie
+    # zdjęcie statusu zwalnia zlecenie od razu
     page.locator(".ranking tbody tr").first.click()
-    page.get_by_label(f"Zafixuj {keep}").uncheck()
-    page.get_by_role("button", name="Ponów obliczenia").click()
+    page.get_by_label(f"Status {keep}", exact=True).select_option("")
     assert until(page, lambda: log[-1].json().get("fixed_applied") == [], 60)
 
 
@@ -145,7 +142,7 @@ def test_owned_orders_are_mandatory_in_every_variant(make_stack, page):
     # zlecenie posiadane jest obowiązkowe: przypięcie jest zaznaczone i zablokowane, a w puli Kalkulatora jest jego numer
     page.locator(".ranking tbody tr").first.click()
     page.wait_for_selector(".variant-editor tbody tr")
-    assert page.get_by_label("Zafixuj O1").is_checked() and page.get_by_label("Zafixuj O1").is_disabled()
+    assert page.get_by_label("Status O1", exact=True).input_value() == "fix" and page.get_by_label("Status O1", exact=True).is_disabled()
     assert "O1" in {o["id"] for o in s.api("/api/pool")["orders"]}
     # po odświeżeniu zlecenie posiadane zostaje (stan roboczy na serwerze)
     page.reload()

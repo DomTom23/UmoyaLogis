@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { RefreshCw, Trash2, X } from "lucide-react";
 import L from "leaflet";
 import { CircleMarker, MapContainer, Marker, Polyline, TileLayer, Tooltip, useMap } from "react-leaflet";
+import { CtrlWheelZoom } from "./CtrlWheelZoom";
 import "leaflet/dist/leaflet.css";
 import { api } from "./api";
 import { fmtDec1, fmtInt } from "./format";
@@ -64,6 +65,7 @@ export function RouteEditor({ route, fmt, onVia, onRecalc, onClose }: {
           <div className="map-wrap">
             {(busy || q.isFetching) && <div className="map-busy">{busy || "Przeliczanie trasy…"}</div>}
             <MapContainer center={[50, 10]} zoom={5} className="map editor-map" scrollWheelZoom zoomAnimation={false} fadeAnimation={false} markerZoomAnimation={false}>
+          <CtrlWheelZoom />
               <TileLayer attribution="&copy; OpenStreetMap" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
               {d?.legs.map((leg, j) => leg.length > 1 && (
                 <span key={j}>

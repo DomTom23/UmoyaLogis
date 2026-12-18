@@ -385,3 +385,52 @@ def test_return_point_adds_an_empty_leg_to_every_variant_and_changes_nothing_wit
         assert v.empty_km >= p.empty_km - 1e-6 and v.total_km >= p.total_km and v.profit < p.profit                      # powrót = dodatkowe puste km i koszty
         assert abs(v.total_km - (p.total_km + leg)) < 400                                                                # dojazd do bazy (kolejność punktów może się różnić)
     assert [s.kind for s in back[0].stops].count("R") == 1 and back[0].stops[-2].kind == "U"
+
+
+def test_reorder_stops_keeps_the_set_of_stops_and_respects_trailer_limits():
+    """Ręczna kolejność przystanków (przeciąganie w „krok po kroku”): ten sam zestaw przystanków, start pierwszy, powrót ostatni, załadunek przed rozładunkiem,
+    naczepa nigdy ponad limit LDM / t; numeracja kroków (``step_labels``) = S, 1, 2, 3... R, z punktem dodatkowym liczonym jak każdy inny przystanek."""
+    from ltl.optimizer import OptimizerParams, Stop, Variant
+    from ltl.variant_detail import step_labels
+    from ltl.variant_edit import reorder_stops
+    df = _opt_orders([("A", 52.5, 13.4, 48.9, 2.35, 8.0, 10, 1500), ("B", 52.52, 13.5, 48.8, 2.40, 8.0, 10, 1400)])
+    st = lambda oid, kind: Stop(oid, kind, "DE", "10115", "x", 52.5, 13.4)           # noqa: E731
+    stops = [st("START", "S"), st("A", "L"), st("A", "U"), st("P1", "W"), st("B", "L"), st("B", "U"), st("RETURN", "R")]
+    assert step_labels(stops) == ["S", "1", "2", "3", "4", "5", "R"]                  # punkt dodatkowy ma numer, więc kolejne kroki zgadzają się z pinezkami
+    assert step_labels(stops[1:-1]) == ["1", "2", "3", "4", "5"]
+    import dataclasses
+    kwargs = {f.name: 0 for f in dataclasses.fields(Variant) if f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING}
+    kwargs.update(order_ids=["A", "B"], stops=stops)
+    var = Variant(**kwargs)
+    ref = lambda ss: [{"kind": s.kind, "order_id": s.order_id} for s in ss]          # noqa: E731
+    opt = OptimizerParams()
+    same, why = reorder_stops(var, ref(stops), df, opt.max_ldm, opt.max_weight_t)
+    assert same is not None and why == "" and [s.order_id for s in same.stops] == [s.order_id for s in stops] and same.peak_ldm == 8.0
+    # punkt dodatkowy przed pierwszym zleceniem: dozwolone, zmienia tylko kolejność
+    moved, _ = reorder_stops(var, ref([stops[0], stops[3], *stops[1:3], *stops[4:]]), df, opt.max_ldm, opt.max_weight_t)
+    assert moved is not None and [s.order_id for s in moved.stops][:3] == ["START", "P1", "A"]
+    # załadunek B przed rozładunkiem A: 16 LDM > 15,6 - naczepa nie wytrzyma
+    over, why = reorder_stops(var, ref([stops[0], stops[1], stops[4], stops[2], stops[5], stops[3], stops[6]]), df, opt.max_ldm, opt.max_weight_t)
+    assert over is None and "ponad limit" in why and "B" in why
+    # rozładunek przed załadunkiem, ruszony start / powrót i lista z innego wariantu
+    assert "rozładunek" in reorder_stops(var, ref([stops[0], stops[2], stops[1], *stops[3:]]), df, 99, 99)[1]
+    assert "Start" in reorder_stops(var, ref([*stops[1:], stops[0]]), df, 99, 99)[1]
+    assert "Powrót" in reorder_stops(var, ref([stops[0], stops[6], *stops[1:6]]), df, 99, 99)[1]
+    assert "nie pasuje" in reorder_stops(var, ref(stops[:-1]), df, 99, 99)[1]
+
+
+def test_checked_or_fixed_order_wins_the_duplicate_against_the_timocom_offer():
+    """Status „Sprawdzone” / „Fix” (kolumna ``prefer``): przy tej samej ofercie na dwóch giełdach zostaje zlecenie, które ma status - także gdy domyślnie wygrałby Timocom;
+    ale zlecenie wykluczone z innego powodu (tu: bez ceny) nie wypiera żywej oferty."""
+    rows = [{"source": "Timocom", "price_eur": 1000.0, "client": "Alfa"}, {"source": "Trans.eu", "price_eur": 1000.0, "client": "Beta"}]
+    run = lambda df: analyze_orders(df, DEFAULT_RULES, True, FleetProfile(), DupParams(enabled=True), CostParams(), 0.0, Geo(), cargo=CargoRules())      # noqa: E731
+    plain = run(clean_edited(_frame(rows)))
+    assert plain[1].tolist() == [True, False] and "duplikat T0" in plain[0].loc[1, "exclusion"]                    # bez statusu: Timocom wygrywa
+    df = clean_edited(_frame(rows)).assign(prefer=[False, True])
+    out, use, _ = run(df)
+    assert use.tolist() == [False, True] and "duplikat T1" in out.loc[0, "exclusion"]                               # Trans.eu ze statusem zostaje
+    # zlecenie ze statusem, które samo nie przechodzi (bez ceny i bez szacunku), nie zabiera miejsca żywej ofercie
+    rows2 = [{"source": "Timocom", "price_eur": 1000.0, "client": "Alfa"}, {"source": "Trans.eu", "price_eur": None, "client": "Beta", "load_type": "FTL", "ldm": 13.6, "weight_t": 24.0}]
+    df2 = clean_edited(_frame(rows2)).assign(prefer=[False, True])
+    out2, use2, _ = run(df2)
+    assert use2.tolist() == [True, False] and "duplikat T0" in out2.loc[1, "exclusion"]
