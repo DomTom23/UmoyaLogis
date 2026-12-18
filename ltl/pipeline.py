@@ -10,7 +10,7 @@ import re
 import pandas as pd
 
 from .cargo import CargoRules, apply_cargo_rules
-from .duplicates import DupParams, find_duplicates, find_geo_duplicates
+from .duplicates import DupParams, find_duplicates, find_geo_duplicates, find_twin_cargo
 from .eligibility import FleetProfile, check_eligibility, is_ftl
 from .costs import profit
 from .geo import ROAD_FACTOR, add_coordinates, haversine_km
@@ -112,12 +112,18 @@ def classify_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, flee
 
 
 GEO_DUP_COLUMNS = ["id", "start_lat", "start_lon", "end_lat", "end_lon", "start_geo", "end_geo",
-                   "weight_t", "ldm", "load_date", "load_from", "load_to"]
+                   "weight_t", "ldm", "load_date", "load_from", "load_to", "start_country", "end_country", "price_eur"]
 
 
 def geo_duplicates(located: pd.DataFrame, prio: pd.Series, dup_params: DupParams) -> dict:
-    """Duplikaty wg położenia na mapie; tylko potrzebne kolumny (mały klucz dla pamięci podręcznej)."""
-    return find_geo_duplicates(located[[c for c in GEO_DUP_COLUMNS if c in located.columns]], prio, dup_params)
+    """Duplikaty wg położenia na mapie, a potem „identyczny ładunek” (``DupParams.twin_km``: ta sama waga, LDM, cena i daty, miejsca w większym promieniu) wśród ofert,
+    które zostały; tylko potrzebne kolumny (mały klucz dla pamięci podręcznej)."""
+    sub = located[[c for c in GEO_DUP_COLUMNS if c in located.columns]]
+    dup = find_geo_duplicates(sub, prio, dup_params)
+    if dup_params.twin_km > 0:
+        rest = sub[~sub.index.isin(list(dup))]
+        dup = {**dup, **find_twin_cargo(rest, prio.reindex(rest.index), dup_params)}
+    return dup
 
 
 def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet: FleetProfile, dup_params: DupParams, cost,

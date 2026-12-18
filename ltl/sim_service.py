@@ -89,7 +89,8 @@ def build_params(values: dict, rules_records: list | None, valhalla_url: str | N
         else rules_to_frame(DEFAULT_RULES)
     agg = bool(values["s_dagg"])
     dup = DupParams(enabled=bool(values["s_dup"]), prefix_len=int(values["s_dpre"]), geo_radius_km=float(values["s_dgeo2"]),
-                    city_match=agg, date_windows=agg, chain=agg, var_radius_km=effective_var_radius(values))
+                    city_match=agg, date_windows=agg, chain=agg, var_radius_km=effective_var_radius(values),
+                    twin_km=float(values.get("s_dtwin", 0.0)))
     fleet = FleetProfile(semi_trailer_only=bool(values["s_semi"]), accepted_bodies=tuple(values["s_bodies"]), adr=bool(values["s_adr"]),
                          tail_lift=bool(values["s_lift"]), exclude_cabotage=bool(values["s_cab"]), allow_ftl=bool(values["s_ftl"]))
     cargo = runtime.cargo_rules(values)
