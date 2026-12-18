@@ -803,6 +803,17 @@ def _parse_timocom_record_dates_first(rec: list[str], ref: date, ci: list[int], 
     return o
 
 
+_TC_HEADER_LABELS = {"Firma", "Miejsce początkowe", "Miejsce docelowe", "km", "Typy nadwozia", "Opis pojazdu"}      # nazwy kolumn tabeli Timocom (bez dwukropka: „Typy nadwozia:” to filtr)
+
+
+def _tc_header_end(lines: list[str]) -> int:
+    """Indeks pierwszej linii za nagłówkiem kolumn (Firma / Miejsce początkowe ... Opis pojazdu). Cała strona Timocom (menu, filtr wyszukiwania, nazwy kolumn) wklejona przed
+    ofertami ma ponad 50 linii nagłówka - dawniej szukany był tylko w pierwszych 30, więc menu i filtry stawały się „zleceniodawcą” pierwszej oferty, a „Tak” z filtra
+    „Wyszukaj wzdłuż trasy” kończyło fałszywą ofertę. Szukamy nazw kolumn do pierwszej linii „n/m”; bez nagłówka (sama lista) = 0."""
+    first = next((i for i, ln in enumerate(lines) if _TC_RATIO_RE.match(ln)), len(lines))
+    return max((i + 1 for i in range(first) if lines[i] in _TC_HEADER_LABELS), default=0)
+
+
 def _parse_timocom_vertical(lines: list[str], ref: Optional[date] = None) -> list[RawOrder]:
     ref = ref or date.today()
     orders, rec = [], []
@@ -822,9 +833,7 @@ def parse_raw(text: str) -> list[RawOrder]:
     text = text.replace("\r", "").replace("\u00a0", " ").replace("\u202f", " ")
     tc_lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
     if _is_timocom_vertical(tc_lines):
-        # nagłówek kolumn (Firma / Miejsce początkowe ... Opis pojazdu) zostaje odcięty przed pierwszą ofertą
-        start = next((i + 1 for i, ln in enumerate(tc_lines[:30]) if ln == "Opis pojazdu"), 0)
-        return _parse_timocom_vertical(tc_lines[start:])
+        return _parse_timocom_vertical(tc_lines[_tc_header_end(tc_lines):])
     if _is_card_text(text):
         orders = _parse_cards(text)
         return [o for o in orders if o.start and o.end and o.start[:2] != o.end[:2]]

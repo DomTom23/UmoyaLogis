@@ -3226,3 +3226,27 @@ def test_streamlit_and_react_simulators_agree_on_the_timocom_paste(tmp_path, mon
     got = {k: [("+".join(sorted(v["order_ids"])), round(v["profit"])) for v in res[k]["variants"]] for k in ("ltl", "ftl")}
     want_ftl = [("+".join(sorted(r.variant.order_ids)), round(r.ev["profit"])) for r in at.session_state["ranked_ftl"]["ranked"]]
     assert got["ftl"] == want_ftl and got["ftl"] and got["ltl"] == []
+
+
+def test_timocom_whole_page_paste_skips_menu_filters_and_trailing_panel():
+    """Cała strona Timocom wklejona razem z menu, filtrem wyszukiwania („Wyszukaj wzdłuż trasy: Tak”), nazwami kolumn i panelem szczegółów po liście: zlecenia czytane tak samo
+    jak sama lista. Dawniej nagłówek szukano tylko w 30 pierwszych liniach, więc menu i filtry stawały się zleceniodawcą pierwszej oferty."""
+    from ltl.parsers import parse_orders, parse_raw
+    chrome = "\n".join(["[TC ID: 1](https://example.test/profile)", "[Znajdź fracht](https://example.test/search)", "Powierzchnie ładunkowe", "Magazyny", "Przetargi",
+                        "Zablokuj pasek menu", "Znajdź fracht", "Wybierz szablon", "56218 Mülheim-Kärlich (180 km) ➔ 46-200 Kluczbork (180 km)", "Zapisane oferty",
+                        "Filtr wyszukiwania", "Od:", "DE 56218 Mülheim-Kärlich (180 km)", "Do:", "PL 46-200 Kluczbork (180 km)", "Wyszukaj wzdłuż trasy:", "Tak", "Typy nadwozia:",
+                        "Jumbo", "Firanka (Tautliner)", "Mega", "Ciężar:", "≤ 18 t", "Data załadunku:", "2026-12-18 - 2026-12-19", "Szukaj", "tylko nowe oferty",
+                        "Ukryj zduplikowane oferty", "Resetuj filtr", "Zachowaj jako szablon", "automatyczne odświeżanie", "Powiadomienia o nowych ofertach", "01:00", "Wyświetl mapę",
+                        "Firma", "Miejsce początkowe", "Miejsce docelowe", "km", "Typy nadwozia", "Opis pojazdu"])
+    offers = ["Avanti Trucking Srl\n4,8\n18.12\nBE\n3600 \nGenk\n18.12\nDE\n45699 \nHerten\n169\n-\n1/1\n13,60\n12,00\nPlandeka, Mega\n-\nNie",
+              "Spedition Koper GmbH\n5,0\n18.12 +3\nBE\n3600 \nGenk\n22.12\nDE\n95615 \nMarktredwitz\n613\n700,00 EUR\n1/1\n3,20\n5,10\nPlandeka, Jumbo\n-\nNie",
+              "Schenker Deutschland AG\n5,0\n18.12 +3\nDE\n09306 \nZettlitz\n21.12\nDE\n14641 \nWustermark\n227\n-\n1/1\n2,80\n2,20\nPlandeka\nTablica A\nTak"]
+    panel = "\n".join(["[Terms of use](https://example.test/terms)", "* 08606 Oelsnitz/Vogtl.", "* 14913 Jüterbog", "267km", "15,40m", "3,00t", "Oferty w obszarze mapy: 500 z 500",
+                       "DE Oelsnitz/Vogtl. > DE Jüterbog", "Zapisz ofertę", "AT, 5660 Taxenbach", "Typ pojazdu", "Pojazd z przyczepą", "Typy nadwozia", "Jumbo", "Cena frachtu",
+                       "Cena", "-", "Termin płatności", "30 dni", "Oblicz trasę", "Skontaktuj się"])
+    only_list = parse_orders("\n".join(offers))
+    whole = parse_orders(chrome + "\n" + "\n".join(offers) + "\n" + panel)
+    assert len(parse_raw(chrome + "\n" + "\n".join(offers) + "\n" + panel)) == 3
+    assert whole["client"].tolist() == only_list["client"].tolist() == ["Avanti Trucking Srl", "Spedition Koper GmbH", "Schenker Deutschland AG"]
+    assert whole[["start_postal", "end_postal", "ldm", "weight_t", "distance_km", "price_eur"]].equals(only_list[["start_postal", "end_postal", "ldm", "weight_t", "distance_km", "price_eur"]])
+    assert whole["price_eur"].tolist()[1] == 700.0 and whole["unload_date"].tolist()[1].isoformat() == only_list["unload_date"].tolist()[1].isoformat()
