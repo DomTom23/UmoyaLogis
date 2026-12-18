@@ -6,6 +6,9 @@ import { useMap } from "react-leaflet";
  * (dawniej mapa „kradła” przewijanie i nie dało się zjechać w dół strony nad nią), a na mapie na chwilę pojawia się podpowiedź.
  * Nasłuch jest na elemencie nadrzędnym w fazie przechwytywania - wyprzedza obsługę Leaflet niezależnie od kolejności rejestracji.
  */
+/** Czułość przybliżania: mniejszy krok (0,25 poziomu zamiast pełnego poziomu na każde „kliknięcie” kółka) i dłuższy odcinek kółka na poziom; wspólne dla wszystkich map. */
+export const ZOOM_OPTS = { zoomSnap: 0.25, zoomDelta: 0.5, wheelPxPerZoomLevel: 200, wheelDebounceTime: 60 } as const;
+
 export function CtrlWheelZoom() {
   const map = useMap();
   useEffect(() => {

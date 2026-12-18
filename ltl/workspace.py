@@ -333,6 +333,7 @@ def validate(plan: dict, max_ldm: float = MAX_LDM, max_t: float = MAX_T) -> list
     omap = _order_map(plan)
     seen_l, seen_u = set(), set()
     load_ldm = load_t = peak_ldm = peak_t = 0.0
+    peak_ldm_at = peak_t_at = ""
     for s in plan["stops"]:
         if s["kind"] == "W":
             continue
@@ -344,7 +345,10 @@ def validate(plan: dict, max_ldm: float = MAX_LDM, max_t: float = MAX_T) -> list
             seen_l.add(s["order_id"])
             load_ldm += o["ldm"]
             load_t += o["weight_t"]
-            peak_ldm, peak_t = max(peak_ldm, load_ldm), max(peak_t, load_t)
+            if load_ldm > peak_ldm:
+                peak_ldm, peak_ldm_at = load_ldm, s["order_id"]
+            if load_t > peak_t:
+                peak_t, peak_t_at = load_t, s["order_id"]
         else:
             if s["order_id"] not in seen_l:
                 problems.append(f"Zlecenie {s['order_id']}: rozładunek jest przed załadunkiem.")
@@ -355,9 +359,12 @@ def validate(plan: dict, max_ldm: float = MAX_LDM, max_t: float = MAX_T) -> list
         if oid not in seen_l or oid not in seen_u:
             problems.append(f"Zlecenie {oid} nie ma w trasie załadunku lub rozładunku.")
     if peak_ldm > max_ldm + 1e-9:
-        problems.append(f"Przeładowanie naczepy: do {peak_ldm:.1f} LDM (limit {max_ldm:g}).")
+        problems.append(f"Przeładowanie naczepy: po załadunku {peak_ldm_at} jest na niej {peak_ldm:.1f} LDM (limit {max_ldm:g}). Rozładuj wcześniej inne zlecenie albo zmień kolejność punktów.")
     if peak_t > max_t + 1e-9:
-        problems.append(f"Przeładowanie naczepy: do {peak_t:.1f} t (limit {max_t:g}).")
+        problems.append(f"Przeładowanie naczepy: po załadunku {peak_t_at} jest na niej {peak_t:.1f} t (limit {max_t:g}). Rozładuj wcześniej inne zlecenie albo zmień kolejność punktów.")
+    for o in plan["orders"]:
+        if not o.get("cancelled") and not (o.get("ldm") or 0) and not (o.get("weight_t") or 0):
+            problems.append(f"Zlecenie {o['id']}: brak LDM i wagi - nie da się sprawdzić, czy ładunek zmieści się w aucie (uzupełnij w tabeli).")
     for o in plan["orders"]:
         if o["start_lat"] is None or o["end_lat"] is None:
             problems.append(f"Zlecenie {o['id']}: nie ustalono położenia kodu pocztowego (sprawdź kraj i kod).")

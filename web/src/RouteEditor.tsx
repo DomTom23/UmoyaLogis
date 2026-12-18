@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw, Trash2, X } from "lucide-react";
 import L from "leaflet";
-import { CircleMarker, MapContainer, Marker, Polyline, TileLayer, Tooltip, useMap } from "react-leaflet";
-import { CtrlWheelZoom } from "./CtrlWheelZoom";
+import { MapContainer, Marker, Polyline, TileLayer, Tooltip, useMap } from "react-leaflet";
+import { CtrlWheelZoom, ZOOM_OPTS } from "./CtrlWheelZoom";
 import "leaflet/dist/leaflet.css";
 import { api } from "./api";
-import { fmtDec1, fmtInt } from "./format";
+import { fmtDec1, fmtHM, fmtInt } from "./format";
 import type { RouteSheet } from "./types";
 import { DragVia, viaIcon, type ViaEvent } from "./viaDrag";
 
@@ -64,7 +64,7 @@ export function RouteEditor({ route, fmt, onVia, onRecalc, onClose }: {
         <div className="editor-grid">
           <div className="map-wrap">
             {(busy || q.isFetching) && <div className="map-busy">{busy || "Przeliczanie trasy…"}</div>}
-            <MapContainer center={[50, 10]} zoom={5} className="map editor-map" scrollWheelZoom zoomAnimation={false} fadeAnimation={false} markerZoomAnimation={false}>
+            <MapContainer center={[50, 10]} zoom={5} className="map editor-map" scrollWheelZoom {...ZOOM_OPTS} zoomAnimation={false} fadeAnimation={false} markerZoomAnimation={false}>
           <CtrlWheelZoom />
               <TileLayer attribution="&copy; OpenStreetMap" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
               {d?.legs.map((leg, j) => leg.length > 1 && (
@@ -83,10 +83,10 @@ export function RouteEditor({ route, fmt, onVia, onRecalc, onClose }: {
                   }} />
               ))}
               {d?.stops.map((s, j) => (
-                <CircleMarker key={j} center={[s.lat, s.lon]} radius={s.kind === "S" ? 8 : 6}
-                              pathOptions={{ color: "#fff", weight: 2, fillColor: s.kind === "L" ? "#16a34a" : s.kind === "U" ? "#dc2626" : s.kind === "S" ? "#0f172a" : "#d97706", fillOpacity: 1 }}>
-                  <Tooltip>{j + 1}. {KIND(s.kind)} {s.order_id !== "START" ? s.order_id : ""}<br />{s.country} {s.postal} {s.city}</Tooltip>
-                </CircleMarker>
+                <Marker key={`s${j}`} position={[s.lat, s.lon]} zIndexOffset={500} interactive
+                        icon={L.divIcon({ className: "", iconSize: undefined, iconAnchor: [13, 13], html: `<div class="pin ${s.kind}">${s.step ?? j + 1}</div>` })}>
+                  <Tooltip>{s.step ?? j + 1}. {KIND(s.kind)} {s.order_id !== "START" ? s.order_id : ""}<br />{s.country} {s.postal} {s.city}</Tooltip>
+                </Marker>
               ))}
               <DragVia drag={drag} onCancel={() => setDrag(null)}
                 onDrop={(leg, lat, lon) => { setDrag(null); run("Przeliczanie trasy…", () => onVia({ action: "add_via", leg, lat, lon })); }} />
@@ -100,6 +100,15 @@ export function RouteEditor({ route, fmt, onVia, onRecalc, onClose }: {
               <div className="kpi"><span>Marża łącznie</span><b className={(c?.profit ?? 0) >= 0 ? "pos" : "neg"}>{c?.profit != null ? `${fmtInt(c.profit)} €` : "—"}</b>
                 <em>koszty {c?.total != null ? `${fmtInt(c.total)} €` : "—"}{Math.abs(dProfit) >= 1 ? ` · ${dProfit > 0 ? "+" : ""}${fmtInt(dProfit)} € po zmianach` : ""}</em></div>
             </div>
+            {(d?.leg_info?.length ?? 0) > 0 && (
+              <table className="ms-tbl" aria-label="Odcinki trasy w edytorze">
+                <thead><tr><th>Odcinek</th><th className="r">km</th><th className="r">Czas</th></tr></thead>
+                <tbody>{d!.leg_info!.map((l) => (
+                  <tr key={l.leg}><td><span className="seg"><b>{l.from_step}</b>→<b>{l.to_step}</b></span></td>
+                    <td className="r">{fmtInt(Math.round(l.km))}</td><td className="r">{fmtHM(l.h)}</td></tr>
+                ))}</tbody>
+              </table>
+            )}
             {route.crossings.length > 0 && <p className="small">Na trasie: {route.crossings.map((x) => x.name).join("; ")}.</p>}
             <h4>Punkty pośrednie ({nVias})</h4>
             {nVias === 0 && <p className="small muted">Brak - trasa jedzie najkrótszą drogą wybraną przez serwer tras.</p>}

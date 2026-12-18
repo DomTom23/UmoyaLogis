@@ -25,7 +25,7 @@ from .geo import Geocoder
 from .routing import LRUCache
 from .route_edit import apply_edit
 from .schedule import ScheduleParams, from_h
-from .variant_detail import stop_table
+from .variant_detail import step_labels, stop_table
 from .settings import DEFAULT_FORMAT, load_global
 from . import nbp
 from . import archive as arch
@@ -92,6 +92,11 @@ class WsCtx:
         return runtime.cargo_rules(self.vals)
 
 
+def _place_text(st: dict) -> str:
+    """Miejsce przystanku do opisów odcinków: „DE 22867 Hamburg”."""
+    return " ".join(x for x in (st.get("country"), st.get("postal"), st.get("city")) if x)
+
+
 class WorkspaceService:
     def __init__(self, store: Store, valhalla_url: str | None = None):
         self.store = store
@@ -134,6 +139,16 @@ class WorkspaceService:
         df = self.store.vehicles(active_only=False)
         df = df[df["id"] == int(vid)]
         return jsonable(df.iloc[0].to_dict()) if len(df) else None
+
+    def plan_problems(self, variant_id: int) -> list[str]:
+        """Problemy planu wariantu (przeładowanie naczepy, brak LDM i wagi, zła kolejność punktów) - zwracane po dodaniu zleceń, żeby ostrzec od razu."""
+        vrow = self.store.get_variant(variant_id)
+        route = self.store.get_route(vrow["route_id"]) if vrow else None
+        vehicle = self.vehicle(route["vehicle_id"]) if route else None
+        if not vehicle:
+            return []
+        plan = self._plan(vrow)
+        return ws.validate(plan, vehicle["max_ldm"], vehicle["max_weight_t"]) if (plan["orders"] or plan["stops"]) else []
 
     # ------------------------------------------------------------ arkusz wariantu i auta
     def _plan(self, vrow: dict) -> dict:
@@ -368,10 +383,43 @@ class WorkspaceService:
         e, why, _ = evaluate_plan(ctx, plan, vehicle, chain) if plan["orders"] else (None, "empty", [])
         if e is None:
             return {"stops": [], "legs": [], "vias": [], "why": why}
-        stops = [{"kind": s.kind, "order_id": s.order_id, "lat": s.lat, "lon": s.lon, "country": s.country, "postal": s.postal,
-                  "city": s.city} for s in e.v.stops]
+        labels = step_labels(e.v.stops)                      # ta sama numeracja co w „Przebiegu krok po kroku” w Symulatorze: S, 1, 2, 3…
+        by_id = e.frame.set_index("id") if len(e.frame) else None
+        timing = e.sch.stops if len(e.sch.stops) == len(e.v.stops) else []
+        stops, ldm, wt = [], 0.0, 0.0
+        for i, s in enumerate(e.v.stops):
+            o = by_id.loc[s.order_id] if (by_id is not None and s.kind in ("L", "U") and s.order_id in by_id.index) else None
+            if o is not None:
+                sign = 1 if s.kind == "L" else -1
+                ldm = max(ldm + sign * float(o.get("ldm") or 0), 0.0)
+                wt = max(wt + sign * float(o.get("weight_t") or 0), 0.0)
+            t = timing[i] if timing else None
+            stops.append({"kind": s.kind, "order_id": s.order_id, "lat": s.lat, "lon": s.lon, "country": s.country, "postal": s.postal,
+                          "city": s.city, "step": labels[i], "client": (str(o.get("client") or "") if o is not None else ""),
+                          "ldm_after": round(ldm, 2), "t_after": round(wt, 2),
+                          "arrive": from_h(t.arrive_h).isoformat(timespec="minutes") if t else None,
+                          "depart": from_h(t.end_h).isoformat(timespec="minutes") if t else None,
+                          "wait_h": round(t.wait_h, 1) if t else 0.0, "rest_h": round(t.rest_h, 1) if t else 0.0,
+                          "late_h": round(t.late_h, 1) if t else 0.0})
         legs = [[[float(p[0]), float(p[1])] for p in (leg.shape or [])] for leg in e.route.legs]
-        return jsonable({"stops": stops, "legs": legs, "vias": [{"id": v.id, "leg": v.leg, "lat": v.lat, "lon": v.lon} for v in e.vias],
+        leg_info, cum_km, cum_h = [], 0.0, 0.0
+        for i, (a, b, leg) in enumerate(zip(stops, stops[1:], e.route.legs)):
+            cum_km += float(leg.km)
+            cum_h += float(leg.hours)
+            leg_info.append({"leg": i, "from_step": a["step"], "to_step": b["step"], "from": _place_text(a), "to": _place_text(b),
+                             "km": round(float(leg.km), 1), "h": round(float(leg.hours), 2), "cum_km": round(cum_km, 1), "cum_h": round(cum_h, 2),
+                             "loaded": a["ldm_after"] > 0 or a["t_after"] > 0, "straight": i in e.route.straight_legs,
+                             "ldm": a["ldm_after"], "t": a["t_after"], "note": getattr(leg, "note", "") or ""})
+        totals = {"km": round(float(e.route.km), 1), "h": round(float(e.route.hours), 2),
+                  "loaded_km": round(sum(x["km"] for x in leg_info if x["loaded"]), 1),
+                  "empty_km": round(sum(x["km"] for x in leg_info if not x["loaded"]), 1),
+                  "peak_ldm": round(e.v.peak_ldm, 2), "peak_t": round(e.v.peak_weight_t, 2),
+                  "max_ldm": vehicle["max_ldm"], "max_t": vehicle["max_weight_t"],
+                  "start": from_h(e.sch.start_h).isoformat(timespec="minutes"), "end": from_h(e.sch.end_h).isoformat(timespec="minutes"),
+                  "wait_h": round(e.sch.wait_h, 1), "rest_h": round(e.sch.rest_h, 1)}
+        return jsonable({"stops": stops, "legs": legs, "leg_info": leg_info, "totals": totals,
+                         "crossings": [{"kind": c.kind, "name": c.name} for c in e.ev.get("crossings", [])],
+                         "vias": [{"id": v.id, "leg": v.leg, "lat": v.lat, "lon": v.lon} for v in e.vias],
                          "straight_legs": list(e.route.straight_legs), "error": e.route.error, "notes": e.route.notes, "why": ""})
 
     # ------------------------------------------------------------ edycje z kontrolą wersji

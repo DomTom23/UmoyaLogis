@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from ltl import archive as arch
 from ltl import nbp
+from ltl import parsers
 from ltl import cargo
 from ltl import quality
 from ltl import workspace as ws
@@ -1000,6 +1001,9 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
                 n += 1
             m["id"] = (m.get("id") or f"M{n}").strip()
             taken.add(m["id"])
+            if not m.get("ldm") and not m.get("weight_t"):                  # brak LDM i wagi = cała naczepa (jak w Symulatorze), żeby limit auta był sprawdzany
+                m["ldm"], m["weight_t"] = parsers.FULL_TRUCK_LDM, parsers.FULL_TRUCK_TONS
+                m["note"] = (str(m.get("note") or "") + " Brak LDM i wagi: przyjęto całą naczepę (13,6 LDM / 24 t) - popraw w tabeli.").strip()
             if ctx.cargo.t_per_ldm and m.get("weight_t"):                  # 1 LDM = 1,75 t: waga większa niż wynika z LDM podnosi LDM
                 fixed = cargo.effective_ldm(m.get("ldm"), m.get("weight_t"), ctx.cargo.t_per_ldm)
                 if fixed is not None:
@@ -1021,7 +1025,8 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
         ws.add_orders(plan, rest + manual, [(x.get("kind"), x.get("order_id")) for x in b.stops])
         if new_start is not None:                             # ten sam punkt początkowy co w wariancie Symulatora (i data wyjazdu, gdy ręczna)
             ws.apply_start(plan, new_start, False, b.start_at)
-    return {"version": svc.edit_variant(variant_id, b.version, mutate, scope.user or "—")}
+    version = svc.edit_variant(variant_id, b.version, mutate, scope.user or "—")
+    return {"version": version, "problems": svc.plan_problems(variant_id)}
 
 
 @app.delete("/api/variants/{variant_id}/orders/{order_id}", dependencies=[Depends(auth)])

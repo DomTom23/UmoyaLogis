@@ -134,6 +134,44 @@ def test_map_and_pool(client):
     assert [k["order_id"] for k in c.get(f"/api/variants/{vid_}").json()["children"]] == ["T0", "T1", "Z9"]
 
 
+def test_map_has_step_numbers_leg_info_and_totals(client):
+    """Mapa Kalkulatora: numery kroków jak w Symulatorze (S, 1, 2…), opis odcinków (km, godziny, narastająco) i podsumowanie trasy."""
+    c, store, vid = client
+    vid_ = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]["variant_id"]
+    m = c.get(f"/api/variants/{vid_}/map").json()
+    assert [s["step"] for s in m["stops"]] == ["S", "1", "2", "3", "4"]
+    assert len(m["leg_info"]) == len(m["legs"]) == 4
+    first, last = m["leg_info"][0], m["leg_info"][-1]
+    assert first["from_step"] == "S" and first["to_step"] == "1" and first["from"] and first["to"]
+    assert max(x["km"] for x in m["leg_info"]) > 0 and max(x["h"] for x in m["leg_info"]) > 0
+    assert first["loaded"] is False                                              # z bazy do pierwszego załadunku jedziemy pusto
+    assert last["cum_km"] == pytest_approx(m["totals"]["km"], 1.0) and last["cum_h"] == pytest_approx(m["totals"]["h"], 0.1)
+    assert abs(m["totals"]["loaded_km"] + m["totals"]["empty_km"] - m["totals"]["km"]) < 0.5
+    assert m["totals"]["peak_ldm"] > 0 and m["totals"]["max_ldm"] == 15.6
+    assert all(s["ldm_after"] >= 0 for s in m["stops"]) and m["stops"][-1]["ldm_after"] == 0     # po ostatnim rozładunku naczepa jest pusta
+    assert m["stops"][1]["arrive"] and m["stops"][1]["depart"]
+
+
+def pytest_approx(x, tol):
+    import pytest
+    return pytest.approx(x, abs=tol)
+
+
+def test_manual_order_is_checked_against_the_vehicle_capacity(client):
+    """Ręcznie dodane zlecenie: za duży ładunek daje ostrzeżenie od razu w odpowiedzi, a brak LDM i wagi = cała naczepa (nie 0 / 0)."""
+    c, store, vid = client
+    vid_ = c.get(f"/api/vehicles/{vid}/fleet?scope=group").json()["routes"][0]["variant_id"]
+    ver = c.get(f"/api/variants/{vid_}").json()["version"]
+    base = {"id": "M1", "client": "X", "start_country": "DE", "start_postal": "20095", "end_country": "FR", "end_postal": "75001",
+            "start_lat": 53.5, "start_lon": 10.0, "end_lat": 48.8, "end_lon": 2.3, "price_eur": 500.0, "ldm": 20.0, "weight_t": 5.0}
+    r = c.post(f"/api/variants/{vid_}/orders", json={"version": ver, "manual": [base]}, headers={"X-User": "Ala"}).json()
+    assert any("Przeładowanie naczepy" in p and "LDM" in p for p in r["problems"])
+    ver = r["version"]
+    empty = {**base, "id": "M2", "ldm": None, "weight_t": None}
+    r = c.post(f"/api/variants/{vid_}/orders", json={"version": ver, "manual": [empty]}, headers={"X-User": "Ala"}).json()
+    row = next(k for k in c.get(f"/api/variants/{vid_}").json()["children"] if k["order_id"] == "M2")
+    assert row["LDM"] == 13.6                                                    # brak LDM i wagi: przyjęto całą naczepę
+
 # ---------------------------------------------------------------- konta i logowanie
 def test_accounts_setup_login_identity_and_admin(client, monkeypatch):
     from ltl.accounts import Accounts

@@ -69,9 +69,24 @@ export interface PoolOrder {
   heavy?: boolean; t_per_ldm?: number | null;                                                  // ciężka oferta (więcej ton na 1 LDM niż norma): tylko zaznaczona
   swapped?: boolean; date_issue?: boolean; quality_note?: string;                              // zamieniona waga i LDM (poprawione) / rozładunek przed załadunkiem: tylko zaznaczone
 }
+export interface MapStop {
+  kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string;
+  step?: string; client?: string; ldm_after?: number; t_after?: number; arrive?: string | null; depart?: string | null;
+  wait_h?: number; rest_h?: number; late_h?: number;
+}
+/** Odcinek trasy między dwoma kolejnymi przystankami: długość, czas jazdy, narastająco od startu i czy auto jedzie z ładunkiem. */
+export interface MapLeg {
+  leg: number; from_step: string; to_step: string; from: string; to: string; km: number; h: number; cum_km: number; cum_h: number;
+  loaded: boolean; straight: boolean; ldm: number; t: number; note: string;
+}
+export interface MapTotals {
+  km: number; h: number; loaded_km: number; empty_km: number; peak_ldm: number; peak_t: number; max_ldm: number; max_t: number;
+  start: string; end: string; wait_h: number; rest_h: number;
+}
 export interface MapData {
-  stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string }[];
+  stops: MapStop[];
   legs: [number, number][][]; vias: { id: number; leg: number; lat: number; lon: number }[]; straight_legs?: number[]; error?: string; notes?: string[]; why: string;
+  leg_info?: MapLeg[]; totals?: MapTotals; crossings?: { kind: string; name: string }[];
 }
 export type Scope = "group" | "personal";
 export interface TableView {
