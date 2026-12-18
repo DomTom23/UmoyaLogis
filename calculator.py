@@ -28,7 +28,7 @@ from ltl.variant_edit import build_variant
 from ltl.ordertable import code_match, filter_orders, merge_edits, parse_codes
 from ltl.runtime import short_rule as _short_rule
 from ltl.runtime import work_rules as _work_rules
-from ltl.pricing import DEFAULT_RULES, RULE_COLUMNS, DIRECTION_LABELS, ShortRule, apply_price_rules, frame_to_rules, rules_to_frame
+from ltl.pricing import DEFAULT_RULES, RULE_COLUMNS, DIRECTION_LABELS, ShortRule, apply_price_rules, frame_to_rules, rules_to_frame, split_reasons
 from ltl.ranking import Ranked, rank_by_real_routes, ranked_to_frame, variant_key
 from ltl.schedule import ScheduleParams, from_h, order_windows
 from ltl.route_edit import apply_edit, evaluate_route, route_for_variant
@@ -1212,7 +1212,7 @@ with tab_orders:
            ("Wykluczone", f"{len(orders) - n_use}", None, "", "Oferty, które nie wejdą do wariantów (powody poniżej).")])
     if n_use < len(orders):
         reasons = Counter(r.split(":")[0] if r.startswith("bez ceny") else "duplikat" if r.startswith("duplikat") else r
-                          for why in orders.loc[~use, "exclusion"] for r in why.split(", ") if r)
+                          for why in orders.loc[~use, "exclusion"] for r in split_reasons(why))
         st.caption("Wykluczone (oferta może mieć kilka powodów): " +
                    "; ".join(f"{r} - {n}" for r, n in reasons.most_common()) +
                    ". Warunki zmienisz w panelu bocznym („Dopasowanie ofert do zestawu”, „Ceny szacunkowe”).")

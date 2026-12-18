@@ -498,6 +498,7 @@ def test_sim_estimate_cost_limit_and_pool_follow_the_latest_analysis(sim_client)
     an = c.post("/api/sim/analyze", json={"orders": [nopr], "online": False}).json()
     o = an["orders"][0]
     assert o["price_kind"] == "brak" and "ponad 0,5 x koszt zlecenia" in o["exclusion"] and "paliwo" in o["exclusion"] and "myto" in o["exclusion"]
+    assert [r["reason"] for r in an["summary"]["reasons"]] == ["bez ceny"] and an["summary"]["reasons"][0]["count"] == an["summary"]["excluded"]   # „430 km)” nie jest osobnym powodem
     assert an["summary"]["used"] == 0 and c.get("/api/pool").json()["orders"] == []     # pula nie trzyma starego wyniku
     c.put("/api/sim/settings", json={"values": {"s_estratio": 2.0}})
     c.post("/api/sim/analyze", json={"orders": [nopr], "online": False})
@@ -1808,6 +1809,7 @@ def test_identical_cargo_offered_with_different_addresses_is_one_duplicate(sim_c
         assert by[i]["exclusion"].startswith("duplikat T1573 (identyczny ładunek") and "200 km" in by[i]["exclusion"]
     assert by["T1573"]["dup_also"].count("T1163") == 1 and "T1579" in by["T1573"]["dup_also"]
     assert {"reason": "duplikat", "count": 2} in an["summary"]["reasons"]
+    assert [r["reason"] for r in an["summary"]["reasons"]] == ["duplikat"]                                              # przecinki w nawiasie nie tworzą osobnych powodów („LDM”, „cena i data”...)
     # promień 100 km: Clarensac (160 km od Le Pradet) zostaje osobno, Meyrargues (70 km) wciąż jest duplikatem
     c.put("/api/sim/settings", json={"values": {"s_dtwin": 100}})
     by = {o["id"]: o for o in c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()["orders"]}

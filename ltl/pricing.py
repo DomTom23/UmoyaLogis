@@ -10,6 +10,7 @@ Każda cena szacunkowa ma opis (``price_note``: skąd się wzięła i jak policz
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import pandas as pd
@@ -280,9 +281,19 @@ def apply_short_rule_by_distance(orders: pd.DataFrame, candidates: pd.Series, sh
         if "geo_precise" in df.columns and not bool(df.at[idx, "geo_precise"]):       # kod bez dokładnej lokalizacji: odległość jest tylko orientacyjna
             note[i] += " Uwaga: położenie co najmniej jednego kodu jest przybliżone, więc odległość (i próg 300 km) jest orientacyjna."
         rule_names[i] = f"{short.label} · {tier_label}"
-        excl[i] = ", ".join(x for x in str(excl[i]).split(", ") if x and not x.startswith("bez ceny"))
+        excl[i] = ", ".join(x for x in split_reasons(excl[i]) if not x.startswith("bez ceny"))
     df["price_used_eur"], df["price_kind"], df["price_note"], df["price_rule"], df["exclusion"] = price, kind, note, rule_names, excl
     return df
+
+
+_REASON_SEP = re.compile(r", (?![^()]*\))")        # przecinek ze spacją poza nawiasem
+
+
+def split_reasons(text) -> list[str]:
+    """Powody wykluczenia z kolumny ``exclusion`` (rozdzielone „, ”). Przecinki w nawiasach należą do jednego powodu - np. „bez ceny: szacunek ... (883 EUR = paliwo 197 + praca 600
+    + myto 86, 430 km)” albo „duplikat T1 (identyczny ładunek: ta sama waga, LDM, cena i data, miejsca do 200 km)” - więc nie rozcinamy ich (dawniej podsumowanie
+    liczyło „430 km)” albo „LDM” jako osobne powody)."""
+    return [r for r in _REASON_SEP.split(str(text or "")) if r]
 
 
 def limit_estimates_by_cost(orders: pd.DataFrame, distance_km, cost, max_ratio: float = 2.0) -> pd.DataFrame:
