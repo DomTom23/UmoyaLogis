@@ -77,7 +77,7 @@ def test_last_order_edit_can_be_undone_also_in_the_database_and_ranking_has_arro
     btn.wait_for()
     btn.click()                                                                       # przycisk cofa wartość w tabeli i w bazie zleceń
     assert poll(lambda: st.history_row_by_uid(uid)["price_eur"] == before)
-    assert page.get_by_label("Cena T3").input_value() == str(int(before)) or float(page.get_by_label("Cena T3").input_value()) == before
+    assert poll(lambda: float(page.get_by_label("Cena T3").input_value() or 0) == before)                  # tabela dochodzi do wartości po odpowiedzi serwera (pod obciążeniem nie od razu)
     assert page.get_by_role("button", name=re.compile("Cofnij zmianę")).count() == 0   # stos pusty - przycisk znika
     # Ctrl+Z poza polami tekstowymi działa tak samo
     price = page.get_by_label("Cena T3")

@@ -47,7 +47,7 @@ def test_three_sections_start_finish_pay_and_resume(make_stack, page):
     assert poll(lambda: len(s.api("/api/vehicles/1/done?scope=group")["routes"]) == 1)
     assert [r["route_id"] for r in s.fleet()] == [second["route_id"]]
     page.wait_for_selector("tbody.sec-body.st-done", state="detached")                              # sekcja zakończonych jest zwinięta
-    assert "1" in page.locator("tbody.sec-head.st-done .sec-count").inner_text()
+    page.wait_for_function("() => (document.querySelector('tbody.sec-head.st-done .sec-count')?.innerText || '').includes('1')", timeout=15000)      # licznik czeka na odświeżenie listy zakończonych
     page.get_by_label("Szukaj w trasach i zleceniach").fill("Knubben")                              # wyszukiwanie otwiera same sekcje z wynikami, także zwiniętą „Zakończone”
     page.wait_for_selector("tbody.sec-body.st-done tr.row-route")
     page.get_by_label("Szukaj w trasach i zleceniach").fill("")
