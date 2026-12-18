@@ -1,7 +1,7 @@
 /** Typy Symulatora (odpowiedzi `/api/sim/*`). */
 export type FieldWhen = { key: string; truthy?: boolean; equals?: string | number } | null;
 export interface SimField {
-  key: string; label: string; kind: "number" | "bool" | "choice" | "multi" | "rules" | "text" | "countries";
+  key: string; label: string; kind: "number" | "bool" | "choice" | "multi" | "rules" | "text" | "countries" | "fxstatus";
   min?: number; max?: number; step?: number; int?: boolean; unit?: string; help?: string; placeholder?: string; when: FieldWhen;
   options?: { value: string | number; label: string }[];
 }
@@ -70,6 +70,11 @@ export interface SimMapData {
   stops: { kind: string; order_id: string; lat: number; lon: number; country: string; postal: string; city: string; step?: string }[];     // step = numer kroku (ten sam co w tabeli „krok po kroku”)
   legs: [number, number][][]; straight_legs: number[]; error: string; notes: string[];
   leg_info?: { from: string; from_kind: string; to: string; to_kind: string; km: number; h: number }[];          // dymek odcinka po najechaniu
+}
+/** Kursy walut z NBP: skąd są bieżące kursy i kiedy była ostatnia aktualizacja (``GET /api/sim/fx``). */
+export interface FxState {
+  auto: boolean; source: string; table: string; date: string; ok_at: string | null; next_at: string | null; error: string; from_nbp: boolean;
+  rates: { pln: number; gbp: number; chf: number };
 }
 export interface Origin { country: string; postal: string }
 

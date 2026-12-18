@@ -34,6 +34,7 @@ SPEC: dict[str, tuple] = {
     "s_est": (True, "bool"), "s_avoidch": (True, "bool"),
     "s_sh_on": (True, "bool"), "s_sh_km": (300.0, "num", 0.0, 1000.0), "s_sh_from": (1.0, "num", 0.0, 13.6), "s_sh_split": (4.0, "num", 0.1, 13.6),
     "s_sh_to": (11.9, "num", 0.1, 13.6), "s_sh_p1": (300.0, "num", 0.0, 5000.0), "s_sh_p2": (500.0, "num", 0.0, 5000.0),         # osobne szacowanie krótkich tras
+    "s_fxauto": (True, "bool"),                                                      # kursy PLN/GBP/CHF z NBP co 12 godzin (ltl/nbp.py); wyłączone = kursy wpisane ręcznie
     "s_estratio": (2.0, "num", 0.0, 10.0), "s_gbp": (1.16, "num", 0.5, 2.0), "s_chf": (1.07, "num", 0.5, 2.0),            # EUR za 1 GBP / 1 CHF (PLN: s_pln = PLN za 1 EUR)
     "s_minprice": (250.0, "num", 0.0, 5000.0),                                       # oferta z ceną poniżej tej kwoty (EUR) jest wyceniana szacunkiem jak oferta bez ceny; 0 = wyłączone
     "s_tpl": (1.75, "num", 0.0, 5.0), "s_tplwarn": (1.5, "num", 0.0, 5.0),            # 1 LDM = s_tpl ton (LDM = tony / s_tpl; 0 = bez przeliczania); więcej niż s_tplwarn t na LDM = oferta zaznaczona jako ciężka (0 = bez zaznaczania)
@@ -50,7 +51,7 @@ SPEC: dict[str, tuple] = {
 # Ustawienia wspólne dla wszystkich kont i formatów (koszty pojazdu, kursy walut; do tego reguły cen szacunkowych: RULES_KEY)
 SHORT_KEYS = ("s_sh_on", "s_sh_km", "s_sh_from", "s_sh_split", "s_sh_to", "s_sh_p1", "s_sh_p2")      # osobne szacowanie cen krótkich tras (wspólne jak reguły krajów)
 CARGO_KEYS = ("s_tpl", "s_tplwarn", "s_maxldm", "s_maxt", "s_swapfix")      # przelicznik t/LDM, zaznaczanie ciężkich ofert i limity zestawu (wspólne: działają też w Kalkulatorze)
-GLOBAL_KEYS = ("s_fuel", "s_cons", "s_toll", "s_day", "s_chan", "s_tun", "s_pln", "s_gbp", "s_chf", "s_estratio", "s_minprice",
+GLOBAL_KEYS = ("s_fuel", "s_cons", "s_toll", "s_day", "s_chan", "s_tun", "s_fxauto", "s_pln", "s_gbp", "s_chf", "s_estratio", "s_minprice",
                "s_transeu_url") + SHORT_KEYS + CARGO_KEYS
 FORMAT_KEYS_EXCLUDED = GLOBAL_KEYS
 
@@ -215,8 +216,12 @@ def settings_ui(admin: bool = True) -> list[dict]:
              _num("s_chan", "Przeprawa przez La Manche", 10, "Eurotunel lub prom, za jedną przeprawę. 0 = opłata nie jest doliczana "
                   "(trasa i tak jest oznaczona).", "EUR"),
              _num("s_tun", "Płatny tunel alpejski", 10, "Za jeden tunel (Mont Blanc, Fréjus, Tauern…). 0 = nie doliczaj.", "EUR"),
-             _num("s_pln", "Kurs PLN za 1 EUR", 0.05, "Ceny w ofertach w PLN/GBP/CHF są przeliczane na EUR po bieżących kursach - zmiana kursu przelicza także wczytane już oferty (poza cenami poprawionymi ręcznie)."),
-             _num("s_gbp", "Kurs: EUR za 1 GBP", 0.01), _num("s_chf", "Kurs: EUR za 1 CHF", 0.01),
+             _bool("s_fxauto", "Kursy walut z NBP (co 12 godzin)", "Kursy PLN, GBP i CHF pobiera sam serwer z tabeli A NBP (kursy średnie); w ustawieniach zmieniają się dla wszystkich. Zakończone trasy zachowują liczby "
+                   "z chwili zatwierdzenia, a ceny zleceń w trasach (EUR) nie są przeliczane. Wyłącz, żeby wpisać kursy ręcznie."),
+             {"key": "fx_status", "label": "Kursy NBP", "kind": "fxstatus", "when": None, "help": ""},
+             _num("s_pln", "Kurs PLN za 1 EUR", 0.05, "Ceny w ofertach w PLN/GBP/CHF są przeliczane na EUR po bieżących kursach - zmiana kursu przelicza także wczytane już oferty (poza cenami poprawionymi ręcznie).",
+                  when={"key": "s_fxauto", "truthy": False}),
+             _num("s_gbp", "Kurs: EUR za 1 GBP", 0.01, when={"key": "s_fxauto", "truthy": False}), _num("s_chf", "Kurs: EUR za 1 CHF", 0.01, when={"key": "s_fxauto", "truthy": False}),
              _bool("s_est", "Używaj cen szacunkowych", "Włącznik jest osobisty (w Twoim formacie); reguły są wspólne. Oferta bez ceny "
                    "dostaje cenę = stawka × LDM wg reguły dla kraju załadunku lub rozładunku i trafia do wariantów tylko, gdy ta cena "
                    "osiąga minimum."),

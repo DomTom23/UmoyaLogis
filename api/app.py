@@ -6,6 +6,7 @@ sesja w ciasteczku ``ltl_session`` wspólnym z Symulatorem. Bez kont i bez APP_P
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -18,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ltl import archive as arch
+from ltl import nbp
 from ltl import cargo
 from ltl import quality
 from ltl import workspace as ws
@@ -28,7 +30,16 @@ from ltl.ws_service import NeedsForce, WorkspaceService, jsonable
 from api.fastjson import fast_json
 from api.sim import make_router as make_sim_router
 
-app = FastAPI(title="Symulator tras LTL - Kalkulator API")
+@asynccontextmanager
+async def _lifespan(_app):
+    """Wątek tła: kursy walut z NBP co 12 godzin (``ltl/nbp.py``; ``LTL_NBP=0`` wyłącza)."""
+    updater = nbp.start_updater(lambda: service().store)
+    yield
+    if updater is not None:
+        updater.stop()
+
+
+app = FastAPI(title="Symulator tras LTL - Kalkulator API", lifespan=_lifespan)
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     """Podstawowe nagłówki bezpieczeństwa: bez zgadywania typu pliku, bez osadzania aplikacji w cudzych ramkach (clickjacking)."""

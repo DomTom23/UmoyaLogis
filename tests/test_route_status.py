@@ -151,6 +151,35 @@ def test_done_route_is_frozen_when_cost_rates_change_but_a_draft_follows_them(cl
     assert after_draft > before_draft                                                                         # robocza liczy się po nowych stawkach
 
 
+def test_done_route_keeps_its_numbers_and_records_the_rates_when_nbp_rates_change(client, monkeypatch):
+    """Kursy z NBP zmieniają ustawienia, ale zakończona trasa zostaje z liczbami z chwili zatwierdzenia (cena zleceń w trasach to EUR), a w archiwum jest zapis kursów z tej chwili."""
+    from ltl import nbp
+    c, store, vid = client
+    rid = _fleet(c, vid)[0]["route_id"]
+    assert c.put("/api/sim/settings", json={"values": {"s_pln": 4.25, "s_gbp": 1.16, "s_chf": 1.07}}).status_code == 200
+    assert _status(c, rid, "done").status_code == 200
+    frozen, arch0 = _done(c, vid)[0], c.get("/api/archive").json()["routes"][0]
+    a = arch0["assumptions"]
+    assert (a["pln_per_eur"], a["eur_per_gbp"], a["eur_per_chf"], a["fx_source"]) == (4.25, 1.16, 1.07, "ręcznie")          # kursy z chwili zatwierdzenia
+    assert c.put("/api/sim/settings", json={"values": {"s_fxauto": True}}).status_code == 200
+    table = [{"no": "246/A/NBP/2026", "effectiveDate": "2026-12-18", "rates": [{"code": "EUR", "mid": 4.5}, {"code": "GBP", "mid": 5.4}, {"code": "CHF", "mid": 4.8}]}]
+    monkeypatch.setattr(nbp, "fetch_table", lambda timeout=10.0: nbp.parse_table(table))
+    st = c.post("/api/sim/fx/refresh").json()
+    assert st["rates"]["pln"] == 4.5 and st["table"] == "246/A/NBP/2026" and st["from_nbp"]
+    assert c.get("/api/sim/settings").json()["values"]["s_pln"] == 4.5                                                       # ustawienia mają nowe kursy
+    assert _done(c, vid)[0]["cost"] == frozen["cost"] and _done(c, vid)[0]["row"] == frozen["row"]                           # zakończona trasa bez zmian
+    arch1 = c.get("/api/archive").json()["routes"][0]
+    assert arch1["assumptions"]["pln_per_eur"] == 4.25 and arch1["assumptions"]["fx_source"] == "ręcznie" and arch1["cost_eur"] == arch0["cost_eur"]
+    # robocza trasa nie traci arkusza z pamięci przy zmianie kursów (kursy nie są częścią podpisu arkusza)
+    r2, _ = store.create_route("group", "", vid, _plan2("B"), by="Jan")
+    first = [r for r in _fleet(c, vid) if r["route_id"] == r2][0]["cost"]["total"]
+    monkeypatch.setattr(nbp, "fetch_table", lambda timeout=10.0: nbp.parse_table([{**table[0], "no": "247/A/NBP/2026", "rates": [{"code": "EUR", "mid": 4.6}, {"code": "GBP", "mid": 5.4}, {"code": "CHF", "mid": 4.8}]}]))
+    import time as _t
+    monkeypatch.setattr(_t, "time", lambda: 4_000_000_000.0)                                                                 # omija ograniczenie „nie częściej niż co 30 s”
+    assert c.post("/api/sim/fx/refresh").json()["rates"]["pln"] == 4.6
+    assert [r for r in _fleet(c, vid) if r["route_id"] == r2][0]["cost"]["total"] == first
+
+
 def test_done_route_accepts_payment_changes_only(client):
     c, store, vid = client
     rid = _fleet(c, vid)[0]["route_id"]

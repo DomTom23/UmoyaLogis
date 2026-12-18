@@ -697,3 +697,7 @@ h1 { font-size: 24px; font-weight: 650; letter-spacing: -.01em; } .page-head { m
 .badge.checked { background: #e8f6ec; color: #1c6b36; border: 1px solid #7cc592; }
 tr.st-checked > td:first-child, tr.st-fix > td:first-child { box-shadow: inset 3px 0 0 #7cc592; }
 tr.st-fix > td:first-child { box-shadow: inset 3px 0 0 #4a78d6; }
+
+/* ---- kursy walut z NBP (ustawienia) ---- */
+.fx-status { display: grid; gap: 4px; margin: 2px 0 6px; justify-items: start; }
+.fx-status .btn-sm { margin-top: 2px; }

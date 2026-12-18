@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { simApi } from "../api";
 import { ChevronDown, ChevronRight, HelpCircle, Plus, Trash2 } from "lucide-react";
 import type { CountryRate, FieldWhen, Rule, SettingValue, SimField, SimGroup, SimSettings } from "./types";
 
@@ -80,6 +82,36 @@ function CountriesEditor({ f, value, general, onChange }: { f: SimField; value: 
   );
 }
 
+const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString("pl-PL", { dateStyle: "short", timeStyle: "short" }) : "—");
+const rate = (n: number) => n.toLocaleString("pl-PL", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+
+/** Skąd są kursy walut: tabela NBP, ostatnia i następna aktualizacja, „Pobierz teraz” (przy kursach ręcznych tylko informacja). */
+function FxStatus({ auto }: { auto: boolean }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["sim-fx"], queryFn: () => simApi.fx(), staleTime: 15000, refetchInterval: 60000, retry: 0 });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(() => { const t = window.setTimeout(() => void qc.invalidateQueries({ queryKey: ["sim-fx"] }), 1500); return () => window.clearTimeout(t); }, [auto, qc]);       // po zapisie przełącznika na serwerze
+  const refresh = async () => {
+    setBusy(true); setErr("");
+    try { qc.setQueryData(["sim-fx"], await simApi.fxRefresh()); void qc.invalidateQueries({ queryKey: ["sim-settings"] }); }
+    catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+  };
+  const s = q.data;
+  if (!s) return null;
+  return (
+    <div className="fx-status small" role="status" aria-label="Stan kursów walut">
+      {!auto ? <span className="muted">Kursy wpisane ręcznie - serwer ich nie zmienia.</span>
+        : s.from_nbp ? <>NBP, tabela <b>{s.table}</b> z {s.date}: <b>{rate(s.rates.pln)}</b> PLN za 1 EUR, <b>{rate(s.rates.gbp)}</b> EUR za 1 GBP, <b>{rate(s.rates.chf)}</b> EUR za 1 CHF.
+            <span className="muted"> Ostatnia aktualizacja {fmtTime(s.ok_at)}, następna ok. {fmtTime(s.next_at)}.</span></>
+        : <span className="muted">Kursy z NBP zostaną pobrane przy najbliższej aktualizacji (co 12 godzin){s.next_at ? `, ok. ${fmtTime(s.next_at)}` : ""}; do tego czasu obowiązują kursy poniżej.</span>}
+      {auto && s.error && <div className="neg">Ostatnia próba nieudana: {s.error} Zostają poprzednie kursy.</div>}
+      {err && <div className="neg" role="alert">{err}</div>}
+      {auto && <button className="btn-sm" disabled={busy} onClick={() => void refresh()} title="Pobiera aktualną tabelę A z NBP od ręki (nie częściej niż co 30 sekund).">{busy ? "Pobieranie…" : "Pobierz teraz"}</button>}
+    </div>
+  );
+}
+
 export function Field({ f, values, onChange }: { f: SimField; values: Values; onChange: (key: string, v: SettingValue) => void }) {
   const disabled = !active(f.when, values);
   const v = values[f.key];
@@ -122,6 +154,7 @@ export function Field({ f, values, onChange }: { f: SimField; values: Values; on
       </label>
     );
   }
+  if (f.kind === "fxstatus") return <FxStatus auto={Boolean(values.s_fxauto)} />;
   if (f.kind === "countries") {
     return <CountriesEditor f={f} value={(Array.isArray(v) ? v : []) as CountryRate[]} general={{ toll: Number(values.s_toll ?? 0), fuel: Number(values.s_fuel ?? 0) }} onChange={(rows) => onChange(f.key, rows)} />;
   }

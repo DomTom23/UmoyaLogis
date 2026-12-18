@@ -154,7 +154,7 @@ COUNTRY_COLUMNS = [("route_code", "Nr trasy", None), ("vehicle", "Pojazd", None)
                    ("tolls_eur", "Myto (€)", "#,##0.00"), ("fuel_eur", "Paliwo (€)", "#,##0.00")]
 ASSUMPTION_COLUMNS = [("fuel_eur_l", "Paliwo (€/l)"), ("cons_l_100km", "Spalanie (l/100 km)"), ("toll_eur_km", "Myto (€/km)"), ("day_cost_eur", "Dzień pracy (€)"),
                       ("speed_kmh", "Prędkość (km/h)"), ("handling_h", "Postój na punkt (h)"), ("channel_eur", "Prom (€)"), ("tunnel_eur", "Tunel (€)"),
-                      ("windows", "Okna czasowe")]
+                      ("windows", "Okna czasowe"), ("pln_per_eur", "Kurs PLN za 1 EUR"), ("eur_per_gbp", "Kurs EUR za 1 GBP"), ("eur_per_chf", "Kurs EUR za 1 CHF"), ("fx_source", "Źródło kursów")]
 
 
 def _with_route(rows: list[dict], routes: list[dict]) -> list[dict]:

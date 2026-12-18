@@ -1,5 +1,5 @@
 import type { Account, ArchiveData, CompareData, Config, LdmRecalc, MapData, ParsedOffer, PoolOrder, RegistrationMode, RegistrationSettings, RouteBrief, RouteSheet, RouteStatus, SavedView, Scope, SessionInfo, StopsData, SuggestResult, TableView, Vehicle } from "./types";
-import type { AnalyzeResult, Ghost, HistoryFilter, HistoryResult, ManualVariant, Origin, OwnedRow, ParseResult, PointRow, PostalCheck, Ranking, Rule, SavedRanking, SavedTable, SearchResult, SimMapData, SimOrder, SimSettings, TextSource, Via, VariantDetail, Workspace } from "./sim/types";
+import type { AnalyzeResult, FxState, Ghost, HistoryFilter, HistoryResult, ManualVariant, Origin, OwnedRow, ParseResult, PointRow, PostalCheck, Ranking, Rule, SavedRanking, SavedTable, SearchResult, SimMapData, SimOrder, SimSettings, TextSource, Via, VariantDetail, Workspace } from "./sim/types";
 
 export class ApiError extends Error {
   constructor(public status: number, public data: any) {
@@ -143,6 +143,8 @@ export const toSimulator = (variantId: number, b: { mode: "continue" | "return";
 
 export const simApi = {
   settings: (fmt?: string) => req<SimSettings>("GET", "/api/sim/settings" + q({ fmt })),
+  fx: () => req<FxState>("GET", "/api/sim/fx"),
+  fxRefresh: () => req<FxState>("POST", "/api/sim/fx/refresh"),
   saveSettings: (fmt: string | undefined, values: Record<string, unknown>, rules?: Rule[]) =>
     req<SimSettings>("PUT", "/api/sim/settings", { format: fmt, values, rules }),
   createFormat: (name: string, from?: string) => req<SimSettings>("POST", "/api/sim/formats", { name, from_format: from }),

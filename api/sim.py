@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from api.fastjson import fast_json
+from ltl import nbp
 from ltl.accounts import Accounts
 from ltl.sim_service import AnalysisGone, SimService
 from ltl.storage import InvalidName, NameExists
@@ -184,6 +185,18 @@ def make_router(auth, get_store) -> APIRouter:
     def get_settings(fmt: str | None = None, user: dict | None = Depends(auth)):
         return sim().settings_state(fmt_of(fmt, user), is_admin(user))
 
+
+    @router.get("/fx")
+    def get_fx():
+        """Skąd są kursy walut, kiedy je ostatnio pobrano z NBP i kiedy będzie następna aktualizacja."""
+        return nbp.status(get_store())
+
+    @router.post("/fx/refresh")
+    def refresh_fx():
+        """„Pobierz teraz”: odświeża kursy z NBP od ręki (tylko przy włączonej aktualizacji; nie częściej niż co 30 s)."""
+        if not nbp.status(get_store())["auto"]:
+            raise HTTPException(409, {"code": "fx", "message": "Włącz „Kursy walut z NBP”, żeby pobrać je teraz - przy kursach ręcznych nic się nie zmienia samo."})
+        return nbp.refresh(get_store(), force=True)
 
     @router.put("/settings")
     def put_settings(b: SettingsBody, user: dict | None = Depends(auth)):
