@@ -6,12 +6,15 @@ na mapie -> powstaje punkt via przypisany do odcinka (leg) między dwoma przysta
 from __future__ import annotations
 
 import itertools
+import math
 from dataclasses import dataclass
 
 import numpy as np
 
 from .costs import CostParams, profit
-from .optimizer import Variant
+from .countries import route_km_by_country
+from .optimizer import TimeCtx, Variant
+from .schedule import simulate, specs_for_stops
 from .crossings import detect_crossings
 from .routing import RouteOptions, RouteResult, TruckProfile, compute_route
 
@@ -77,7 +80,15 @@ def route_for_variant(variant: Variant, vias: list[Via], truck: TruckProfile, pr
     return compute_route(build_points(variant, vias), truck, provider, ors_key, valhalla_url, speed, opts)
 
 
-def evaluate_route(variant: Variant, route: RouteResult, cost: CostParams) -> dict:
+def _km_by_country(route: RouteResult) -> dict | None:
+    """Kilometry trasy w krajach (z kształtu odcinków); None, gdy się nie da (brak kształtu / siatki) - wtedy myto i paliwo liczą się stawką ogólną."""
+    try:
+        return route_km_by_country(route) or None
+    except Exception:
+        return None
+
+
+def evaluate_route(variant: Variant, route: RouteResult, cost: CostParams, sched: TimeCtx | None = None) -> dict:
     """Koszty i zysk dla trasy rzeczywistej: km pełne/puste z odcinków, reszta wg CostParams."""
     loaded = empty = 0.0
     on_board: set[str] = set()
@@ -94,7 +105,7 @@ def evaluate_route(variant: Variant, route: RouteResult, cost: CostParams) -> di
         visit(variant.stops[i + 1])
     n_cargo = sum(1 for s in variant.stops if s.kind in ("L", "U"))
     n_wp = sum(1 for s in variant.stops if s.kind == "W")
-    c = profit(variant.revenue, route.km, n_cargo, cost, extra_h=n_wp * cost.waypoint_stop_h)
+    c = profit(variant.revenue, route.km, n_cargo, cost, extra_h=n_wp * cost.waypoint_stop_h, km_by_country=_km_by_country(route))
     crossings = detect_crossings(route)
     fees = sum(cost.channel_crossing_eur for x in crossings if x.kind in ("channel_tunnel", "channel_ferry")) \
         + sum(cost.alpine_tunnel_eur for x in crossings if x.kind == "alpine_tunnel")
@@ -102,4 +113,18 @@ def evaluate_route(variant: Variant, route: RouteResult, cost: CostParams) -> di
     c["total"] += fees
     c["profit"] -= fees
     c.update(loaded_km=loaded, empty_km=empty, total_km=route.km, route_hours=route.hours, crossings=crossings)
+    if sched is not None:                         # harmonogram z prawdziwych odcinków trasy (km / średnia prędkość)
+        hp = sched.params
+        specs = specs_for_stops(variant.stops, sched.windows, hp)
+        sch = c["schedule"] = simulate([leg.km / hp.speed_kmh for leg in route.legs], specs, hp)
+        c["idle_days"] = c["idle_cost"] = 0.0
+        cal = math.ceil(sch.total_h / 24.0 - 1e-9) if sch.total_h > 0 else 0       # dni kalendarzowe wg harmonogramu
+        # dni, przez które pojazd jest na trasie: dni pracy z kosztów, a przy oknach czasowych także kalendarzowe (czekanie, odpoczynki);
+        # nigdy mniej niż dni zapłacone (harmonogram z odpoczynkiem 11 h bywa krótszy niż doby pracy po 9 h)
+        c["route_days"] = max(c["days"], cal) if hp.enabled else c["days"]
+        if hp.enabled and hp.charge_idle_days and cal:   # dni kalendarzowe ponad dni pracy (czekanie na okna); bez okien liczymy prosto
+            c["idle_days"] = max(0.0, cal - c["days"])
+            c["idle_cost"] = c["idle_days"] * cost.day_cost_eur
+            c["total"] += c["idle_cost"]
+            c["profit"] -= c["idle_cost"]
     return c

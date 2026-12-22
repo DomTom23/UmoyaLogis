@@ -14,8 +14,11 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
+from collections import OrderedDict
 import urllib.error
 import urllib.request
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from .geo import ROAD_FACTOR, haversine_km
@@ -49,6 +52,7 @@ class Leg:
     hours: float
     maneuvers: list = field(default_factory=list)   # [{'type', 'names', 'instruction', 'begin', 'end'}]
     via_switzerland: bool = False                   # nie udało się ominąć Szwajcarii
+    note: str = ""                                  # uwaga o uproszczeniu zapytania (np. przyciągnięcie punktów do dróg głównych)
 
 
 @dataclass
@@ -58,6 +62,11 @@ class RouteResult:
     is_real: bool = False          # wszystkie odcinki po drogach
     error: str = ""
     straight_legs: list = field(default_factory=list)  # numery odcinków liczonych linią prostą
+
+    @property
+    def notes(self) -> list:
+        """Uwagi o odcinkach wyznaczonych po uproszczeniu zapytania (np. punkty przyciągnięte do dróg głównych)."""
+        return [f"odcinek {i + 1}: {leg.note}" for i, leg in enumerate(self.legs) if getattr(leg, "note", "")]
 
     @property
     def switzerland_legs(self) -> list:
@@ -129,20 +138,27 @@ def encode_polyline(coords, precision: int = 6) -> str:
 
 # ----------------------------------------------------------- providers
 
+TRANSIENT_HTTP = (429, 502, 503, 504)          # chwilowe błędy serwera tras - warto spróbować ponownie
+
+
 def _post(url: str, payload: dict, headers: dict | None = None, timeout: float = 25.0) -> dict:
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode(), method="POST",
         headers={"Content-Type": "application/json", "User-Agent": "UmoyaLogis-LTL/1.0", **(headers or {})},
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.load(resp)
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode(errors="replace")[:200]
-        too_long = "max distance" in detail or '"error_code":154' in detail.replace(" ", "")
-        raise RoutingHTTPError(f"HTTP {e.code}: {detail}", too_long) from e
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        raise RoutingError(str(e)) from e
+    for attempt in range(3):
+        try:
+            with _REQUESTS, urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")[:200]
+            if e.code in TRANSIENT_HTTP and attempt < 2:           # serwer przeciążony (publiczna Valhalla): chwila przerwy i drugie podejście
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            too_long = "max distance" in detail or '"error_code":154' in detail.replace(" ", "")
+            raise RoutingHTTPError(f"HTTP {e.code}: {detail}", too_long) from e
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise RoutingError(str(e)) from e
 
 
 def _groups(points: list[dict]) -> list[list[dict]]:
@@ -175,12 +191,58 @@ def _zero_leg(group: list[dict]) -> Leg:
 
 def _merge(a: Leg, b: Leg) -> Leg:
     return Leg(shape=a.shape + b.shape[1:], km=a.km + b.km, hours=a.hours + b.hours,
-               maneuvers=a.maneuvers + b.maneuvers, via_switzerland=a.via_switzerland or b.via_switzerland)
+               maneuvers=a.maneuvers + b.maneuvers, via_switzerland=a.via_switzerland or b.via_switzerland,
+               note=a.note or b.note)
 
 
-_LEG_CACHE: dict = {}
+class LRUCache:
+    """Słownik z ograniczoną liczbą wpisów (najdawniej używane wypadają) i własną blokadą - pamięć podręczna tras nie
+    może rosnąć bez końca w serwerze działającym tygodniami (każda trasa to tysiące punktów)."""
+
+    def __init__(self, maxsize: int):
+        self.maxsize = maxsize
+        self._d: OrderedDict = OrderedDict()
+        self._lock = threading.RLock()
+
+    def get(self, key, default=None):
+        with self._lock:
+            if key not in self._d:
+                return default
+            self._d.move_to_end(key)
+            return self._d[key]
+
+    def __setitem__(self, key, value) -> None:
+        with self._lock:
+            self._d[key] = value
+            self._d.move_to_end(key)
+            while len(self._d) > self.maxsize:
+                self._d.popitem(last=False)
+
+    def __contains__(self, key) -> bool:
+        with self._lock:
+            return key in self._d
+
+    def __len__(self) -> int:
+        return len(self._d)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._d.clear()
+
+
+_LEG_CACHE = LRUCache(4000)
 _NO_EXCLUDE: set = set()      # serwery, które odrzuciły opcję exclude_polygons
 _LOCK = threading.Lock()
+LEG_WORKERS = 4                                  # tyle odcinków jednej trasy liczymy naraz
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, "") or default))
+    except ValueError:
+        return default
+
+
+_MAX_REQUESTS = _env_int("LTL_ROUTE_CONCURRENCY", 8)      # lokalna Valhalla w Dockerze zniesie więcej niż publiczna
+_REQUESTS = threading.BoundedSemaphore(_MAX_REQUESTS)        # łącznie tyle zapytań do serwera tras jednocześnie (domyślnie 8)
 
 
 def _parse_valhalla_leg(leg: dict) -> Leg:
@@ -194,6 +256,45 @@ def _parse_valhalla_leg(leg: dict) -> Leg:
         })
     return Leg(shape=shape, km=float(leg["summary"]["length"]), hours=float(leg["summary"]["time"]) / 3600.0,
                maneuvers=maneuvers)
+
+
+SNAP_RADIUS_M = 2000          # ponowna próba po błędzie: punkt może „przykleić się" do drogi w promieniu 2 km
+ROAD_SNAP_RADIUS_M = 5000     # ... a w kolejnej próbie do drogi głównej w promieniu 5 km
+
+
+def _snapped(payload: dict, radius: int, road_class: str | None = None) -> dict:
+    locs = []
+    for p in payload["locations"]:
+        q = {**p, "radius": radius, "minimum_reachability": 50}
+        if road_class:
+            q["search_filter"] = {"min_road_class": road_class}
+        locs.append(q)
+    return {**payload, "locations": locs}
+
+
+def _post_snap(url: str, payload: dict) -> tuple[dict, str]:
+    """POST do Valhalli -> (odpowiedź, uwaga). Gdy serwer nie umie wyznaczyć trasy (HTTP 400, np. 442 „No path could be found":
+    punkt leży na drodze zamkniętej dla ciężarówki lub w odciętym kawałku sieci, typowo środek kodu pocztowego na wsi), próbujemy
+    po kolei: (1) szersze szukanie drogi (2 km), (2) przyciągnięcie punktów do dróg głównych (min. tertiary, 5 km),
+    (3) to samo bez ograniczeń wymiarów i wagi pojazdu. Uwaga opisuje, co pominięto - trafia do użytkownika.
+    Udane zapytania i błędy „za długi odcinek" przechodzą bez zmian."""
+    try:
+        return _post(url, payload), ""
+    except RoutingHTTPError as e:
+        if e.too_long or any(w in str(e).lower() for w in ("exclude", "polygon")):
+            raise
+        first = e
+    truck = payload.get("costing_options", {}).get("truck", {})
+    lite = {**payload, "costing_options": {"truck": {"hazmat": truck.get("hazmat", False)}}}
+    for body, note in ((_snapped(payload, SNAP_RADIUS_M), ""),
+                       (_snapped(payload, ROAD_SNAP_RADIUS_M, "tertiary"), "punkty przyciągnięte do dróg głównych"),
+                       (_snapped(lite, ROAD_SNAP_RADIUS_M, "tertiary"), "punkty przyciągnięte do dróg głównych, bez ograniczeń wymiarów i wagi pojazdu")):
+        try:
+            return _post(url, body), note
+        except RoutingHTTPError as e:
+            if e.too_long:
+                raise
+    raise first
 
 
 def _valhalla_request(group, truck, base_url, exclude_ch: bool = False) -> Leg:
@@ -210,13 +311,13 @@ def _valhalla_request(group, truck, base_url, exclude_ch: bool = False) -> Leg:
     url = base_url.rstrip("/") + "/route"
     use_exclude = exclude_ch and base_url not in _NO_EXCLUDE
     try:
-        data = _post(url, {**payload, "exclude_polygons": switzerland_exclusion_polygon()} if use_exclude else payload)
+        data, note = _post_snap(url, {**payload, "exclude_polygons": switzerland_exclusion_polygon()} if use_exclude else payload)
     except RoutingHTTPError as e:
         if not use_exclude or e.too_long:
             raise
         if any(w in str(e).lower() for w in ("exclude", "polygon")):
             _NO_EXCLUDE.add(base_url)       # serwer nie obsługuje wyłączania obszarów
-        data = _post(url, payload)          # ponów bez wyłączenia (Szwajcarię wykryjemy i ominiemy objazdem)
+        data, note = _post_snap(url, payload)      # ponów bez wyłączenia (Szwajcarię wykryjemy i ominiemy objazdem)
     try:
         legs = [_parse_valhalla_leg(leg) for leg in data["trip"]["legs"]]
     except (KeyError, TypeError) as e:
@@ -224,6 +325,7 @@ def _valhalla_request(group, truck, base_url, exclude_ch: bool = False) -> Leg:
     out = legs[0]
     for extra in legs[1:]:
         out = _merge(out, extra)
+    out.note = note
     return out
 
 
@@ -282,15 +384,35 @@ def _avoid_switzerland(group: list[dict], leg: Leg, route_fn) -> Leg:
     return leg
 
 
+_INFLIGHT: dict = {}
+
+
 def _cached(key, fn):
+    """Pamięć podręczna odcinków. Gdy kilka wątków prosi naraz o ten sam odcinek (np. kandydaci wariantów mają wspólny
+    fragment trasy), liczy go jeden, a reszta czeka na jego wynik - zamiast wysyłać to samo zapytanie wielokrotnie."""
     with _LOCK:
         hit = _LEG_CACHE.get(key)
-    if hit is not None:
-        return hit
-    val = fn()
-    with _LOCK:
-        _LEG_CACHE[key] = val
-    return val
+        if hit is not None:
+            return hit
+        fut = _INFLIGHT.get(key)
+        owner = fut is None
+        if owner:
+            fut = _INFLIGHT[key] = Future()
+    if not owner:
+        return fut.result()
+    try:
+        val = fn()
+    except BaseException as e:
+        fut.set_exception(e)
+        raise
+    else:
+        with _LOCK:
+            _LEG_CACHE[key] = val
+        fut.set_result(val)
+        return val
+    finally:
+        with _LOCK:
+            _INFLIGHT.pop(key, None)
 
 
 def _leg_key(kind, base, truck, opts, group):
@@ -300,23 +422,39 @@ def _leg_key(kind, base, truck, opts, group):
 def route_valhalla(points: list[dict], truck: TruckProfile, base_url: str = VALHALLA_URL,
                    avg_speed_kmh: float = 65.0, opts: RouteOptions = RouteOptions()) -> RouteResult:
     """points: [{'lat', 'lon', 'type': 'break'|'through'}]. Każdy odcinek liczony osobno
-    (limit serwera dotyczy jednego zapytania); odcinek, którego nie da się wyznaczyć, jest linią prostą."""
-    legs, failed, errors = [], [], []
-    for i, group in enumerate(_groups(points)):
+    (limit serwera dotyczy jednego zapytania); odcinek, którego nie da się wyznaczyć, jest linią prostą.
+    Odcinki, których nie ma jeszcze w pamięci podręcznej, są wyznaczane równolegle."""
+    groups = _groups(points)
+
+    def leg_for(group):
+        def build(group=group):
+            if _same_place(group):
+                return _zero_leg(group)
+            avoid = opts.avoid_switzerland and not _endpoints_in_ch(group)
+            leg = _valhalla_leg(group, truck, base_url, avoid)
+            if avoid and shape_in_switzerland(leg.shape):
+                leg = _avoid_switzerland(group, leg, lambda g: _valhalla_leg(g, truck, base_url, True))
+            return leg
         try:
-            def build(group=group):
-                if _same_place(group):
-                    return _zero_leg(group)
-                avoid = opts.avoid_switzerland and not _endpoints_in_ch(group)
-                leg = _valhalla_leg(group, truck, base_url, avoid)
-                if avoid and shape_in_switzerland(leg.shape):
-                    leg = _avoid_switzerland(group, leg, lambda g: _valhalla_leg(g, truck, base_url, True))
-                return leg
-            legs.append(_cached(_leg_key("valhalla", base_url, truck, opts, group), build))
+            return _cached(_leg_key("valhalla", base_url, truck, opts, group), build)
         except RoutingHTTPError as e:
+            return e                               # zamienimy na linię prostą (jak dotąd); inne błędy lecą wyżej
+
+    with _LOCK:
+        todo = [g for g in groups if _leg_key("valhalla", base_url, truck, opts, g) not in _LEG_CACHE]
+    if len(todo) > 1:
+        with ThreadPoolExecutor(max_workers=min(LEG_WORKERS, len(todo))) as pool:
+            results = list(pool.map(leg_for, groups))
+    else:
+        results = [leg_for(g) for g in groups]
+    legs, failed, errors = [], [], []
+    for i, (group, res) in enumerate(zip(groups, results)):
+        if isinstance(res, RoutingHTTPError):
             legs.append(_straight_leg(group, avg_speed_kmh))
             failed.append(i)
-            errors.append(f"odcinek {i + 1}: {e}")
+            errors.append(f"odcinek {i + 1}: {res}")
+        else:
+            legs.append(res)
     if len(failed) == len(legs):
         return RouteResult(legs=legs, provider="linia prosta ×1,3 (brak routingu)", is_real=False,
                            error="; ".join(errors), straight_legs=failed)

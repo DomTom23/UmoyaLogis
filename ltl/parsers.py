@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, time as dtime, timedelta
 from typing import Optional
 
 import pandas as pd
 
-FULL_TRUCK_LDM = 13.6
+from .offer_text import ldm_from_dimensions
+from .cargo import MAX_LDM, MAX_T, T_PER_LDM, TOO_BIG
+
+FULL_TRUCK_LDM = 13.6        # pełna naczepa: tyle zakładamy, gdy oferta nie podaje ani wagi, ani LDM
 FULL_TRUCK_TONS = 24.0
 
 COUNTRIES = set(
@@ -36,9 +39,15 @@ _SPACED_5 = {"SE", "CZ", "SK", "GR"}   # "123 45"
 COLUMNS = [
     "id", "source", "start_country", "start_postal", "start_city",
     "end_country", "end_postal", "end_city", "load_date", "unload_date",
+    "load_from", "load_to", "unload_from", "unload_to",
     "weight_t", "ldm", "distance_km", "price_eur", "client", "load_type", "vehicles", "body", "extras",
     "description", "status", "defaults_used",
 ]
+WINDOW_COLUMNS = ("load_from", "load_to", "unload_from", "unload_to")
+# dodatkowe kolumny (tylko gdy ``to_dataframe(keep_fx=True)``): kwota i waluta z oferty oraz cena w EUR wyliczona przy wczytaniu - po nich
+# `reprice_foreign` przelicza ceny po zmianie kursu (cena zmieniona ręcznie różni się od ``price_auto`` i zostaje bez zmian)
+FX_COLUMNS = ("price_orig", "price_cur", "price_auto")
+UID_COLUMN = "uid"          # stały identyfikator zlecenia (odcisk pierwotnej oferty); przeżywa edycje i łączy zlecenie we wszystkich miejscach bazy
 TEXT_COLUMNS = ("source", "start_city", "end_city", "defaults_used", "client", "load_type", "vehicles", "body",
                 "extras", "description")
 
@@ -106,7 +115,14 @@ class RawOrder:
     extras: str = ""
     description: str = ""
     ldm_from_dims: bool = False             # LDM oszacowane z wymiarów podanych w opisie
+    load_slots: list = field(default_factory=list)     # linie z datą/godziną przy załadunku (tryb karty)
+    unload_slots: list = field(default_factory=list)   # i przy rozładunku
+    load_from: Optional[datetime] = None    # okno załadunku (data i godzina); 00:00:00 / 23:59:59 = tylko data
+    load_to: Optional[datetime] = None
+    unload_from: Optional[datetime] = None
+    unload_to: Optional[datetime] = None
     published: Optional[date] = None        # data publikacji oferty (tryb karty)
+    pay_term_days: Optional[int] = None     # termin płatności w dniach („60 dni” po cenie na karcie Trans.eu)
     card: bool = False
 
 
@@ -416,6 +432,40 @@ def _fix_year(d: Optional[date], ref: date) -> Optional[date]:
     return d
 
 
+_TIME_RE = re.compile(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)")
+
+
+def _slot(line: str) -> Optional[tuple]:
+    """Linia z datą i opcjonalnie godzinami: '30.10, 08:00 - 15:00' -> (data, godz. od, godz. do)."""
+    d = find_dates(line)
+    if not d:
+        return None
+    times = [dtime(int(h), int(m)) for h, m in _TIME_RE.findall(line) if int(h) < 24 and int(m) < 60]
+    return d[0], (times[0] if times else None), (times[1] if len(times) > 1 else None)
+
+
+def _slots_to_window(slots: list, ref: Optional[date]) -> tuple:
+    """Linie dat przy jednym miejscu -> okno (od, do).
+    Jedna linia z zakresem godzin = to samo okno w tym dniu; z jedną godziną = od tej godziny do końca dnia;
+    sama data = cały dzień; dwie linie = od pierwszej do drugiej."""
+    if not slots:
+        return None, None
+    fix = (lambda d: _fix_year(d, ref)) if ref else (lambda d: d)
+    d1, a1, b1 = slots[0]
+    d1 = fix(d1)
+    if len(slots) == 1:
+        d2, a2, b2 = d1, a1, b1
+        start = datetime.combine(d1, a1) if a1 else datetime.combine(d1, dtime(0, 0, 0))
+        end = datetime.combine(d1, b1) if b1 else datetime.combine(d1, dtime(23, 59, 59))
+        return start, end
+    d2, a2, b2 = slots[-1]
+    d2 = fix(d2)
+    start = datetime.combine(d1, a1) if a1 else datetime.combine(d1, dtime(0, 0, 0))
+    last = b2 or a2
+    end = datetime.combine(d2, last) if last else datetime.combine(d2, dtime(23, 59, 59))
+    return start, max(end, start)
+
+
 def _parse_card_params(o: RawOrder, line: str) -> bool:
     toks = [t.strip() for t in re.split(r",\s+", line) if t.strip()]
     low = [t.lower() for t in toks]
@@ -457,26 +507,6 @@ def _parse_card_weight_line(o: RawOrder, line: str) -> bool:
     return True
 
 
-_DIMS_RE = re.compile(
-    r"(?P<n>\d{1,3})\s*(?:x|×|pal\w*|pall?et\w*|colli|szt\.?)\s*:?\s*"
-    r"(?P<a>\d+(?:[.,]\d+)?)\s*[x*×X]\s*(?P<b>\d+(?:[.,]\d+)?)(?:\s*[x*×X]\s*\d+(?:[.,]\d+)?)?", re.I)
-
-
-def ldm_from_dimensions(text: str) -> Optional[float]:
-    """LDM z opisu typu '4 pal : 120*80*143', '7 pal 80*120 + 4 pal 100*120', '2 x 150x150x80': suma
-    powierzchni podłogi (n × długość × szerokość) / 2,4 m szerokości naczepy. Wymiary > 10 to cm, inaczej m."""
-    total = 0.0
-    for m in _DIMS_RE.finditer(text):
-        n, a, b = int(m["n"]), parse_number(m["a"]), parse_number(m["b"])
-        if not n or a is None or b is None:
-            continue
-        a, b = (a / 100, b / 100) if max(a, b) > 10 else (a, b)
-        if not (0.2 <= a <= 13.6 and 0.2 <= b <= 3.0 or 0.2 <= b <= 13.6 and 0.2 <= a <= 3.0):
-            continue                                         # wymiary niepodobne do ładunku (np. "3 x 400 x 120 kg")
-        total += n * a * b / 2.4
-    return round(total, 2) if total > 0 else None
-
-
 def _finish_card(o: RawOrder) -> None:
     o.card = True
     if o.ldm is None and (m := _LDM_IN_TEXT_RE.search(o.description)):   # LDM podane tylko w opisie
@@ -493,6 +523,15 @@ def _finish_card(o: RawOrder) -> None:
     o.extras = ", ".join(extras)
     if o.published:
         o.load_date, o.unload_date = _fix_year(o.load_date, o.published), _fix_year(o.unload_date, o.published)
+    o.load_from, o.load_to = _slots_to_window(o.load_slots, o.published)
+    o.unload_from, o.unload_to = _slots_to_window(o.unload_slots, o.published)
+    if o.load_from and o.load_date is None:
+        o.load_date = o.load_from.date()
+    if o.unload_from and o.unload_date is None:
+        o.unload_date = o.unload_from.date()
+
+
+_PAY_TERM_RE = re.compile(r"^(\d{1,3})\s*dni$", re.I)
 
 
 def _parse_cards(text: str) -> list[RawOrder]:
@@ -524,6 +563,10 @@ def _parse_cards(text: str) -> list[RawOrder]:
         if stage == "start":
             if loc:
                 cur.end, stage = loc, "end"
+            elif _DATE_LINE_RE.match(line) and (sl := _slot(line)):
+                cur.load_slots.append(sl)
+                if cur.load_date is None:
+                    cur.load_date = sl[0]
             elif cur.load_date is None and (d := find_dates(line)):
                 cur.load_date = d[0]
             continue
@@ -538,6 +581,8 @@ def _parse_cards(text: str) -> list[RawOrder]:
         if not (weight_seen or params_seen) and _DATE_LINE_RE.match(line) and (d := find_dates(line)):
             if cur.unload_date is None:
                 cur.unload_date = d[0]
+            if (sl := _slot(line)):
+                cur.unload_slots.append(sl)
             continue
         if not price_seen and (pm := _PRICE_LINE_RE.match(line)) and (params_seen or weight_seen):
             price_seen = True
@@ -552,6 +597,8 @@ def _parse_cards(text: str) -> list[RawOrder]:
                 cur.per_ton = True
             continue
         if price_seen:
+            if (pt := _PAY_TERM_RE.match(line)) and cur.pay_term_days is None:
+                cur.pay_term_days = int(pt.group(1))
             continue                      # termin płatności, "-" itp.
         if not weight_seen and _parse_card_weight_line(cur, line):
             weight_seen = True
@@ -564,9 +611,210 @@ def _parse_cards(text: str) -> list[RawOrder]:
     return orders
 
 
+# ------------------------------------------- Timocom: jedno pole w jednej linii
+
+_TC_END_RE = re.compile(r"^(?:Nie|Tak)$")
+_TC_RATIO_RE = re.compile(r"^\d+/\d+$")
+_TC_DATE_RE = re.compile(r"^(\d{1,2}\.\d{1,2}(?:\.\d{2,4})?)(?:\s*\+\s*(\d+))?$")
+_TC_NUM_RE = re.compile(r"^\d+(?:[.,]\d+)?$")
+
+
+def _is_timocom_vertical(lines: list[str]) -> bool:
+    """Układ kolumn Timocom wklejony jako jedno pole na linię: po linii '1/1' (w ciągu kilku linii: opis pojazdu albo LDM, waga, nadwozie…) stoi 'Nie' / 'Tak'
+    kończące ofertę. Liczba linii między nimi zależy od kolumn wybranych w Timocom (2 w starszym układzie, do 5 w układzie z LDM i wagą za '1/1')."""
+    for i, ln in enumerate(lines):
+        if not _TC_RATIO_RE.match(ln):
+            continue
+        for nxt in lines[i + 1:i + 7]:
+            if _TC_END_RE.match(nxt):
+                return True
+            if _TC_RATIO_RE.match(nxt):
+                break
+    return False
+
+
+def _tc_date(line: str, ref: date) -> tuple[Optional[date], int]:
+    m = _TC_DATE_RE.match(line)
+    if not m:
+        return None, 0
+    ds = find_dates(m.group(1), ref)
+    return (ds[0] if ds else None), int(m.group(2) or 0)
+
+
+def _tc_window(d: Optional[date], extra: int) -> tuple[Optional[datetime], Optional[datetime]]:
+    if d is None or not extra:
+        return None, None
+    return (datetime.combine(d, dtime(0, 0, 0)),
+            datetime.combine(d + timedelta(days=extra), dtime(23, 59, 59)))
+
+
+def _parse_timocom_record(rec: list[str], ref: date) -> Optional[RawOrder]:
+    """rec = linie jednej oferty bez końcowego 'Nie': firma, start (kraj, kod, miasto), data, cel, data, waga, LDM,
+    nadwozie, km, cena, 'n/m', opis pojazdu. Kod pocztowy bywa pusty (np. IE), a firma - wieloliniowa."""
+    ci = [i for i, ln in enumerate(rec) if ln in COUNTRIES]
+    di = [i for i, ln in enumerate(rec) if _TC_DATE_RE.match(ln)]
+    ri = next((i for i, ln in enumerate(rec) if _TC_RATIO_RE.match(ln)), None)
+    if not ci or len(di) < 2 or ri is None:
+        return None
+    if di[0] < ci[0]:                           # układ „data przed miejscem”: firma, ocena, data, miejsce, data, miejsce, km, cena, n/m, LDM, waga, nadwozie, …
+        return _parse_timocom_record_dates_first(rec, ref, ci, di, ri)
+    c1 = ci[0]
+    d1 = next((i for i in di if i > c1), None)
+    c2 = next((i for i in ci if d1 is not None and i > d1), None)
+    d2 = next((i for i in di if c2 is not None and i > c2), None)
+    if d1 is None or c2 is None or d2 is None or ri <= d2:
+        return None
+
+    def place(a: int, b: int) -> tuple:
+        mid = [x for x in rec[a + 1:b] if x.strip()]
+        postal = city = ""
+        if len(mid) >= 2:
+            postal, city = mid[0], " ".join(mid[1:])
+        elif mid and any(ch.isdigit() for ch in mid[0]) and len(mid[0]) <= 10:
+            postal = mid[0]
+        elif mid:
+            city = mid[0]
+        return (rec[a], normalize_postal(rec[a], postal.strip()), city.strip())
+
+    o = RawOrder(start=place(c1, d1), end=place(c2, d2), row=True)
+    o.client = " ".join(rec[:c1]).strip()
+    o.load_date, plus1 = _tc_date(rec[d1], ref)
+    o.unload_date, plus2 = _tc_date(rec[d2], ref)
+    if o.load_date and o.unload_date and (o.unload_date - o.load_date).days < -120:
+        o.unload_date = o.unload_date.replace(year=o.unload_date.year + 1)
+    o.load_from, o.load_to = _tc_window(o.load_date, plus1)
+    o.unload_from, o.unload_to = _tc_window(o.unload_date, plus2)
+
+    tail = rec[d2 + 1:ri]                      # waga, LDM, nadwozie..., km, cena
+    if len(tail) >= 2 and _TC_NUM_RE.match(tail[0]) and _TC_NUM_RE.match(tail[1]):
+        o.weight_t, o.ldm = parse_number(tail[0]), parse_number(tail[1])
+        tail = tail[2:]
+    if tail:                                   # cena = ostatnia linia przed 'n/m'
+        price = tail.pop()
+        if _PRICE_SLOT_RE.match(price) or price == "-":
+            o.negotiable = True
+        elif m := _PRICE_RE.search(price):
+            o.price_eur, o.currency, o.per_ton = (lambda a, c, t: (a, c, t))(*_price_info(m))
+            if o.per_ton:
+                o.price_eur = None
+        else:
+            tail.append(price)
+    if tail and re.fullmatch(r"\d[\d\s.]*", tail[-1]):    # km
+        o.distance_km = parse_number(tail.pop())
+    o.body = ", ".join(t for t in tail if t.strip())
+    vehicle = " ".join(rec[ri + 1:]).strip()
+    if vehicle and vehicle != "-":
+        o.extras = vehicle
+    return o
+
+
+_TC_RATING_RE = re.compile(r"^(?:\d(?:[.,]\d)?|[–—-])$")      # ocena firmy w Timocom: „4,9” albo „–” (bez oceny)
+_TC_KM_RE = re.compile(r"\d[\d\s.]*")
+
+
+def _tc_date_year(line: str, ref: date) -> tuple[Optional[date], int]:
+    """Data „dd.mm [+n]” bez roku: rok najbliższy dacie ``ref`` (oferta na styczeń wklejona w grudniu to następny rok)."""
+    m = _TC_DATE_RE.match(line)
+    if not m:
+        return None, 0
+    ds = find_dates(m.group(1), ref)
+    d = ds[0] if ds else None
+    if d is not None and m.group(1).count(".") < 2:
+        try:
+            d = _fix_year(d, ref)
+        except ValueError:                      # 29.02 w roku nieprzestępnym
+            pass
+    return d, int(m.group(2) or 0)
+
+
+def _parse_timocom_record_dates_first(rec: list[str], ref: date, ci: list[int], di: list[int], ri: int) -> Optional[RawOrder]:
+    """Układ kolumn Timocom: ``firma, [ocena], data załadunku, kraj, kod, miejscowość, data rozładunku, kraj, kod, miejscowość, km, cena, n/m, LDM, waga,
+    nadwozie, [dodatki]``. Data stoi PRZED swoim miejscem (w starszym układzie po nim), a LDM przed wagą."""
+    c1, d1 = ci[0], di[0]
+    d2 = next((i for i in di if i > c1), None)
+    c2 = next((i for i in ci if d2 is not None and i > d2), None)
+    if d2 is None or c2 is None or ri <= c2 + 1:
+        return None
+    km_i = ri - 2 if ri - 2 > c2 and _TC_KM_RE.fullmatch(rec[ri - 2]) else None
+    end2 = km_i if km_i is not None else ri - 1
+
+    def place(a: int, b: int) -> tuple:
+        mid = [x for x in rec[a + 1:b] if x.strip()]
+        postal = city = ""
+        if len(mid) >= 2:
+            postal, city = mid[0], " ".join(mid[1:])
+        elif mid and any(ch.isdigit() for ch in mid[0]) and len(mid[0]) <= 10:
+            postal = mid[0]
+        elif mid:
+            city = mid[0]
+        return (rec[a], normalize_postal(rec[a], postal.strip()), city.strip())
+
+    o = RawOrder(start=place(c1, d2), end=place(c2, end2), row=True)
+    head = list(rec[:d1])
+    while head and _TC_RATING_RE.match(head[-1]):
+        head.pop()                              # ocena firmy to nie część nazwy
+    o.client = " ".join(head).strip()
+    o.load_date, plus1 = _tc_date_year(rec[d1], ref)
+    o.unload_date, plus2 = _tc_date_year(rec[d2], ref)
+    o.load_from, o.load_to = _tc_window(o.load_date, plus1)
+    o.unload_from, o.unload_to = _tc_window(o.unload_date, plus2)
+    if km_i is not None:
+        o.distance_km = parse_number(rec[km_i])
+    price = rec[ri - 1]
+    if _PRICE_SLOT_RE.match(price) or price == "-":
+        o.negotiable = True
+    elif m := _PRICE_RE.search(price):
+        o.price_eur, o.currency, o.per_ton = (lambda a, c, t: (a, c, t))(*_price_info(m))
+        if o.per_ton:
+            o.price_eur = None
+    tail = rec[ri + 1:]
+    nums = []
+    while tail and len(nums) < 2 and _TC_NUM_RE.match(tail[0]):
+        nums.append(parse_number(tail.pop(0)))
+    if len(nums) == 2:
+        o.ldm, o.weight_t = nums                # w tym układzie najpierw LDM, potem waga (t)
+    elif len(nums) == 1:
+        o.ldm = nums[0]
+    texts = [t for t in tail if t.strip()]
+    if texts:
+        extras = texts[-1] if len(texts) >= 2 else ""
+        o.body = ", ".join(texts[:-1] if len(texts) >= 2 else texts)
+        if extras and extras != "-":
+            o.extras = extras
+    return o
+
+
+_TC_HEADER_LABELS = {"Firma", "Miejsce początkowe", "Miejsce docelowe", "km", "Typy nadwozia", "Opis pojazdu"}      # nazwy kolumn tabeli Timocom (bez dwukropka: „Typy nadwozia:” to filtr)
+
+
+def _tc_header_end(lines: list[str]) -> int:
+    """Indeks pierwszej linii za nagłówkiem kolumn (Firma / Miejsce początkowe ... Opis pojazdu). Cała strona Timocom (menu, filtr wyszukiwania, nazwy kolumn) wklejona przed
+    ofertami ma ponad 50 linii nagłówka - dawniej szukany był tylko w pierwszych 30, więc menu i filtry stawały się „zleceniodawcą” pierwszej oferty, a „Tak” z filtra
+    „Wyszukaj wzdłuż trasy” kończyło fałszywą ofertę. Szukamy nazw kolumn do pierwszej linii „n/m”; bez nagłówka (sama lista) = 0."""
+    first = next((i for i, ln in enumerate(lines) if _TC_RATIO_RE.match(ln)), len(lines))
+    return max((i + 1 for i in range(first) if lines[i] in _TC_HEADER_LABELS), default=0)
+
+
+def _parse_timocom_vertical(lines: list[str], ref: Optional[date] = None) -> list[RawOrder]:
+    ref = ref or date.today()
+    orders, rec = [], []
+    for ln in lines:
+        if _TC_END_RE.match(ln):
+            o = _parse_timocom_record(rec, ref)
+            if o:
+                orders.append(o)
+            rec = []
+        else:
+            rec.append(ln)
+    return [o for o in orders if o.start and o.end and o.start[:2] != o.end[:2]]
+
+
 def parse_raw(text: str) -> list[RawOrder]:
     """Rozpoznaje zlecenia w układzie wierszowym, blokowym i kartowym (także mieszanym)."""
     text = text.replace("\r", "").replace("\u00a0", " ").replace("\u202f", " ")
+    tc_lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
+    if _is_timocom_vertical(tc_lines):
+        return _parse_timocom_vertical(tc_lines[_tc_header_end(tc_lines):])
     if _is_card_text(text):
         orders = _parse_cards(text)
         return [o for o in orders if o.start and o.end and o.start[:2] != o.end[:2]]
@@ -634,20 +882,26 @@ def to_dataframe(
     *,
     default_weight_t: float = FULL_TRUCK_TONS,
     default_ldm: float = FULL_TRUCK_LDM,
-    max_ldm: float = FULL_TRUCK_LDM,
-    max_weight_t: float = FULL_TRUCK_TONS,
+    max_ldm: float = MAX_LDM,
+    max_weight_t: float = MAX_T,
+    t_per_ldm: float = T_PER_LDM,
     drop_without_price: bool = False,
+    keep_fx: bool = False,
     pln_per_eur: float = DEFAULT_PLN_PER_EUR,
+    gbp_eur: float = FX_TO_EUR["GBP"],
+    chf_eur: float = FX_TO_EUR["CHF"],
 ) -> pd.DataFrame:
     """Normalizuje zlecenia do DataFrame, uzupełnia braki i oznacza podejrzane dane.
 
-    * brak LDM  -> proporcjonalnie do wagi (waga/max_waga*max_ldm), a gdy brak obu: default_ldm
-    * brak wagi -> proporcjonalnie do LDM, a gdy brak obu: default_weight_t
+    * brak LDM  -> z wagi: tony / t_per_ldm (1 LDM = 1,75 t), a gdy brak obu: default_ldm
+    * brak wagi -> z LDM: LDM x t_per_ldm, a gdy brak obu: default_weight_t
     * brak ceny -> status "Do negocjacji" (nie bierze udziału w optymalizacji)
     * cena w PLN/GBP/CHF jest przeliczana na EUR; ceny nierealne (< 30 EUR) i ceny za tonę są odrzucane
-    * waga > 24 t lub LDM > 13,6 -> status "Za duże dla naczepy" (wyłączone z wariantów)
+    * waga > max_weight_t (26 t) lub LDM > max_ldm (15,6) -> status "Za duże dla naczepy" (wyłączone z wariantów)
+
+    Przeliczenie LDM wg wagi (gdy waga nie zgadza się z LDM) i zaznaczanie ciężkich ofert robi ``cargo.apply_cargo_rules`` w analizie zleceń.
     """
-    fx = {**FX_TO_EUR, "PLN": 1.0 / pln_per_eur}
+    fx = {**FX_TO_EUR, "PLN": 1.0 / pln_per_eur, "GBP": gbp_eur, "CHF": chf_eur}
     rows = []
     for i, o in enumerate(raw, start=1):
         used = []
@@ -658,20 +912,22 @@ def to_dataframe(
             weight, ldm = default_weight_t, default_ldm
             used += ["waga", "LDM"]
         elif ldm is None:
-            ldm = min(max_ldm, weight / max_weight_t * max_ldm)
+            ldm = min(max_ldm, weight / t_per_ldm)
             used.append("LDM")
         elif weight is None:
-            weight = min(max_weight_t, ldm / max_ldm * max_weight_t)
+            weight = min(max_weight_t, ldm * t_per_ldm)
             used.append("waga")
         if o.distance_km is None:
             used.append("dystans (szac.)")
 
         price = None
+        orig = cur = None                               # kwota i waluta z oferty (tylko waluty obce) - do przeliczenia po zmianie kursu
         if o.per_ton:
             used.append("cena za tonę - pominięto")
         elif o.price_eur and o.price_eur > 0:
             price = o.price_eur * fx.get(o.currency, 1.0)
             if o.currency != "EUR":
+                orig, cur = float(o.price_eur), o.currency
                 used.append(f"cena z {o.currency}: {o.price_eur:,.0f} → {price:,.0f} EUR".replace(",", " "))
             if price < MIN_REALISTIC_PRICE_EUR:
                 used.append(f"cena nierealna ({price:,.0f} EUR) - pominięto")
@@ -691,16 +947,58 @@ def to_dataframe(
             "start_country": o.start[0], "start_postal": o.start[1], "start_city": o.start[2],
             "end_country": o.end[0], "end_postal": o.end[1], "end_city": o.end[2],
             "load_date": o.load_date, "unload_date": o.unload_date,
+            "load_from": o.load_from, "load_to": o.load_to, "unload_from": o.unload_from, "unload_to": o.unload_to,
             "weight_t": round(weight, 2), "ldm": round(ldm, 2),
             "distance_km": o.distance_km,
             "price_eur": price,
             "client": o.client,
             "load_type": o.load_type, "vehicles": o.vehicles, "body": o.body, "extras": o.extras,
             "description": o.description,
-            "status": "Za duże dla naczepy" if too_big else ("OK" if price is not None else "Do negocjacji"),
+            "status": TOO_BIG if too_big else ("OK" if price is not None else "Do negocjacji"),
             "defaults_used": ", ".join(used),
+            **({"price_orig": orig, "price_cur": cur, "price_auto": price if cur else None} if keep_fx else {}),
         })
-    return pd.DataFrame(rows, columns=COLUMNS)
+    df = pd.DataFrame(rows, columns=COLUMNS + (list(FX_COLUMNS) if keep_fx else []))
+    for c in WINDOW_COLUMNS:
+        df[c] = pd.to_datetime(df[c], errors="coerce")
+    return df
+
+
+def reprice_foreign(df: pd.DataFrame, pln_per_eur: float, gbp_eur: float, chf_eur: float) -> tuple[pd.DataFrame, list[dict], int]:
+    """Przelicza ceny ofert w PLN/GBP/CHF po bieżących kursach (kwota i waluta z oferty w kolumnach ``FX_COLUMNS``).
+    Cena zmieniona ręcznie (różna od ``price_auto``) zostaje bez zmian. -> (tabela, zmiany [{id, price_eur, price_auto, status,
+    defaults_used}] do zapamiętania w tabeli wczytanych ofert, liczba ofert w walucie bez zapamiętanej kwoty - starsze tabele)."""
+    if df.empty or not all(c in df.columns for c in FX_COLUMNS):
+        n_old = int(df["defaults_used"].astype(str).str.contains("cena z ", regex=False).sum()) if "defaults_used" in df.columns else 0
+        return df, [], n_old
+    fx = {"PLN": 1.0 / pln_per_eur, "GBP": gbp_eur, "CHF": chf_eur}
+    df = df.copy()
+    changes: list[dict] = []
+    legacy = 0
+    for i in df.index:
+        cur, orig = df.at[i, "price_cur"], df.at[i, "price_orig"]
+        had_cur = isinstance(cur, str) and cur in fx and pd.notna(orig)
+        if not had_cur:
+            legacy += int("cena z " in str(df.at[i, "defaults_used"]))      # waluta była, ale tabela nie pamięta kwoty (wczytana dawniej)
+            continue
+        auto, now = df.at[i, "price_auto"], df.at[i, "price_eur"]
+        same = (pd.isna(auto) and pd.isna(now)) or (pd.notna(auto) and pd.notna(now) and abs(float(auto) - float(now)) < 0.005)
+        if not same:
+            continue                                                         # cena poprawiona ręcznie
+        new = float(orig) * fx[cur]
+        new = round(new, 2) if new >= MIN_REALISTIC_PRICE_EUR else None
+        if (pd.isna(auto) and new is None) or (pd.notna(auto) and new is not None and abs(float(auto) - new) < 0.005):
+            continue                                                         # kurs nie zmienił ceny
+        used = [x for x in str(df.at[i, "defaults_used"]).split(", ") if x and not x.startswith(("cena z ", "cena nierealna"))]
+        used.append(f"cena z {cur}: {float(orig):,.0f} → {float(orig) * fx[cur]:,.0f} EUR".replace(",", " ") if new is not None
+                    else f"cena nierealna ({float(orig) * fx[cur]:,.0f} EUR) - pominięto".replace(",", " "))
+        status = df.at[i, "status"]
+        if status in ("OK", "Do negocjacji"):
+            status = "OK" if new is not None else "Do negocjacji"
+        df.at[i, "price_eur"], df.at[i, "price_auto"], df.at[i, "status"] = new, new, status
+        df.at[i, "defaults_used"] = ", ".join(used)
+        changes.append({"id": df.at[i, "id"], "price_eur": new, "price_auto": new, "status": status, "defaults_used": df.at[i, "defaults_used"]})
+    return df, changes, legacy
 
 
 def parse_orders(text: str, source: str = "Auto", **kwargs) -> pd.DataFrame:
@@ -709,7 +1007,12 @@ def parse_orders(text: str, source: str = "Auto", **kwargs) -> pd.DataFrame:
         return pd.DataFrame(columns=COLUMNS)
     raw = parse_raw(text)
     if source == "Auto":
-        rows = sum(o.row for o in raw)
-        vertical = sum(o.vertical for o in raw)
-        source = "Timocom" if rows + vertical >= len(raw) - rows - vertical else "Trans.eu"
+        source = detect_source(raw)
     return to_dataframe(raw, source, **kwargs)
+
+
+def detect_source(raw: list[RawOrder]) -> str:
+    """Giełda, z której pochodzi tekst: układ w wierszach/kolumnach to Timocom, bloki i karty to Trans.eu."""
+    rows = sum(o.row for o in raw)
+    vertical = sum(o.vertical for o in raw)
+    return "Timocom" if rows + vertical >= len(raw) - rows - vertical else "Trans.eu"
