@@ -85,7 +85,7 @@ def test_simulator_marks_heavy_orders_and_profit_column_is_red_only_when_negativ
     assert row.locator("td.heavy-cell").count() == 2
     cell = row.locator("td.heavy-cell").first
     assert cell.evaluate("e => getComputedStyle(e).backgroundColor") == RED_BG and "Ciężki ładunek: 1,75 t na 1 LDM" in (cell.get_attribute("title") or "")
-    assert page.get_by_label("LDM T4").input_value() == "4.57" and "z oferty: 3,5" in row.inner_text()
+    assert page.get_by_label("LDM T4").input_value() == "4,57" and "z oferty: 3,5" in row.inner_text()
     assert "w wyszukiwaniu" in row.inner_text() and "excluded" not in (row.get_attribute("class") or "")
     # ranking: kolumna zysku ma własny kolor; przy dodatnim zysku nic nie jest czerwone
     page.get_by_role("tab", name="3 · Warianty").click()

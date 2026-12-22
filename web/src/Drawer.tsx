@@ -1,3 +1,4 @@
+import { UnlocatedForm } from "./UnlocatedForm";
 import { useEffect, useState } from "react";
 import { GitCompare, X } from "lucide-react";
 import { OrdersPanel } from "./OrdersPanel";
@@ -12,6 +13,7 @@ export interface DrawerActions extends StopActions {
   onOrderData: (orderId: string, fields: Record<string, unknown>) => void;
   onClear: () => void;
   onCopy: (toScope: Scope) => void;
+  onLocated: () => Promise<unknown>;          // wpisano współrzędne nieznanego kodu: policz trasę od nowa
 }
 
 const eur = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${fmtMoney(v)} €`);
@@ -56,6 +58,7 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
         {tab === "summary" && (
           <>
             {route.problems.map((p, i) => <div key={i} className="alert warn">{p}</div>)}
+            {!frozen && !!route.unlocated?.length && <UnlocatedForm codes={route.unlocated} onSaved={actions.onLocated} />}
             {!route.evaluated && <div className="alert info">Trasy nie da się jeszcze policzyć (za mało punktów albo brak współrzędnych) - w tabeli są tylko dane ze zleceń.</div>}
             {c && (
               <div className="kpis">

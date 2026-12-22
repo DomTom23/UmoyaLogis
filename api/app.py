@@ -23,6 +23,7 @@ from ltl import nbp
 from ltl import parsers
 from ltl import cargo
 from ltl import quality
+from ltl import validate
 from ltl import workspace as ws
 from ltl.export import fleet_to_xlsx
 from ltl.accounts import COOKIE, SESSION_DAYS, Accounts, AuthError, owner_of
@@ -419,13 +420,13 @@ class VehicleBody(BaseModel):
 
 @app.post("/api/vehicles", dependencies=[Depends(auth)])
 def create_vehicle(b: VehicleBody):
-    return {"id": service().store.save_vehicle(None, **b.model_dump())}
+    return {"id": service().store.save_vehicle(None, **validate.vehicle(b.model_dump()))}
 
 
 @app.put("/api/vehicles/{vid}", dependencies=[Depends(auth)])
 def update_vehicle(vid: int, b: VehicleBody):
     _vehicle(vid)
-    service().store.save_vehicle(vid, **b.model_dump())
+    service().store.save_vehicle(vid, **validate.vehicle(b.model_dump()))
     return {"id": vid}
 
 
@@ -982,8 +983,7 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
     svc = service()
     ctx = svc.ctx(b.format)
     new_start = svc.start_point(ctx, b.start) if b.start else None                   # błędny kraj/kod = 400 przed jakąkolwiek zmianą
-    if b.start and b.start_at:
-        datetime.fromisoformat(b.start_at)
+    start_at = validate.stamp(b.start_at, "Data wyjazdu") if b.start else None
     wanted = {oid: n for n, oid in enumerate(b.order_ids)}
     rows = sorted((r for r in svc.store.get_pool(ctx.fmt)[0] if r.get("id") in wanted), key=lambda r: wanted[r["id"]])      # kolejność jak w prośbie (np. załadunków wariantu)
     rows = [{**r, "price_eur": r.get("price_used_eur") or r.get("price_eur"), "dispatcher": scope.user, "pool_fmt": ctx.fmt,       # skąd zlecenie: edycje wrócą na tę listę
@@ -995,7 +995,9 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
         taken = set(ws.order_ids(plan))
         manual = []
         for m in b.manual:                                    # zlecenie wpisane ręcznie: numer M1, M2… i współrzędne z kodów
-            m = dict(m)
+            m = validate.order_values(m)                       # ujemne, nieczytelne wartości i daty spoza zakresu = błąd, nic się nie zapisuje
+            if not m.get("id") and not m.get("uid") and validate.dates_reversed(m.get("load_date"), m.get("unload_date")):
+                raise ValueError("Data rozładunku jest przed datą załadunku.")            # (przywracane i przenoszone zlecenia tylko ostrzegają)
             n = 1
             while f"M{n}" in taken:
                 n += 1
@@ -1024,7 +1026,7 @@ def add_orders(variant_id: int, b: AddOrders, request: Request, scope: Scope = D
             rest = [r for r in rows if r is not at_rows[0]]
         ws.add_orders(plan, rest + manual, [(x.get("kind"), x.get("order_id")) for x in b.stops])
         if new_start is not None:                             # ten sam punkt początkowy co w wariancie Symulatora (i data wyjazdu, gdy ręczna)
-            ws.apply_start(plan, new_start, False, b.start_at)
+            ws.apply_start(plan, new_start, False, start_at)
     version = svc.edit_variant(variant_id, b.version, mutate, scope.user or "—")
     return {"version": version, "problems": svc.plan_problems(variant_id)}
 

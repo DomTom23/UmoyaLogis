@@ -93,6 +93,11 @@ def normalize_plan(plan: dict) -> dict:
     for k, default in (("name", ""), ("note", ""), ("orders", []), ("stops", []), ("vias", []), ("start_at", None),
                        ("paid_sections", []), ("start", None), ("start_base", False)):
         plan.setdefault(k, default)
+    if plan["start_at"]:                                     # nieczytelna data wyjazdu (zapisana dawniej przez API) nie może blokować całej listy tras
+        try:
+            datetime.fromisoformat(plan["start_at"])
+        except (TypeError, ValueError):
+            plan["start_at"] = None
     plan["orders"] = [clean_order(o) for o in plan["orders"]]
     return plan
 
@@ -325,6 +330,13 @@ def update_orders(plan: dict, rows: list[dict], geocode=None) -> dict:
 
 def _order_map(plan: dict) -> dict:
     return {o["id"]: o for o in plan["orders"]}
+
+
+def data_warnings(plan: dict) -> list[str]:
+    """Podejrzane dane zleceń: pokazujemy je razem z problemami planu, ale niczego nie blokują (w odróżnieniu od ``validate``)."""
+    day = lambda iso: ".".join(reversed(str(iso)[:10].split("-")))
+    return [f"Zlecenie {o['id']}: data rozładunku ({day(o['unload_date'])}) jest przed datą załadunku ({day(o['load_date'])})." for o in plan["orders"]
+            if not o.get("cancelled") and o.get("load_date") and o.get("unload_date") and str(o["unload_date"]) < str(o["load_date"])]
 
 
 def validate(plan: dict, max_ldm: float = MAX_LDM, max_t: float = MAX_T) -> list[str]:

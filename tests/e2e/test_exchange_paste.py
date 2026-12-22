@@ -25,7 +25,7 @@ def test_paste_exchange_offer_fills_the_form_and_user_adds_the_rest(make_stack, 
     page.wait_for_selector("text=Rozpoznano 2 ofert")                                         # dwie karty w jednym tekście: wybór
     page.wait_for_selector("text=Dopisz:")
     assert page.get_by_label("Załadunek: kod pocztowy", exact=True).input_value() == "53021" and page.get_by_label("Rozładunek: kod pocztowy", exact=True).input_value() == "67100"
-    assert page.get_by_label("Waga (t)", exact=True).input_value() == "24" and page.get_by_label("LDM", exact=True).input_value() == "13.6"
+    assert page.get_by_label("Waga (t)", exact=True).input_value() == "24" and page.get_by_label("LDM", exact=True).input_value() == "13,6"
     assert page.get_by_label("Dystans (km)", exact=True).input_value() == "921" and page.locator("label.field", has_text="Termin płatności").locator("select").input_value() == "60"
     assert page.get_by_label("Data załadunku", exact=True).input_value() == "2026-10-30" and "monitoring" in page.get_by_label("Opis ładunku i pojazdu", exact=True).input_value()
     assert re.search(r"8\d\d", _fld(page, "Fracht (€)").input_value())                  # 3 500 PLN po kursie

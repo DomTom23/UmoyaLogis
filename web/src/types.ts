@@ -16,6 +16,7 @@ export interface RouteSheet {
   driver: string;                           // kierowca trasy (lista rozwijana w tabeli; pusty = nie wybrano)
   variants_hidden: number;                  // trasa w trakcie / zakończona pokazuje jeden wariant; tyle innych jest schowanych (wrócą po cofnięciu do roboczych)
   variant_id: number; label: string; version: number; updated_by: string; updated_at: string; note: string;
+  unlocated?: { country: string; postal: string }[];       // kody, których nie znaleziono: punkty liczone ze środka kraju
   start_at: string | null; row: Row; children: Child[]; evaluated: boolean; why: string; problems: string[];
   route_info: { km: number; hours: number; provider: string; real: boolean; error: string; straight_legs: number[]; notes?: string[] } | null;
   cost: Record<string, number | null> | null;

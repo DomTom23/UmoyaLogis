@@ -4,11 +4,12 @@ from __future__ import annotations
 import csv
 import io
 import re
+from datetime import datetime
 
 import pandas as pd
 
 from .cargo import MAX_LDM, MAX_T, TOO_BIG
-from .parsers import COLUMNS, TEXT_COLUMNS, WINDOW_COLUMNS, parse_orders
+from .parsers import COLUMNS, TEXT_COLUMNS, WINDOW_COLUMNS, parse_number, parse_orders
 from .schedule import sync_windows
 from .tabular import has_header, rows_to_text
 
@@ -90,6 +91,28 @@ def _find_export_header(rows: list):
     return None
 
 
+_PL_WHEN = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$")
+
+
+def _export_number(x):
+    """Liczba z pliku eksportu - także po otwarciu i zapisaniu w polskim Excelu („1 500,00”, „1.500,00”)."""
+    s = re.sub(r"[\s\u00a0\u202f]", "", str(x))
+    return parse_number(s) if "," in s else s
+
+
+def _export_when(x):
+    """Data (i godzina) z pliku eksportu: ISO albo - po zapisie w Excelu - „dd.mm.rrrr [gg:mm]”. Inne zapisy (np. „01/02/2026”) są pomijane,
+    żeby dzień i miesiąc nie zamieniły się po cichu."""
+    s = str(x).strip()
+    m = _PL_WHEN.match(s)
+    try:
+        if m:
+            return datetime(int(m[3]), int(m[2]), int(m[1]), int(m[4] or 0), int(m[5] or 0), int(m[6] or 0))
+        return datetime.fromisoformat(s) if re.match(r"^\d{4}-\d{2}-\d{2}", s) else None
+    except ValueError:
+        return None
+
+
 def _export_frame(rows: list) -> pd.DataFrame | None:
     """Tabela z wierszy arkusza, jeśli ma nagłówki w formacie eksportu aplikacji (historia ofert, tabela zleceń):
     start_country, start_postal, end_country, end_postal, load_date, weight_t, ldm, price_eur…"""
@@ -109,13 +132,12 @@ def _export_frame(rows: list) -> pd.DataFrame | None:
     out["id"] = ""                                      # numer z historii to nie numer zlecenia - nadamy nowe
     out["source"] = out["source"].replace("", "Plik")
     for c in ("weight_t", "ldm", "distance_km", "price_eur"):
-        out[c] = pd.to_numeric(out[c].astype(str).str.replace(",", ".", regex=False).str.replace(r"\s", "", regex=True),
-                               errors="coerce")
+        out[c] = pd.to_numeric(out[c].map(_export_number), errors="coerce")
     for c in ("load_date", "unload_date"):
-        d = pd.to_datetime(out[c], errors="coerce").dt.date
+        d = pd.to_datetime(out[c].map(_export_when), errors="coerce").dt.date
         out[c] = d.where(d.notna(), None)
-    for c in WINDOW_COLUMNS:                           # ISO8601: godziny bez sekund i z sekundami w jednej kolumnie (bez tego część okien znikałaby po cichu)
-        out[c] = pd.to_datetime(out[c], errors="coerce", format="ISO8601")
+    for c in WINDOW_COLUMNS:                           # godziny bez sekund i z sekundami w jednej kolumnie (bez tego część okien znikałaby po cichu)
+        out[c] = pd.to_datetime(out[c].map(_export_when), errors="coerce")
     return clean_edited(out)
 
 

@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import type { PointRow } from "./types";
+import { badNumbers, badNumbersText, numberIn } from "../num";
 
-const num = (s: string): number | null => { const n = Number(s.replace(",", ".")); return s.trim() !== "" && Number.isFinite(n) ? n : null; };
 const EMPTY = { country: "PL", postal: "", desc: "", date: "", ldm: "", weight: "", price: "", dc: "", dp: "", dd: "" };
 const pl = (n: number) => String(n).replace(".", ",");
 
@@ -30,12 +30,13 @@ export function QuickPointDialog({ points, onPoints, maxLdm, maxT, onClose }: { 
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
-  const ldm = num(f.ldm), weight = num(f.weight), price = num(f.price);
+  const ldm = numberIn(f.ldm, 0, 100) ?? null, weight = numberIn(f.weight, 0, 200) ?? null, price = numberIn(f.price, 0) ?? null;
+  const bad = badNumbers({ LDM: [f.ldm, 0, 100], tony: [f.weight, 0, 200], kwota: [f.price, 0] });
   const cargo = (ldm ?? 0) > 0 || (weight ?? 0) > 0;
   const placeOk = f.country.trim().length === 2 && f.postal.trim() !== "";
   const dropOk = !cargo || f.dp.trim() !== "";
   const tooBig = (ldm ?? 0) > maxLdm + 1e-9 || (weight ?? 0) > maxT + 1e-9;
-  const why = !placeOk ? "Podaj dwuliterowy kraj i kod pocztowy punktu." : !dropOk ? "Ładunek trzeba gdzieś wyładować - podaj kod pocztowy zrzutu (albo usuń LDM i tony: wtedy to zwykły przystanek)."
+  const why = bad.length ? badNumbersText(bad) : !placeOk ? "Podaj dwuliterowy kraj i kod pocztowy punktu." : !dropOk ? "Ładunek trzeba gdzieś wyładować - podaj kod pocztowy zrzutu (albo usuń LDM i tony: wtedy to zwykły przystanek)."
     : tooBig ? `Ładunek nie mieści się na naczepie (limit ${pl(maxLdm)} LDM / ${pl(maxT)} t).` : "";
   const add = () => {
     if (why) return;

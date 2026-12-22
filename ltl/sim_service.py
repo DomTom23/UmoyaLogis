@@ -20,6 +20,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from . import validate
 from . import runtime
 from .cargo import CargoRules
 from .costs import CostParams, profit
@@ -46,7 +47,7 @@ from .storage import OUTCOMES, Store
 from .variant_detail import order_table, step_labels, stop_table
 from .variant_edit import build_variant, reorder_stops
 from .ws_eval import make_route_fn
-from .ws_service import jsonable
+from .ws_service import geocoder as ws_geocoder, jsonable
 
 ROUTE_CACHE = LRUCache(600)
 MAX_MEMO = 16                                 # tyle ostatnich wyników wyszukiwania pamiętamy (pod odciskiem danych i ustawień)
@@ -344,6 +345,7 @@ class SimService:
                                    "per_km": float(per_km.mean()) if len(per_km) else None}})
 
     def update_history(self, changes: list[dict]) -> int:
+        changes = [{**c, "realized_price_eur": validate.number(c.get("realized_price_eur"), "Cena zrealizowana", validate.MAX_EUR)} for c in changes]
         df = pd.DataFrame(changes, columns=["id", "realized_price_eur", "outcome", "note"])
         df["realized_price_eur"] = pd.to_numeric(df["realized_price_eur"], errors="coerce")
         df["outcome"] = df["outcome"].where(df["outcome"].isin(OUTCOMES), "")
@@ -351,10 +353,11 @@ class SimService:
 
     # ------------------------------------------------------------------ współrzędne podane ręcznie
     def set_manual_coords(self, codes: list[dict]) -> dict:
-        geo, saved, errors = Geocoder(online=False), 0, []
+        geos, saved, errors = (ws_geocoder(False), ws_geocoder(True)), 0, []       # te same co w Kalkulatorze: inaczej ich pamięć nadpisałaby wpis
         for c in codes:
             try:
-                geo.set_manual(str(c["country"]), str(c["postal"]), float(c["lat"]), float(c["lon"]))
+                for geo in geos:
+                    geo.set_manual(str(c["country"]), str(c["postal"]), float(c["lat"]), float(c["lon"]))
                 saved += 1
             except (ValueError, KeyError, TypeError) as e:
                 errors.append(f"{c.get('country', '?')} {c.get('postal', '')}: {e}")

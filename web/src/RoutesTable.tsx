@@ -336,7 +336,8 @@ export function RoutesTable({ sections, onOpen, rowMenu, rowAction, variants, on
   const exportCsv = () => {
     const cols = head.getVisibleLeafColumns().flatMap((c) => (c.columnDef.meta as DCol).parts.map((k) => ({ id: k, label: COL_BY_KEY[k]!.label })));
     const esc = (v: unknown) => {
-      const t = typeof v === "number" ? String(v).replace(".", ",") : v === null || v === undefined ? "" : typeof v === "boolean" ? (v ? "TAK" : "") : String(v);
+      let t = typeof v === "number" ? String(v).replace(".", ",") : v === null || v === undefined ? "" : typeof v === "boolean" ? (v ? "TAK" : "") : String(v);
+      if (typeof v === "string" && /^[=+\-@\t\r]/.test(t)) t = `'${t}`;          // dane z ofert są niezaufane: Excel nie może wykonać ich jak formuły
       return /[;"\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
     };
     const lines = [([...cols.map((c) => c.label), "Status"]).map(esc).join(";")];       // status trasy na końcu: pierwsze kolumny jak dotąd

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import type { PaidSection } from "./types";
+import { NumInput } from "./num";
 
 /** Lista płatnych odcinków trasy (prom / pociąg / tunel / inny): rodzaj z listy rozwijanej, opis i koszt. */
 export function PaidEditor({ sections, kinds, onSave, compact }: {
@@ -20,7 +21,7 @@ export function PaidEditor({ sections, kinds, onSave, compact }: {
               <tr key={i}>
                 <td><select value={p.kind} onChange={(e) => upd(i, { kind: e.target.value })}>{kinds.map((k) => <option key={k}>{k}</option>)}</select></td>
                 <td><input value={p.name} placeholder="np. Dover–Calais" onChange={(e) => upd(i, { name: e.target.value })} /></td>
-                <td><input type="number" min={0} step="0.01" value={p.cost_eur} onChange={(e) => upd(i, { cost_eur: Number(e.target.value) })} /></td>
+                <td><NumInput min={0} value={p.cost_eur} onValue={(n) => upd(i, { cost_eur: n ?? 0 })} aria-label={`Koszt odcinka ${i + 1}`} /></td>
                 <td><button className="icon-btn sm" title="Usuń odcinek" onClick={() => setPaid(paid.filter((_, j) => j !== i))}><Trash2 size={14} /></button></td>
               </tr>
             ))}

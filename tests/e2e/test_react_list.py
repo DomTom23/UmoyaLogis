@@ -56,7 +56,7 @@ def test_inline_edits_dropdowns_cancel_and_paid_sections(make_stack, page):
     assert page.locator(".paid-pop select").first.locator("option").all_inner_texts() == ["Prom", "Pociąg", "Tunel", "Inny"]
     page.locator(".paid-pop select").first.select_option("Pociąg")
     page.locator(".paid-pop input").first.fill("Eurotunel")
-    page.locator(".paid-pop input[type=number]").fill("180")
+    page.locator(".paid-pop input[aria-label^='Koszt odcinka']").fill("180")
     page.get_by_role("button", name="Zapisz", exact=True).click()
     assert poll(lambda: s.fleet()[0]["paid_sections"] == [{"kind": "Pociąg", "name": "Eurotunel", "cost_eur": 180.0}])
     assert s.fleet()[0]["row"]["Prom/tunel (€)"] >= 180

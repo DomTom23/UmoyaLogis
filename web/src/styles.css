@@ -759,3 +759,11 @@ tr.st-fix > td:first-child { box-shadow: inset 3px 0 0 #4a78d6; }
 .legend .lg-pin { width: 12px; height: 12px; border-radius: 50%; border: 1px solid #fff; box-shadow: 0 0 2px #0006; display: inline-block; margin-right: 6px; vertical-align: -2px; }
 .legend .lg-pin.L { background: #1a9850; } .legend .lg-pin.U { background: #d73027; } .legend .lg-pin.S { background: #1f4e9c; }
 @media (max-width: 1100px) { .map-layout { grid-template-columns: minmax(0, 1fr); } .map-side { border-left: 0; border-top: 1px solid var(--line); max-height: none; min-height: 0; } }
+
+/* błędna liczba w polu: widać, że nic nie zostało zapisane */
+input.invalid, input[aria-invalid="true"] { border-color: var(--bad) !important; box-shadow: 0 0 0 1px var(--bad); background: #fef2f2; }
+
+/* ręczne współrzędne nieznanych kodów */
+.unlocated { margin: 0 0 10px; padding: 10px 12px; border: 1px solid #f6c85f; border-radius: 8px; background: #fffbeb; }
+.unlocated p { margin: 0 0 8px; } .unloc-row { display: grid; grid-template-columns: minmax(90px, auto) 1fr 1fr; gap: 8px; align-items: center; margin-bottom: 8px; } .unloc-row input { min-width: 0; }
+.row-warn { display: inline-flex; vertical-align: -2px; margin-left: 4px; color: var(--warn); cursor: help; }

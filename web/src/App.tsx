@@ -598,6 +598,7 @@ export default function App() {
           onClose={() => { setDrawerRoute(null); setDrawerVariant(null); }} onCompare={() => { setDrawerRoute(null); setCompareRoute(drawer.route_id); }}
           onEditRoute={() => { setDrawerRoute(null); setEditRoute(drawer.route_id); }}
           actions={{
+            onLocated: () => run(async () => { await api.recalc(drawer.variant_id); }, "Zapisano położenie, trasa przeliczona."),
             onSavePaid: (s) => mutate(drawer, (v) => api.paidSections(drawer.variant_id, v, s, scope), "Zapisano płatne odcinki."),
             onSaveSettings: (b) => mutate(drawer, (v) => api.settings(drawer.variant_id, v, b, scope), "Zapisano ustawienia wariantu."),
             onStops: (order, remove, notes, prev) => mutate(drawer, (v) => api.setStops(drawer.variant_id, v, order, remove, notes, scope), "Zapisano kolejność punktów.",

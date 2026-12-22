@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Pencil, X } from "lucide-react";
 import { displayText } from "./columns";
+import { badNumbers, badNumbersText, formatDecimal, numberIn } from "./num";
 import type { Child, RouteSheet } from "./types";
 
 type Fields = Record<string, string>;
@@ -45,9 +46,12 @@ export function OrdersPanel({ route, onSave }: {
 
 function OrderForm({ route, order, onClose, onSave }: { route: RouteSheet; order: Child; onClose: () => void; onSave: (f: Record<string, unknown>) => void }) {
   const raw = route.orders.find((o) => o["id"] === order.order_id) ?? {};
-  const init = (k: string): string => (raw[k] === null || raw[k] === undefined ? "" : String(raw[k]));
+  const NUMS = new Set(FIELDS.filter(([, , t]) => t === "number").map(([k]) => k));
+  const init = (k: string): string => (raw[k] === null || raw[k] === undefined ? "" : NUMS.has(k) ? formatDecimal(Number(raw[k])) : String(raw[k]));
   const [f, setF] = useState<Fields>(() => Object.fromEntries(FIELDS.map(([k]) => [k, init(k)])));
-  const changed = Object.fromEntries(FIELDS.filter(([k]) => f[k] !== init(k)).map(([k, , t]) => [k, t === "number" ? Number(String(f[k]).replace(",", ".")) : (t === "date" ? (f[k] || null) : f[k])]));
+  const range: Record<string, [number, number?]> = { ldm: [0, 100], weight_t: [0, 200], price_eur: [0] };
+  const bad = badNumbers(Object.fromEntries(FIELDS.filter(([k]) => NUMS.has(k)).map(([k, label]) => [label, [f[k]!, ...(range[k] ?? [0])] as [string, number?, number?]])));
+  const changed = Object.fromEntries(FIELDS.filter(([k]) => f[k] !== init(k)).map(([k, , t]) => [k, t === "number" ? numberIn(f[k]!, ...(range[k] ?? [0])) ?? null : (t === "date" ? (f[k] || null) : f[k])]));
   return (
     <div className="modal-shade" style={{ zIndex: 90 }} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal">
@@ -55,14 +59,15 @@ function OrderForm({ route, order, onClose, onSave }: { route: RouteSheet; order
         <div className="form-grid">
           {FIELDS.map(([k, label, t]) => (
             <label key={k} className="field">{label}
-              <input type={t === "number" ? "number" : t} step={t === "number" ? "0.01" : undefined} value={f[k]} maxLength={k.endsWith("country") ? 2 : undefined}
+              <input type={t === "number" ? "text" : t} inputMode={t === "number" ? "decimal" : undefined} value={f[k]} maxLength={k.endsWith("country") ? 2 : undefined}
                      onChange={(e) => setF({ ...f, [k]: e.target.value })} />
             </label>
           ))}
         </div>
+        {bad.length > 0 && <p className="small neg" role="alert">{badNumbersText(bad)}</p>}
         <footer>
           <button className="btn-sm" onClick={onClose}>Anuluj</button>
-          <button className="btn primary" disabled={Object.keys(changed).length === 0} onClick={() => onSave(changed)}>Zapisz zmiany</button>
+          <button className="btn primary" disabled={Object.keys(changed).length === 0 || bad.length > 0} onClick={() => onSave(changed)}>Zapisz zmiany</button>
         </footer>
       </div>
     </div>
