@@ -19,7 +19,6 @@ przycinanie nie gubi żadnego poprawnego wariantu.
 from __future__ import annotations
 
 import math
-from datetime import date
 from dataclasses import dataclass
 from itertools import combinations
 from typing import Optional
@@ -27,6 +26,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from .duplicates import date_range
 from .cargo import MAX_LDM, MAX_T
 from .costs import CostParams, profit
 from .geo import ROAD_FACTOR, haversine_km, road_distance_matrix
@@ -266,12 +266,6 @@ def plan_len(D, seq) -> float:
     return float(sum(D[a, b] for a, b in zip(seq, seq[1:])))
 
 
-def _date_ok(a, b, gap) -> bool:
-    if gap is None or a is None or b is None or pd.isna(a) or pd.isna(b):
-        return True
-    return abs((a - b).days) <= gap
-
-
 def _seq_profile(seq, D, ldm, wt):
     """Wielkości zależne tylko od kolejności ``seq`` (nie od dokładanego zlecenia): zapełnienie naczepy po każdym punkcie i długości odcinków. Liczone raz na kolejność
     i używane przez `_insert` dla każdego dokładanego zlecenia (wynik ten sam co przy liczeniu w każdym wywołaniu)."""
@@ -423,13 +417,12 @@ def find_best_combinations(
              for a, b, c, d, w, m, ld in zip(df["start_lat"], df["start_lon"], df["end_lat"], df["end_lon"],
                                               df["weight_t"], df["ldm"], df["load_date"])]
 
+    # załadunki w jednym wariancie: okna załadunku dzieli najwyżej ``max_load_date_gap_days`` dni (oferta z oknem 18.12-23.12 pasuje do ładunku z 22.12)
     gap = opt.max_load_date_gap_days
-    if gap is None:
-        date_ord = None
-    elif all(x is None or type(x) is date for x in ldates):       # zwykłe daty: porównanie liczb zamiast obiektów pandas
-        date_ord = [None if x is None else x.toordinal() for x in ldates]
-    else:
-        date_ord = False
+    ranges_all = [date_range(r) for r in df.to_dict("records")]
+    spans = None
+    if gap is not None:
+        spans = [None if r is None else (r[0].toordinal(), r[1].toordinal()) for r in ranges_all]
 
     # zapora przed duplikatami, które przeszły przez filtr ofert: dwa zlecenia o obu końcach w promieniu ``dup_radius_km`` i zgodnych
     # datach (okna załadunku zachodzą na siebie albo brak daty) to praktycznie ten sam ładunek - w jednym wariancie podwajałyby przychód.
@@ -437,7 +430,6 @@ def find_best_combinations(
     dup_near = None
     twin = None                                    # „bliźniaki”: ta sama trasa, waga, LDM i cena - niezależnie od dat (np. ta sama oferta wystawiona na dwa dni)
     if opt.dup_radius_km > 0 and n > 1:
-        from .duplicates import date_range
         near = (haversine_km(lats[0::2][:, None], lons[0::2][:, None], lats[0::2][None, :], lons[0::2][None, :]) <= opt.dup_radius_km) & \
                (haversine_km(lats[1::2][:, None], lons[1::2][:, None], lats[1::2][None, :], lons[1::2][None, :]) <= opt.dup_radius_km)
         np.fill_diagonal(near, False)
@@ -448,7 +440,7 @@ def find_best_combinations(
                 twin = [[False] * n for _ in range(n)]
                 for a, b in np.argwhere(tw).tolist():
                     twin[a][b] = True
-            ranges = [date_range(r) for r in df.to_dict("records")]
+            ranges = ranges_all
             dup_near = [[False] * n for _ in range(n)]
             for a, b in np.argwhere(near).tolist():
                 ra, rb = ranges[a], ranges[b]
@@ -462,12 +454,10 @@ def find_best_combinations(
             return False
         if dup_near is not None and dup_near[a][b]:
             return False
-        if gap is None:
+        if spans is None:
             return True
-        if date_ord is False:
-            return _date_ok(ldates[a], ldates[b], gap)
-        oa, ob = date_ord[a], date_ord[b]
-        return oa is None or ob is None or abs(oa - ob) <= gap
+        sa, sb = spans[a], spans[b]
+        return sa is None or sb is None or (sb[0] - sa[1] <= gap and sa[0] - sb[1] <= gap)
 
     # trasa bazowa: zlecenie główne + zlecenia obowiązkowe (własne ładunki); bez obowiązkowych = samo zlecenie główne
     seed: dict[int, tuple] = {}

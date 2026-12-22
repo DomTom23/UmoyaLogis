@@ -2925,3 +2925,53 @@ def test_timocom_whole_page_paste_skips_menu_filters_and_trailing_panel():
     assert whole["client"].tolist() == only_list["client"].tolist() == ["Avanti Trucking Srl", "Spedition Koper GmbH", "Schenker Deutschland AG"]
     assert whole[["start_postal", "end_postal", "ldm", "weight_t", "distance_km", "price_eur"]].equals(only_list[["start_postal", "end_postal", "ldm", "weight_t", "distance_km", "price_eur"]])
     assert whole["price_eur"].tolist()[1] == 700.0 and whole["unload_date"].tolist()[1].isoformat() == only_list["unload_date"].tolist()[1].isoformat()
+
+
+def test_single_item_dimensions_are_not_read_as_a_piece_count():
+    """„148 x 114 x 84 cm” to jedna sztuka o takich wymiarach, a nie 148 sztuk 114x84 (paczka 241 kg zajmowała całą naczepę)."""
+    from ltl.offer_text import ldm_from_dimensions
+    cases = {"148 x 114 x 84 cm // total 241kg": 0.7, "200x150x100 // total 241kg": 1.25, "405x40x37cm 170kg": 0.68, "80x60x190": 0.2,
+             "230x250x150": 2.4, "700x140x85": 4.08, "120 x 80 x 78 cm": 0.4, "800x290x310cm 7500kg": 9.67, "traktor 5x2,7x2,9wys": 5.62,
+             "Wymiary: 6,45x2,5x2,6 m Ramps required: Yes": 6.72, "1 szt. – 121,92 × 101,60 × 129,54 cm, 411kg": 0.52,
+             "2 PAL: 1200x800x493 mm, 1200 kg": 0.8, "1200x800x1000": 0.4, "1 x Paleta 130x80cm, wys. 60cm": 0.43, "3x 40x30x23": 0.15, "4 x 120x80": 1.6, "7 palet 120*80*220cm": 2.8, "1x120x80x110, 140 kg": 0.4}
+    for text, want in cases.items():
+        got = ldm_from_dimensions(text)
+        assert got is not None and abs(got - want) < 0.02, (text, got)
+
+
+def test_oversize_and_payment_requests_are_recognised():
+    from ltl.offer_text import asks_for_payment, oversize_reason
+    assert oversize_reason("800x290x310cm 7500kg") == "szer. 2,9 m, wys. 3,1 m"
+    assert oversize_reason("kombaj class dominator 58s szer 2,5 wys 3,3 dl 10,5") == "wys. 3,3 m"
+    assert oversize_reason("ciągnik rolniczy 290wys 2,70szer") == "szer. 2,7 m"
+    assert oversize_reason("koparka atlas wys 3,12 szer 2,5m dl 7,5m") == "wys. 3,12 m"
+    assert oversize_reason("traktor 5x2,7x2,9wys") == "szer. 2,7 m"
+    for fine in ("148 x 114 x 84 cm // total 241kg", "koparka kolowa dl 5m szer 2,4 wys 3m", "7 palet 120*80*220cm", "dwie rurki 6,28 x 0,13 x 0,05m i karton",
+                 "2 PAL: 1200x800x493 mm, 1200 kg", "wys 1800mm", "1 szt. – 121,92 × 101,60 × 129,54 cm, 411kg", "długość 80 cm × szerokość 60 cm × wysokość 40 cm", "230x250x150", "Kontakt tel. 600 000 000", ""):
+        assert oversize_reason(fine) == "", (fine, oversize_reason(fine))
+    assert asks_for_payment("dwa agregaty, na miejscu trzeba zapłacić 1000e , zwracam na rozladunku")
+    assert asks_for_payment("potrzebna kaucja 1000€ zwrotna na rozladunku")
+    for fine in ("Do zabrania kierowca. Gotowka na miejscu", "Gotówka na rozładunku", "proszę o oferty z ceną", "bez kaucji", "Załadunek: bokiem"):
+        assert not asks_for_payment(fine), fine
+
+
+def test_oversize_and_payment_offers_are_excluded_with_a_reason_unless_switched_off():
+    from ltl.eligibility import FleetProfile, check_eligibility
+    df = pd.DataFrame([{"id": "A", "description": "800x290x310cm"}, {"id": "B", "description": "kaucja 1000€ zwrotna"}, {"id": "C", "description": "2 palety"}])
+    got = check_eligibility(df, FleetProfile(exclude_cabotage=False))
+    assert got.iloc[0] == "ponadgabaryt (szer. 2,9 m, wys. 3,1 m)" and "żąda wpłaty" in got.iloc[1] and got.iloc[2] == ""
+    assert list(check_eligibility(df, FleetProfile(exclude_cabotage=False, exclude_oversize=False, exclude_deposit=False))) == ["", "", ""]
+
+
+def test_date_gap_uses_the_whole_load_window_not_only_its_first_day():
+    """Oferta z oknem załadunku 18.12-23.12 pasuje do ładunku z 22.12, choć jej pierwszy dzień jest 4 dni wcześniej."""
+    base = dict(start_lat=48.8, start_lon=9.2, end_lat=51.1, end_lon=17.0, weight_t=2.0, ldm=2.0, price_eur=900.0, price_used_eur=900.0,
+                start_country="DE", end_country="PL", start_postal="70173", end_postal="50-000", start_city="", end_city="", client="x")
+    rows = pd.DataFrame([{**base, "id": "A", "load_date": pd.Timestamp("2026-12-22").date()},
+                         {**base, "id": "B", "start_lat": 49.4, "start_lon": 8.5, "end_lat": 51.8, "end_lon": 19.4, "weight_t": 3.0,
+                          "load_date": pd.Timestamp("2026-12-18").date(), "load_from": "2026-12-18T08:00", "load_to": "2026-12-23T16:00"}])
+    opt = OptimizerParams(max_load_date_gap_days=3)
+    got = [set(v.order_ids) for v in find_best_combinations(rows, CostParams(), opt)[0]]
+    assert {"A", "B"} in got
+    rows.loc[1, "load_to"] = "2026-12-18T16:00"                   # okno skończyło się 4 dni przed drugim ładunkiem
+    assert {"A", "B"} not in [set(v.order_ids) for v in find_best_combinations(rows, CostParams(), opt)[0]]

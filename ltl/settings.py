@@ -29,7 +29,7 @@ SPEC: dict[str, tuple] = {
     "s_wk_on": (True, "bool"), "s_wk_drive": (9.0, "num", 4.5, 10.0), "s_wk_ext": (2, "num", 0, 2), "s_wk_work": (12.0, "num", 6.0, 13.0),     # zasady czasu pracy kierowcy (ltl/worktime.py)
     "s_wk_short": (0, "num", 0, 3),
     "s_semi": (True, "bool"), "s_adr": (False, "bool"), "s_lift": (False, "bool"), "s_cab": (True, "bool"),
-    "s_ftl": (True, "bool"),
+    "s_ftl": (True, "bool"), "s_oversize": (True, "bool"), "s_deposit": (True, "bool"),
     "s_dup": (True, "bool"), "s_dpre": (3, "num", 2, 5), "s_dgeo2": (10.0, "num", 0.0, 50.0), "s_dvar": (50.0, "num", 0.0, 100.0), "s_dagg": (True, "bool"), "s_dtwin": (200.0, "num", 0.0, 500.0),      # s_dtwin = identyczny ładunek (waga, LDM, cena, daty) w tym promieniu = duplikat; s_dgeo2 zastąpiło s_dgeo (3 km)
     "s_est": (True, "bool"), "s_avoidch": (True, "bool"),
     "s_sh_on": (True, "bool"), "s_sh_km": (300.0, "num", 0.0, 1000.0), "s_sh_from": (1.0, "num", 0.0, 13.6), "s_sh_split": (4.0, "num", 0.1, 13.6),
@@ -264,6 +264,10 @@ def settings_ui(admin: bool = True) -> list[dict]:
                    "do wariantów."),
              _bool("s_ftl", "Łącz też oferty FTL", f"FTL to oferta typu FTL albo powyżej {FTL_MIN_LDM:g} LDM (cały pojazd dla jednego "
                    "zleceniodawcy). Wyłączone: takie oferty odpadają także z rankingu FTL."),
+             _bool("s_oversize", "Wyklucz ładunki ponadgabarytowe", "Wg wymiarów z opisu oferty: szerokość ponad 2,55 m, wysokość ponad 3 m albo "
+                   "długość ponad 13,6 m. Wyłącz, gdy masz naczepę i zezwolenia na takie ładunki."),
+             _bool("s_deposit", "Wyklucz oferty żądające wpłaty", "Opis mówi o kaucji albo pieniądzach do zapłacenia przez przewoźnika - "
+                   "to typowy sposób oszustwa na giełdzie."),
          ]},
         {"id": "time", "title": "Czas i terminy", "shared": False, "open": False,
          "note": "Czas pracy kierowcy liczymy wg rozporządzenia 561/2006 i polskiej ustawy (opis: CZAS_PRACY.md): jazda 9 h (10 h dwa razy w tygodniu), przerwa 45 min po "

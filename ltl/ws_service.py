@@ -22,6 +22,7 @@ from . import route_sheet as rsh
 from . import runtime
 from . import validate
 from . import workspace as ws
+from .duplicates import date_range, window_gap_days
 from .geo import Geocoder
 from .routing import LRUCache
 from .route_edit import apply_edit
@@ -1109,7 +1110,7 @@ class WorkspaceService:
             return {**out, "message": "Pula zleceń jest pusta - wczytaj oferty i wyszukaj doładunki w Symulatorze."}
         used = self.used_order_ids(scope, owner) | {o["id"] for o in plan["orders"]}
         gap = int(ctx.vals.get("s_gap") or 0) or None
-        route_loads = [pd.Timestamp(o["load_date"]) for o in plan["orders"] if o.get("load_date")]
+        route_loads = [w for w in (date_range(o) for o in plan["orders"]) if w is not None]
         windows = bool(ctx.vals["s_win"])
         n_cargo = sum(1 for s in e0.v.stops if s.kind in ("L", "U"))
         base_profit = e0.ev["profit"]
@@ -1117,9 +1118,8 @@ class WorkspaceService:
         for r in pool:
             if r.get("id") in used or any(r.get(k) is None for k in ("start_lat", "start_lon", "end_lat", "end_lon")):
                 continue
-            if gap and r.get("load_date") and route_loads:                    # termin załadunku blisko terminów zleceń trasy (jak w wyszukiwaniu)
-                ld = pd.Timestamp(r["load_date"])
-                if min(abs((ld - x).days) for x in route_loads) > gap:
+            if gap and route_loads:                    # okno załadunku blisko okien zleceń trasy (jak w wyszukiwaniu)
+                if min(window_gap_days(date_range(r), x) for x in route_loads) > gap:
                     continue
             price = float(r.get("price_used_eur") or r.get("price_eur") or 0.0)
             ins = route_order.cheapest_insertion(plan, r, start, float(vehicle["max_ldm"]), float(vehicle["max_weight_t"]))

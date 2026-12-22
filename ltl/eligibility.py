@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from .offer_text import asks_for_payment, oversize_reason
+
 FTL_MIN_LDM = 11.9          # zlecenie powyżej tylu LDM to FTL (cały pojazd), niezależnie od typu podanego w ofercie
 
 DEFAULT_BODIES = ("firanka", "standard", "mega")
@@ -20,6 +22,8 @@ class FleetProfile:
     tail_lift: bool = False                      # mamy windę załadowczą
     allow_ftl: bool = True                       # FTL = cały pojazd dla jednego zleceniodawcy
     exclude_cabotage: bool = True                # kabotaż: załadunek i rozładunek w tym samym kraju
+    exclude_oversize: bool = True                # ładunek szerszy / wyższy / dłuższy niż naczepa (wymiary z opisu)
+    exclude_deposit: bool = True                 # zleceniodawca żąda od przewoźnika kaucji albo wpłaty
 
 
 def is_ftl(df: pd.DataFrame) -> pd.Series:
@@ -53,6 +57,11 @@ def check_eligibility(df: pd.DataFrame, fleet: FleetProfile) -> pd.Series:
             why.append("ADR")
         if "Winda" in extras and not fleet.tail_lift:
             why.append("wymaga windy")
+        desc = str(getattr(r, "description", "") or "")
+        if fleet.exclude_oversize and desc and (big := oversize_reason(desc)):
+            why.append(f"ponadgabaryt ({big})")
+        if fleet.exclude_deposit and desc and asks_for_payment(desc):
+            why.append("żąda wpłaty od przewoźnika (ryzyko oszustwa)")
         if fleet.exclude_cabotage and getattr(r, "start_country", "") and \
                 getattr(r, "start_country", "") == getattr(r, "end_country", None):
             why.append("kabotaż (ten sam kraj)")
