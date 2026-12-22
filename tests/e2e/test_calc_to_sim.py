@@ -124,6 +124,9 @@ def test_variant_goes_from_calculator_to_simulator_and_return_trip(make_stack, p
     set2 = s.api("/api/sim/settings")["import"]
     assert (set2["origin_country"], set2["origin_postal"]) == ("GB", "WR14 1JJ")                  # start tam, gdzie kończy się trasa (ostatni rozładunek)
     assert ws2["startManual"] is True and ws2["startAt"].startswith("2026-12")
+    page.get_by_role("tab", name="3 · Warianty").click()                               # bez zleceń posiadanych ranking porównuje warianty z pustym powrotem
+    page.wait_for_selector(".empty-run", timeout=60000)
+    assert "Powrót bez ładunku kosztuje" in page.locator(".empty-run").inner_text()
 
 
 def test_calculator_map_side_panel_shows_numbered_pins_leg_lengths_and_times(make_stack, page):

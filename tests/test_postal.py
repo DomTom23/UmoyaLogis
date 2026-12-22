@@ -128,3 +128,13 @@ def test_checkpoint_missing_in_the_dump_passes_through_neighbouring_codes_but_wr
     far = [postal.Row("PL", "00-002", "Warszawa", 50.06, 19.94), postal.Row("LU", "1110", "Luxembourg", 49.61, 6.13)]            # „Warszawa” w Krakowie
     postal.write_db(path, far, "x")
     assert any(p.startswith("PL 00-001") and "za daleko" in p for p in postal.check_points(path))
+
+
+def test_luxembourg_codes_lose_the_country_prefix(tmp_path):
+    """GeoNames podaje „L-1111”: bez obcięcia kod kontrolny LU 1111 „nie istniał w bazie” i cała budowa bazy kodów kończyła się błędem."""
+    line = "\t".join(["LU", "L-1111", "Luxembourg", "", "", "", "", "", "", "49.61", "6.13", "6"])
+    rows = postal.parse_geonames(line)
+    assert [r.code for r in rows] == ["1111"]
+    postal.write_db(tmp_path / "p.db", postal.validate_rows(rows)[0], "x")
+    assert postal.PostalDB(tmp_path / "p.db").lookup("LU", ["1111"])
+    assert not [e for e in postal.check_points(tmp_path / "p.db") if e.startswith("LU ")]
