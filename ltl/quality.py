@@ -10,6 +10,8 @@ from datetime import date, datetime
 
 import pandas as pd
 
+from .offer_text import oversize_reason
+
 
 def _day(x) -> date | None:
     if x is None:
@@ -48,6 +50,14 @@ def flag_date_issues(orders: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def flag_oversize(orders: pd.DataFrame) -> pd.DataFrame:
+    """Kolumna ``oversize``: dlaczego ładunek nie wejdzie na zwykłą naczepę (z opisu oferty), pusty tekst = mieści się. Tylko znacznik."""
+    df = orders.copy()
+    desc = df["description"].fillna("") if "description" in df.columns else [""] * len(df)
+    df["oversize"] = pd.Series([oversize_reason(d) for d in desc], index=df.index, dtype=object)
+    return df
+
+
 SWAP_NOTE = "Waga i LDM zostały zamienione miejscami przy wczytaniu (LDM z oferty był ponad limit zestawu, a waga mieściła się w limicie LDM). Sprawdź w ofercie."
 
 
@@ -57,5 +67,6 @@ def annotate_row(row: dict) -> dict:
     issue = date_issue(row.get("load_date"), row.get("unload_date"))
     swapped = bool(row.get("swapped"))
     row["date_issue"], row["swapped"] = issue, swapped
+    row["oversize"] = oversize_reason(row.get("description"))
     row["quality_note"] = " ".join(x for x in (SWAP_NOTE if swapped else "", date_issue_text(row.get("load_date"), row.get("unload_date"))) if x)
     return row

@@ -126,8 +126,10 @@ export function HistoryPanel({ notify, refreshKey }: { notify: (level: "ok" | "w
             <div className="sim-actions nopad">
               <button className="btn primary" disabled={!changed.length} onClick={save}><Save size={15} /> Zapisz zmiany{changed.length ? ` (${changed.length})` : ""}</button>
               <button className="btn" disabled={!rows.length} onClick={() => downloadCsv("historia_ofert.csv",
-                ["Zobaczono", "Zleceniodawca", "Kraj zał.", "Kod zał.", "Miasto zał.", "Kraj rozł.", "Kod rozł.", "Miasto rozł.", "Data zał.", "Data rozł.", "LDM", "Waga (t)", "Km", "Cena oferty", "Cena zrealizowana", "Wynik", "Notatka", "Razy", "Ostatnio"],
-                rows.map((r) => [r.first_seen_at, r.client, r.start_country, r.start_postal, r.start_city, r.end_country, r.end_postal, r.end_city, r.load_date, r.unload_date, r.ldm, r.weight_t, r.distance_km, r.price_eur, r.realized_price_eur, r.outcome, r.note, r.seen_count, r.last_seen_at]))}>
+                ["Zobaczono", "Zleceniodawca", "Kraj zał.", "Kod zał.", "Miasto zał.", "Kraj rozł.", "Kod rozł.", "Miasto rozł.", "Data zał.", "Data rozł.", "LDM", "Waga (t)", "Km", "Cena oferty", "Cena zrealizowana", "Wynik", "Notatka", "Razy", "Ostatnio",
+                  "Źródło", "Typ", "Pojazdy", "Nadwozie", "Dodatki", "Opis oferty", "Zał. od", "Zał. do", "Rozł. od", "Rozł. do"],
+                rows.map((r) => [r.first_seen_at, r.client, r.start_country, r.start_postal, r.start_city, r.end_country, r.end_postal, r.end_city, r.load_date, r.unload_date, r.ldm, r.weight_t, r.distance_km, r.price_eur, r.realized_price_eur, r.outcome, r.note, r.seen_count, r.last_seen_at,
+                  r.source, r.load_type, r.vehicles, r.body, r.extras, r.description, r.load_from, r.load_to, r.unload_from, r.unload_to]))}>
                 <Download size={15} /> Pobierz CSV</button>
               <span className="small muted">Wszystkie pola zlecenia można poprawić - poprawka zapisuje się w bazie zleceń (także w zapisanych tabelach i w trasach Kalkulatora, o ile nie są zakończone). „Cena zrealizowana”, „Wynik” i „Notatka” zostają tylko w historii.</span>
             </div>

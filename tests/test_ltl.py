@@ -2955,10 +2955,12 @@ def test_oversize_and_payment_requests_are_recognised():
         assert not asks_for_payment(fine), fine
 
 
-def test_oversize_and_payment_offers_are_excluded_with_a_reason_unless_switched_off():
+def test_payment_offers_are_excluded_and_oversize_only_on_request():
     from ltl.eligibility import FleetProfile, check_eligibility
     df = pd.DataFrame([{"id": "A", "description": "800x290x310cm"}, {"id": "B", "description": "kaucja 1000€ zwrotna"}, {"id": "C", "description": "2 palety"}])
-    got = check_eligibility(df, FleetProfile(exclude_cabotage=False))
+    default = check_eligibility(df, FleetProfile(exclude_cabotage=False))
+    assert default.iloc[0] == "" and "żąda wpłaty" in default.iloc[1]                 # ponadgabaryt domyślnie zostaje (tylko oznaczony)
+    got = check_eligibility(df, FleetProfile(exclude_cabotage=False, exclude_oversize=True))
     assert got.iloc[0] == "ponadgabaryt (szer. 2,9 m, wys. 3,1 m)" and "żąda wpłaty" in got.iloc[1] and got.iloc[2] == ""
     assert list(check_eligibility(df, FleetProfile(exclude_cabotage=False, exclude_oversize=False, exclude_deposit=False))) == ["", "", ""]
 
@@ -2975,3 +2977,20 @@ def test_date_gap_uses_the_whole_load_window_not_only_its_first_day():
     assert {"A", "B"} in got
     rows.loc[1, "load_to"] = "2026-12-18T16:00"                   # okno skończyło się 4 dni przed drugim ładunkiem
     assert {"A", "B"} not in [set(v.order_ids) for v in find_best_combinations(rows, CostParams(), opt)[0]]
+
+
+def test_history_csv_download_is_read_back_with_all_order_fields():
+    """Plik „Pobierz CSV” z historii (polskie nagłówki) jest tabelą, nie wklejką: opis, pojazdy, okna i nazwy w cudzysłowach nie giną."""
+    from ltl.ingest import read_source
+    head = ["Zobaczono", "Zleceniodawca", "Kraj zał.", "Kod zał.", "Miasto zał.", "Kraj rozł.", "Kod rozł.", "Miasto rozł.", "Data zał.", "Data rozł.", "LDM",
+            "Waga (t)", "Km", "Cena oferty", "Cena zrealizowana", "Wynik", "Notatka", "Razy", "Ostatnio", "Źródło", "Typ", "Pojazdy", "Nadwozie", "Dodatki",
+            "Opis oferty", "Zał. od", "Zał. do", "Rozł. od", "Rozł. do"]
+    row = ["2026-12-18T09:00:00", '"Grupa ""Trans"" sp. z o.o."', "DE", "70173", "Stuttgart", "PL", "46-200", "Kluczbork", "2026-12-18", "2026-12-21", "9,67",
+           "7,5", "900", "1500", "", "", "", "1", "2026-12-18T09:00:00", "Trans.eu", "LTL", "z naczepą", "platforma", "", "800x290x310cm",
+           "2026-12-18T08:00:00", "2026-12-18T16:00:00", "", ""]
+    data = "\n".join(";".join(x) for x in (head, row)).encode("utf-8-sig")
+    got = read_source("historia_ofert.csv", data)
+    assert isinstance(got, pd.DataFrame) and len(got) == 1
+    r = got.iloc[0]
+    assert r.client == 'Grupa "Trans" sp. z o.o.' and r.description == "800x290x310cm" and r.vehicles == "z naczepą" and r.body == "platforma"
+    assert r.ldm == 9.67 and r.weight_t == 7.5 and r.price_eur == 1500 and r.load_to.hour == 16 and r.source == "Trans.eu"

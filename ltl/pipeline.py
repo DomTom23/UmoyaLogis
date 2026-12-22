@@ -15,7 +15,7 @@ from .eligibility import FleetProfile, check_eligibility, is_ftl
 from .costs import profit
 from .geo import ROAD_FACTOR, add_coordinates, haversine_km
 from .pricing import ShortRule, apply_price_rules, apply_short_rule_by_distance, limit_estimates_by_cost, short_rule_candidates
-from .quality import flag_date_issues
+from .quality import flag_date_issues, flag_oversize
 
 
 def mark_duplicates(orders: pd.DataFrame, dup_of: dict) -> pd.DataFrame:
@@ -145,6 +145,7 @@ def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet
     if cargo is not None:
         orders = apply_cargo_rules(orders, cargo)
         orders = flag_date_issues(orders)                   # rozładunek przed załadunkiem: oferta zostaje, tylko zaznaczona (data pomijana w oknach czasowych)
+        orders = flag_oversize(orders)                      # ponadgabaryt: oferta zostaje (chyba że ustawienie ją wyklucza), tylko zaznaczona
         orders = adopt_duplicate_prices(orders, dup_params)  # duplikat Timocom / Trans.eu: zostaje Timocom, a cena z Trans.eu nie przepada
     extra = (short, min_offer_eur) if min_offer_eur else ((short,) if short is not None else ())
     orders = classify(orders, price_rules, use_estimates, fleet, dup_params, *extra)

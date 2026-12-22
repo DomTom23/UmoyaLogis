@@ -7,7 +7,7 @@ import { PlaceEditor } from "./PlaceEditor";
 import type { Col } from "./columns";
 import { displayText } from "./columns";
 import { useTableCtx } from "./ctx";
-import { fmtDec1, fmtInt, fmtMoney, heavyTitle, initials, plural, splitPlace } from "./format";
+import { fmtDec1, fmtInt, fmtMoney, heavyTitle, initials, oversizeTitle, plural, splitPlace } from "./format";
 import type { TRow } from "./rows";
 import type { Cell } from "./types";
 
@@ -272,12 +272,14 @@ function CodeCell({ row }: { row: TRow }) {
   const ctx = useTableCtx();
   const code = displayText(row.cells["Nr trasy/zlecenia"]);
   if (row.kind === "order") {
+    const big = String(row.route.children.find((x) => x.order_id === row.orderId)?.oversize || "");
     return (
       <div className="code-child">
         <span className="dot" style={{ background: DOTS[(row.index ?? 0) % DOTS.length] }} />
         <div>
           <a className="link" onClick={() => ctx.onOpenRoute(row)}><Breakable text={code} /></a>
           <div className="small muted">z oferty {row.orderId}</div>
+          {big ? <span className="badge oversize" title={oversizeTitle(big)}>⚠ gabaryt</span> : null}
         </div>
       </div>
     );

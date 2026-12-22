@@ -83,9 +83,19 @@ def drop_duplicate_offers(df: pd.DataFrame) -> pd.DataFrame:
 EXPORT_REQUIRED = ("start_country", "start_postal", "end_country", "end_postal")
 
 
+# nagłówki pliku „Pobierz CSV” z historii ofert (po polsku) -> nazwy pól zlecenia
+HISTORY_HEADERS = {
+    "zleceniodawca": "client", "kraj zał.": "start_country", "kod zał.": "start_postal", "miasto zał.": "start_city", "kraj rozł.": "end_country",
+    "kod rozł.": "end_postal", "miasto rozł.": "end_city", "data zał.": "load_date", "data rozł.": "unload_date", "waga (t)": "weight_t", "km": "distance_km",
+    "cena oferty": "price_eur", "źródło": "source", "typ": "load_type", "pojazdy": "vehicles", "nadwozie": "body", "dodatki": "extras",
+    "opis oferty": "description", "zał. od": "load_from", "zał. do": "load_to", "rozł. od": "unload_from", "rozł. do": "unload_to",
+}
+
+
 def _find_export_header(rows: list):
     for i, r in enumerate(rows[:15]):
         cells = [str(c if c is not None else "").strip().lower() for c in r]
+        cells = [HISTORY_HEADERS.get(c, c) for c in cells]
         if all(h in cells for h in EXPORT_REQUIRED):
             return i, cells
     return None
@@ -157,6 +167,7 @@ def structured_orders(name: str, data: bytes) -> pd.DataFrame | None:
         except csv.Error:
             dialect = csv.excel
             dialect.delimiter = ";"
+        dialect.doublequote = True                        # „""” w polu to jeden cudzysłów (nazwy firm w cudzysłowach)
         return _export_frame(list(csv.reader(io.StringIO(text), dialect)))
     except Exception:
         return None

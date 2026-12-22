@@ -2064,3 +2064,22 @@ def test_return_trip_is_compared_with_driving_back_empty(sim_client):
     best = res["variants"][0]
     assert best["order_ids"] == [rows[0]["id"]]
     assert best["profit"] < 0 and best["profit"] > -empty["cost"] and res["all_loss"] is False       # strata, ale mniejsza niż przy pustym powrocie
+
+
+def test_oversize_cargo_stays_in_variants_and_is_marked(sim_client):
+    """Ponadgabaryt zostaje w wyszukiwaniu (domyślnie), a wariant, jego szczegóły i tabela zleceń mówią który ładunek i dlaczego."""
+    c, _store, _vid = sim_client
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False}})
+    rows = _sim_rows3()
+    rows[0]["description"] = "traktor szer 2,9 m"
+    an = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    mine = next(o for o in an["orders"] if o["id"] == "A1")
+    assert not mine["exclusion"] and mine["oversize"] == "szer. 2,9 m"
+    res = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"]}).json()["ltl"]
+    v = next(v for v in res["variants"] if "A1" in v["order_ids"])
+    assert v["oversize"] == [{"id": "A1", "why": "szer. 2,9 m"}]
+    d = c.post(f"/api/sim/analysis/{an['analysis_id']}/detail", json={"kind": "ltl", "key": v["key"]}).json()
+    assert d["oversize"] == v["oversize"] and "oversize" in d["flags"]["A1"]
+    c.put("/api/sim/settings", json={"values": {"s_oversize": True}})
+    an2 = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    assert "ponadgabaryt" in next(o for o in an2["orders"] if o["id"] == "A1")["exclusion"]

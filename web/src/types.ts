@@ -54,7 +54,7 @@ export interface Config {
 /** Podpowiedź „Znajdź doładunek”: zlecenie z puli z zyskiem po dołożeniu i pozycjami wstawienia (przed punktem o danym indeksie). */
 export interface Suggestion {
   id: string; client: string; price: number; start: string; end: string; ldm: number | null; weight_t: number | null; load_date?: string | null; unload_date?: string | null;
-  price_estimated: boolean; price_note: string; price_rule: string; add_km: number; delta_profit: number; profit_after: number; feasible: boolean;
+  price_estimated: boolean; price_note: string; price_rule: string; oversize?: string; add_km: number; delta_profit: number; profit_after: number; feasible: boolean;
   worsens_windows: boolean; late_h: number; late_delta_h: number; load_at: number; unload_at: number;
 }
 export interface SuggestResult {
@@ -67,6 +67,7 @@ export interface PoolOrder {
   end_postal: string; end_city?: string; load_date?: string; unload_date?: string; ldm: number; weight_t: number;
   price_eur: number; price_used_eur?: number; distance_km?: number | null; distance_est_km?: number | null; profit_single_eur?: number | null;
   price_kind?: "oferta" | "szacunek" | "brak"; price_note?: string; price_rule?: string;     // szacunek: opis wyliczenia i reguła
+  oversize?: string;                                                                            // ponadgabaryt (powód z opisu), pusty = mieści się
   heavy?: boolean; t_per_ldm?: number | null;                                                  // ciężka oferta (więcej ton na 1 LDM niż norma): tylko zaznaczona
   swapped?: boolean; date_issue?: boolean; quality_note?: string;                              // zamieniona waga i LDM (poprawione) / rozładunek przed załadunkiem: tylko zaznaczone
 }

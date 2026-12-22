@@ -25,6 +25,7 @@ export interface SimOrder {
   distance_est_km?: number | null; profit_single_eur?: number | null; geo_precise?: boolean;
   // ciężka oferta (więcej ton na 1 LDM niż norma z ustawień) jest tylko zaznaczana; LDM przeliczone z wagi ma w ``ldm_orig`` wartość z oferty
   heavy?: boolean; t_per_ldm?: number | null; ldm_orig?: number | null;
+  oversize?: string;                                                                                        // ponadgabaryt: powód z opisu oferty (pusty = mieści się)
   // kontrola jakości danych: waga i LDM zamienione miejscami (poprawione) oraz rozładunek przed załadunkiem (data pomijana w oknach) - oferta zostaje, tylko zaznaczona
   swapped?: boolean; date_issue?: boolean; quality_note?: string;
   dup_also?: string;                       // ta sama oferta na drugiej giełdzie (wykluczone duplikaty: „Trans.eu T45”) - przy ofercie, która została
@@ -54,6 +55,7 @@ export interface SimVariant {
   ldm: number; weight_t: number; eur_per_km: number; schedule: string; feasible: boolean; end: string; crossings: string;
   stops: SimStop[]; fuel?: number | null; tolls?: number | null; labor?: number | null;
   estimated?: { id: string; price: number; rule: string; note: string }[]; estimated_revenue?: number;      // ceny szacunkowe wliczone w przychód wariantu
+  oversize?: { id: string; why: string }[];                                                                 // ładunki ponadgabarytowe w wariancie
   profit_firm?: number | null;                                                                              // zysk bez przychodu z cen szacunkowych (null: wariant nie ma szacunków)
   manual?: boolean;                                                                                         // skład wariantu zmieniony ręcznie (✏️): zostaje w rankingu także poza top N i gdy jest stratny
 }
@@ -125,6 +127,7 @@ export interface VariantDetail {
   late: string[]; crossings: Crossing[]; fees: { channel: number; alpine: number };
   estimated_in: string[]; estimated_revenue: number;
   steps: Record<string, string | number | null>[]; steps_meta?: { kind: SimStop["kind"]; order_id: string }[]; orders_table: Record<string, string | number | null>[]; flags: Record<string, string[]>; mandatory: string[];
+  oversize?: { id: string; why: string }[];
 }
 export interface SavedRanking { name: string; n_rows: number; created_at: string; updated_at: string; note: string }
 export interface PostalCheck {
@@ -137,6 +140,7 @@ export interface HistoryRow {
   id: number; uid: string; edited_at?: string | null; first_seen_at: string; last_seen_at: string; seen_count: number; client: string; start_country: string; start_postal: string;
   start_city: string; end_country: string; end_postal: string; end_city: string; load_date: string | null; unload_date: string | null; weight_t: number | null; ldm: number | null;
   distance_km: number | null; price_eur: number | null; realized_price_eur: number | null; outcome: string; note: string;
+  source?: string; load_type?: string; vehicles?: string; body?: string; extras?: string; description?: string; load_from?: string | null; load_to?: string | null; unload_from?: string | null; unload_to?: string | null;
 }
 export interface HistoryResult {
   token: string; total: number; rows: HistoryRow[]; outcomes: string[]; clients: string[]; from_countries: string[]; to_countries: string[];

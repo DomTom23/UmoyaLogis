@@ -22,7 +22,7 @@ class FleetProfile:
     tail_lift: bool = False                      # mamy windę załadowczą
     allow_ftl: bool = True                       # FTL = cały pojazd dla jednego zleceniodawcy
     exclude_cabotage: bool = True                # kabotaż: załadunek i rozładunek w tym samym kraju
-    exclude_oversize: bool = True                # ładunek szerszy / wyższy / dłuższy niż naczepa (wymiary z opisu)
+    exclude_oversize: bool = False               # ładunek szerszy / wyższy / dłuższy niż naczepa (wymiary z opisu)
     exclude_deposit: bool = True                 # zleceniodawca żąda od przewoźnika kaucji albo wpłaty
 
 

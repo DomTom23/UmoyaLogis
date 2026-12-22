@@ -167,6 +167,13 @@ def frame_to_rows(df: pd.DataFrame) -> list[dict]:
     return jsonable(df.astype(object).where(df.notna(), None).to_dict("records"))
 
 
+def _oversize_of(ids: list, by_id: pd.DataFrame) -> list[dict]:
+    """Ładunki ponadgabarytowe wśród zleceń ``ids`` (``by_id`` = zlecenia wg numeru): numer i powód do oznaczenia wariantu."""
+    if "oversize" not in by_id.columns:
+        return []
+    return [{"id": i, "why": why} for i in ids if i in by_id.index and isinstance(why := by_id.at[i, "oversize"], str) and why]
+
+
 class SimService:
     def __init__(self, store: Store, valhalla_url: str | None = None):
         self.store = store
@@ -178,7 +185,7 @@ class SimService:
         self._progress: OrderedDict[str, dict] = OrderedDict()      # postęp długich obliczeń (ustalanie położenia, trasy po drogach) - przeglądarka go odpytuje
 
     # kolumny zleceń, które NIE wpływają na wyszukiwanie (tylko na opisy w tabelach): ich zmiana nie unieważnia wyniku
-    SEARCH_NEUTRAL = ("prefer", "client", "uid", "description", "vehicles", "body", "extras", "defaults_used", "status", "dup_also", "quality_note", "price_note", "price_rule", "source")
+    SEARCH_NEUTRAL = ("prefer", "client", "uid", "description", "vehicles", "body", "extras", "defaults_used", "status", "dup_also", "quality_note", "oversize", "price_note", "price_rule", "source")
 
     def _search_key(self, p: SimParams, opt_orders: pd.DataFrame, start, waypoints, forced, fixed, banned, manual, end, sched) -> str:
         """Odcisk wszystkiego, od czego zależy ranking: ustawienia, dane zleceń (bez opisów), start, punkty dodatkowe, obowiązkowe i zafixowane zlecenia, usunięte warianty,
@@ -736,11 +743,12 @@ class SimService:
         est = [i for i in ids if i in by_id.index and by_id.at[i, "price_kind"] == "szacunek"]
         est_detail = [{"id": i, "price": by_id.at[i, "price_used_eur"], "rule": by_id.at[i, "price_rule"] if "price_rule" in by_id.columns else "",
                        "note": by_id.at[i, "price_note"]} for i in est]
+        big = _oversize_of(ids, by_id)
         sch = ev.get("schedule")
         est_revenue = sum(float(e["price"]) for e in est_detail)
         return jsonable({
             "rank": rank, "key": "+".join(sorted(v.order_ids)), "manual": manual, "order_ids": ids, "clients": clients, "estimated_ids": est,
-            "estimated": est_detail, "estimated_revenue": est_revenue,
+            "estimated": est_detail, "estimated_revenue": est_revenue, "oversize": big,
             "profit_firm": ev["profit"] - est_revenue if est_detail else None,          # zysk bez przychodu z cen szacunkowych (tylko gdy wariant ma szacunki)
             "profit": ev["profit"], "profit_per_day": ev["profit"] / max(ev["days"], 1), "revenue": ev["revenue"], "cost": ev["total"],
             "km": ev["total_km"], "empty_km": ev["empty_km"], "days": ev["days"], "ldm": v.peak_ldm, "weight_t": v.peak_weight_t,
@@ -841,7 +849,7 @@ class SimService:
         otab = order_table(v, orders, est_ids)
         flags: dict[str, list[str]] = {}                          # znaczniki jakości danych tylko dla zleceń tego wariantu (nie całej analizy)
         mine = orders[orders["id"].isin(set(v.order_ids))]
-        for col in ("heavy", "swapped", "date_issue"):
+        for col in ("heavy", "swapped", "date_issue", "oversize"):
             if col in mine.columns:
                 for i in mine.loc[mine[col].fillna(False).astype(bool), "id"]:
                     flags.setdefault(i, []).append(col)
@@ -869,6 +877,7 @@ class SimService:
             "estimated_in": est_in, "estimated_revenue": sum(float(price.get(i) or 0.0) for i in est_in),
             "steps": frame_to_rows(steps), "steps_meta": [{"kind": s.kind, "order_id": s.order_id} for s in v.stops], "orders_table": frame_to_rows(otab), "flags": flags,
             "mandatory": list(ctx["forced"]),
+            "oversize": _oversize_of(v.loading_order(), orders.set_index("id")),
         })
 
     @staticmethod

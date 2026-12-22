@@ -24,6 +24,7 @@ from . import validate
 from . import workspace as ws
 from .duplicates import date_range, window_gap_days
 from .geo import Geocoder
+from .offer_text import oversize_reason
 from .routing import LRUCache
 from .route_edit import apply_edit
 from .schedule import ScheduleParams, from_h
@@ -1158,6 +1159,7 @@ class WorkspaceService:
                 "end": f"{r.get('end_country', '')} {r.get('end_postal', '')} {r.get('end_city') or ''}".strip(),
                 "ldm": r.get("ldm"), "weight_t": r.get("weight_t"), "load_date": r.get("load_date"), "unload_date": r.get("unload_date"),
                 "price_estimated": r.get("price_kind") == "szacunek", "price_note": r.get("price_note") or "", "price_rule": r.get("price_rule") or "",
+                "oversize": oversize_reason(r.get("description")),
                 "add_km": round(e.route.km - e0.route.km, 1), "delta_profit": round(e.ev["profit"] - base_profit, 2),
                 "profit_after": round(e.ev["profit"], 2), "feasible": bool(feasible), "worsens_windows": bool(worsens), "late_delta_h": late_delta, "problems": problems,
                 "late_h": round(e.sch.max_late_h, 1) if windows and not e.sch.feasible else 0.0,

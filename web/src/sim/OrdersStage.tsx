@@ -2,7 +2,7 @@ import { DebouncedInput } from "../DebouncedInput";
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Download, Info, MapPin, Plus, RefreshCw, RotateCcw, Save, Search, Trash2, X } from "lucide-react";
 import { simApi } from "../api";
-import { fmtDec1, fmtInt, heavyTitle, plural } from "../format";
+import { fmtDec1, fmtInt, heavyTitle, plural, oversizeTitle } from "../format";
 import { PlaceEditor } from "../PlaceEditor";
 import { AddOrderDialog } from "./AddOrderDialog";
 import { QuickPointDialog } from "./QuickPointDialog";
@@ -204,6 +204,7 @@ export function OrdersStage({ result, loading, progress, removed, source, fxNoti
               {rows.slice(0, limit).map((o) => (
                 <tr key={o.id} className={`${o.exclusion ? "excluded" : ""} ${statusOf(o.id, fixed, checked) ? `st-${statusOf(o.id, fixed, checked)}` : ""}`}>
                   <td className="strong">{o.id}
+                    {o.oversize ? <div className="oversize-note" title={oversizeTitle(o.oversize)}>⚠ ponadgabaryt: {o.oversize}</div> : null}
                     {o.dup_also && <div className="dup-also" title="Ta sama oferta jest też na drugiej giełdzie; wykluczono ją jako duplikat (powód widać w jej wierszu), żeby przychód nie liczył się dwa razy.">też: {o.dup_also}</div>}</td>
                   <td className="small nowrap">{o.source || "—"}</td>
                   <td><select className="cell-sel" value={o.load_type === "FTL" || o.load_type === "LTL" ? o.load_type : ""} aria-label={`Typ ${o.id}`} onChange={(e) => onEdit(o.id, "load_type", e.target.value)}>
