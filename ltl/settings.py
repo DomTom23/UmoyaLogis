@@ -38,7 +38,8 @@ SPEC: dict[str, tuple] = {
     "s_estratio": (2.0, "num", 0.0, 10.0), "s_gbp": (1.16, "num", 0.5, 2.0), "s_chf": (1.07, "num", 0.5, 2.0),            # EUR za 1 GBP / 1 CHF (PLN: s_pln = PLN za 1 EUR)
     "s_minprice": (250.0, "num", 0.0, 5000.0),                                       # oferta z ceną poniżej tej kwoty (EUR) jest wyceniana szacunkiem jak oferta bez ceny; 0 = wyłączone
     "s_tpl": (1.75, "num", 0.0, 5.0), "s_tplwarn": (1.5, "num", 0.0, 5.0),            # 1 LDM = s_tpl ton (LDM = tony / s_tpl; 0 = bez przeliczania); więcej niż s_tplwarn t na LDM = oferta zaznaczona jako ciężka (0 = bez zaznaczania)
-    "s_maxldm": (15.6, "num", 1.0, 30.0), "s_maxt": (26.0, "num", 1.0, 60.0),         # limity zestawu na naczepie: LDM i tony (w każdym punkcie trasy)
+    "s_maxldm": (15.6, "num", 1.0, 30.0), "s_maxt": (26.0, "num", 1.0, 60.0),
+    "s_stdldm": (13.6, "num", 1.0, 30.0), "s_stdt": (24.0, "num", 1.0, 60.0),         # limity zestawu na naczepie: LDM i tony (w każdym punkcie trasy)
     "s_swapfix": (True, "bool"),                                                      # zamień miejscami wagę i LDM, gdy LDM ponad limit zestawu, a waga mieści się w limicie LDM (np. 24 LDM / 13,6 t z Timocom)
     "s_dlevel": ("Standard", "text"),
     "s_transeu_url": ("", "url"),                                                    # szablon adresu wyszukiwania na Trans.eu (opcjonalny, tylko http/https)                                                # poziom wykrywania duplikatów (DUP_PRESETS) albo „Własny”
@@ -50,7 +51,7 @@ SPEC: dict[str, tuple] = {
 }
 # Ustawienia wspólne dla wszystkich kont i formatów (koszty pojazdu, kursy walut; do tego reguły cen szacunkowych: RULES_KEY)
 SHORT_KEYS = ("s_sh_on", "s_sh_km", "s_sh_from", "s_sh_split", "s_sh_to", "s_sh_p1", "s_sh_p2")      # osobne szacowanie cen krótkich tras (wspólne jak reguły krajów)
-CARGO_KEYS = ("s_tpl", "s_tplwarn", "s_maxldm", "s_maxt", "s_swapfix")      # przelicznik t/LDM, zaznaczanie ciężkich ofert i limity zestawu (wspólne: działają też w Kalkulatorze)
+CARGO_KEYS = ("s_tpl", "s_tplwarn", "s_maxldm", "s_maxt", "s_stdldm", "s_stdt", "s_swapfix")      # przelicznik t/LDM, zaznaczanie ciężkich ofert i limity zestawu (wspólne: działają też w Kalkulatorze)
 GLOBAL_KEYS = ("s_fuel", "s_cons", "s_toll", "s_day", "s_chan", "s_tun", "s_fxauto", "s_pln", "s_gbp", "s_chf", "s_estratio", "s_minprice",
                "s_transeu_url") + SHORT_KEYS + CARGO_KEYS
 FORMAT_KEYS_EXCLUDED = GLOBAL_KEYS
@@ -231,7 +232,7 @@ def settings_ui(admin: bool = True) -> list[dict]:
               "help": "Stawka EUR/LDM i minimalny przychód dla kraju załadunku („z kraju”), rozładunku („do kraju”) albo któregokolwiek "
                       "z nich; w polu Kraj można podać kilka kodów po przecinku. Gdy pasuje kilka reguł, obowiązuje najwyższa stawka. "
                       "Wyjątki: trasy (kraj załadunku > kraj rozładunku, np. GB>FR, * = każdy), których reguła nie dotyczy. "
-                      "Oferty krajowe (kabotaż) są pomijane. Trasy do limitu „krótkiej trasy” (wyżej) mają osobne szacowanie."},
+                      "Reguły krajów nie dotyczą ofert krajowych (np. PL → PL); te szacuje tylko reguła krótkiej trasy. Trasy do limitu „krótkiej trasy” (wyżej) mają osobne szacowanie."},
          ]},
         {"id": "cargo", "title": "Ładunek i limity naczepy", "shared": True, "open": False,
          "note": "Wspólne dla wszystkich kont i formatów - te same zasady działają w Symulatorze i w Kalkulatorze.",
@@ -243,6 +244,9 @@ def settings_ui(admin: bool = True) -> list[dict]:
              _num("s_tplwarn", "Zaznacz ciężkie oferty od", 0.05,
                   "Oferta z większą liczbą ton na 1 LDM jest zaznaczona jasną czerwienią w tabelach zleceń (waga i LDM). Oferta NIE jest wykluczana - to tylko "
                   "ostrzeżenie. Dotyczy ofert częściowych (LTL): pełna naczepa (FTL) ma z natury ok. 1,76 t/LDM i nie jest zaznaczana. 0 = bez zaznaczania.", "t/LDM"),
+             _num("s_stdldm", "Zwykła naczepa: LDM", 0.1,
+                  "Ładunek (jedno zlecenie albo suma w wariancie) ponad tę wartość, a w limicie zestawu poniżej, jest liczony, ale oznaczony ⚠ (domyślnie 13,6).", "LDM"),
+             _num("s_stdt", "Zwykła naczepa: waga", 0.5, "Jak wyżej, dla wagi (domyślnie 24 t).", "t"),
              _num("s_maxldm", "Limit zestawu: LDM", 0.1,
                   "Tyle metrów ładownych może być na naczepie w każdym punkcie trasy (domyślnie 15,6: np. dwa pakunki po 7 LDM). Pojedyncza oferta większa "
                   "niż limit ma status „Za duże dla naczepy”.", "LDM"),
@@ -260,8 +264,8 @@ def settings_ui(admin: bool = True) -> list[dict]:
               "options": [{"value": b, "label": b} for b in ALL_BODIES],
               "help": "Oferta musi dopuszczać któreś z nich (brak informacji = pasuje)."},
              _bool("s_adr", "Mamy uprawnienia ADR"), _bool("s_lift", "Mamy windę załadowczą"),
-             _bool("s_cab", "Wyklucz kabotaż", "Oferty, w których załadunek i rozładunek są w jednym kraju (np. DE → DE), nie trafiają "
-                   "do wariantów."),
+             _bool("s_cab", "Wyklucz kabotaż", "Oferty, w których załadunek i rozładunek są w jednym obcym kraju (np. DE → DE), nie trafiają "
+                   "do wariantów. PL → PL to dla nas zwykły transport krajowy i zostaje."),
              _bool("s_ftl", "Łącz też oferty FTL", f"FTL to oferta typu FTL albo powyżej {FTL_MIN_LDM:g} LDM (cały pojazd dla jednego "
                    "zleceniodawcy). Wyłączone: takie oferty odpadają także z rankingu FTL."),
              _bool("s_oversize", "Wyklucz ładunki ponadgabarytowe", "Wg wymiarów z opisu oferty: szerokość ponad 2,55 m, wysokość ponad 3 m albo "

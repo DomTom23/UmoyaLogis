@@ -22,7 +22,7 @@ import pandas as pd
 
 from . import validate
 from . import runtime
-from .cargo import CargoRules
+from .cargo import CargoRules, over_std_reason
 from .costs import CostParams, profit
 from .duplicates import DupParams
 from .eligibility import ALL_BODIES, DEFAULT_BODIES, FleetProfile, is_ftl
@@ -167,11 +167,25 @@ def frame_to_rows(df: pd.DataFrame) -> list[dict]:
     return jsonable(df.astype(object).where(df.notna(), None).to_dict("records"))
 
 
-def _oversize_of(ids: list, by_id: pd.DataFrame) -> list[dict]:
-    """Ładunki ponadgabarytowe wśród zleceń ``ids`` (``by_id`` = zlecenia wg numeru): numer i powód do oznaczenia wariantu."""
-    if "oversize" not in by_id.columns:
-        return []
-    return [{"id": i, "why": why} for i in ids if i in by_id.index and isinstance(why := by_id.at[i, "oversize"], str) and why]
+def _checks_of(ids: list, by_id: pd.DataFrame, peak_ldm, peak_weight_t, cargo) -> list[dict]:
+    """Co spedytor ma sprawdzić w wariancie: ``{"id", "code", "why"}``. Ładunek ponad zwykłą naczepę liczymy dla całego wariantu (szczyt zapełnienia,
+    ``id`` puste), a ponadgabaryt i możliwe dodatkowe punkty - przy konkretnym zleceniu."""
+    out = []
+    big = over_std_reason(peak_ldm, peak_weight_t, cargo)
+    if big:
+        out.append({"id": "", "code": "over_std", "why": f"na naczepie maks. {big}"})
+    for i in ids:
+        if i not in by_id.index:
+            continue
+        for code in ("oversize", "extra_points"):
+            why = by_id.at[i, code] if code in by_id.columns else ""
+            if isinstance(why, str) and why:
+                out.append({"id": i, "code": code, "why": why})
+    return out
+
+def _route_days(ev: dict) -> float:
+    """Dni, przez które pojazd jest na trasie (``evaluate_route``): przy oknach czasowych także dni czekania, za które naliczamy koszt."""
+    return ev.get("route_days", ev["days"])
 
 
 class SimService:
@@ -185,7 +199,7 @@ class SimService:
         self._progress: OrderedDict[str, dict] = OrderedDict()      # postęp długich obliczeń (ustalanie położenia, trasy po drogach) - przeglądarka go odpytuje
 
     # kolumny zleceń, które NIE wpływają na wyszukiwanie (tylko na opisy w tabelach): ich zmiana nie unieważnia wyniku
-    SEARCH_NEUTRAL = ("prefer", "client", "uid", "description", "vehicles", "body", "extras", "defaults_used", "status", "dup_also", "quality_note", "oversize", "price_note", "price_rule", "source")
+    SEARCH_NEUTRAL = ("prefer", "client", "uid", "description", "vehicles", "body", "extras", "defaults_used", "status", "dup_also", "quality_note", "oversize", "over_std", "extra_points", "price_note", "price_rule", "source")
 
     def _search_key(self, p: SimParams, opt_orders: pd.DataFrame, start, waypoints, forced, fixed, banned, manual, end, sched) -> str:
         """Odcisk wszystkiego, od czego zależy ranking: ustawienia, dane zleceń (bez opisów), start, punkty dodatkowe, obowiązkowe i zafixowane zlecenia, usunięte warianty,
@@ -697,7 +711,8 @@ class SimService:
         ranked, n_main = a["searches"].get(kind, []), a.get("n_main", {}).get(kind, 0)
         meta, manual_keys = a.get("rank_meta", {}).get(kind, {}), a.get("manual_keys", {}).get(kind, set())
         orders = a["ctx"]["orders"]
-        row = lambda i, r: self._variant_row(i, r, orders, "+".join(sorted(r.variant.order_ids)) in manual_keys)
+        cargo = a["ctx"]["p"].cargo
+        row = lambda i, r: self._variant_row(i, r, orders, cargo, "+".join(sorted(r.variant.order_ids)) in manual_keys)
         return {"variants": [row(i, r) for i, r in enumerate(ranked[:n_main], start=1)], "estimated": meta.get("estimated", False),
                 "truncated": meta.get("truncated", False), "all_loss": meta.get("all_loss", False), "n_hidden": meta.get("n_hidden", 0),
                 "checked": meta.get("checked", 0), "stats": meta.get("stats", {}), "empty_run": meta.get("empty"),
@@ -711,7 +726,7 @@ class SimService:
         if not route.has_real:
             route = route_for_variant(v, [], p.rcfg.truck, "none", "", p.rcfg.valhalla_url, p.rcfg.speed_kmh, p.rcfg.opts)
         ev = evaluate_route(v, route, p.cost, time_ctx)
-        return jsonable({"cost": ev["total"], "km": ev["total_km"], "days": ev["days"]})
+        return jsonable({"cost": ev["total"], "km": ev["total_km"], "days": _route_days(ev)})
 
     @staticmethod
     def _rank(cands: list, p: SimParams, time_ctx, get_route, progress, manual_keys: set | frozenset = frozenset(), floor: float = 0.0
@@ -735,7 +750,7 @@ class SimService:
         return main + rest, estimated, not profitable, len(main), n_hidden if profitable else 0
 
     @staticmethod
-    def _variant_row(rank: int, r: Ranked, orders: pd.DataFrame, manual: bool = False) -> dict:
+    def _variant_row(rank: int, r: Ranked, orders: pd.DataFrame, cargo: CargoRules, manual: bool = False) -> dict:
         v, ev = r.variant, r.ev
         by_id = orders.set_index("id")
         ids = v.loading_order()                                  # zlecenia wariantu pokazujemy w kolejności załadunków
@@ -743,15 +758,15 @@ class SimService:
         est = [i for i in ids if i in by_id.index and by_id.at[i, "price_kind"] == "szacunek"]
         est_detail = [{"id": i, "price": by_id.at[i, "price_used_eur"], "rule": by_id.at[i, "price_rule"] if "price_rule" in by_id.columns else "",
                        "note": by_id.at[i, "price_note"]} for i in est]
-        big = _oversize_of(ids, by_id)
+        checks = _checks_of(ids, by_id, v.peak_ldm, v.peak_weight_t, cargo)
         sch = ev.get("schedule")
         est_revenue = sum(float(e["price"]) for e in est_detail)
         return jsonable({
             "rank": rank, "key": "+".join(sorted(v.order_ids)), "manual": manual, "order_ids": ids, "clients": clients, "estimated_ids": est,
-            "estimated": est_detail, "estimated_revenue": est_revenue, "oversize": big,
+            "estimated": est_detail, "estimated_revenue": est_revenue, "checks": checks,
             "profit_firm": ev["profit"] - est_revenue if est_detail else None,          # zysk bez przychodu z cen szacunkowych (tylko gdy wariant ma szacunki)
-            "profit": ev["profit"], "profit_per_day": ev["profit"] / max(ev["days"], 1), "revenue": ev["revenue"], "cost": ev["total"],
-            "km": ev["total_km"], "empty_km": ev["empty_km"], "days": ev["days"], "ldm": v.peak_ldm, "weight_t": v.peak_weight_t,
+            "profit": ev["profit"], "profit_per_day": ev["profit"] / max(_route_days(ev), 1), "revenue": ev["revenue"], "cost": ev["total"],
+            "km": ev["total_km"], "empty_km": ev["empty_km"], "days": _route_days(ev), "ldm": v.peak_ldm, "weight_t": v.peak_weight_t,
             "eur_per_km": ev["revenue"] / ev["total_km"] if ev["total_km"] else 0.0,
             "schedule": schedule_text(sch), "feasible": bool(sch.feasible) if sch else True,
             "end": from_h(sch.end_h).strftime("%d.%m %H:%M") if sch else "",
@@ -799,7 +814,7 @@ class SimService:
             at = pts[int(d.argmax())]
             out.append({"rank": rank, "ids": list(r.variant.loading_order()), "shape": [(float(x), float(y)) for x, y in pts], "at": [float(at[0]), float(at[1])],
                         "max_dev_km": float(d.max()), "profit": float(r.ev["profit"]), "revenue": float(r.ev["revenue"]), "km": float(r.ev["total_km"]),
-                        "days": float(r.ev["days"])})                      # dymek na mapie: skład, zysk, km i czas wariantu
+                        "days": float(_route_days(r.ev))})                      # dymek na mapie: skład, zysk, km i czas wariantu
         return jsonable(out)
 
     def variant_orders(self, aid: str, order_ids: list[str]) -> list[dict]:
@@ -849,7 +864,7 @@ class SimService:
         otab = order_table(v, orders, est_ids)
         flags: dict[str, list[str]] = {}                          # znaczniki jakości danych tylko dla zleceń tego wariantu (nie całej analizy)
         mine = orders[orders["id"].isin(set(v.order_ids))]
-        for col in ("heavy", "swapped", "date_issue", "oversize"):
+        for col in ("heavy", "swapped", "date_issue", "oversize", "over_std", "extra_points"):
             if col in mine.columns:
                 for i in mine.loc[mine[col].fillna(False).astype(bool), "id"]:
                     flags.setdefault(i, []).append(col)
@@ -867,7 +882,7 @@ class SimService:
                      "total_km": ev["total_km"], "days": ev["days"], "drive_h": ev["drive_h"], "fuel": ev["fuel"], "tolls": ev["tolls"],
                      "labor": ev["labor"], "fees": ev.get("fees", 0.0), "idle_cost": ev.get("idle_cost", 0.0), "idle_days": ev.get("idle_days", 0.0),
                      "peak_ldm": v.peak_ldm, "peak_weight_t": v.peak_weight_t, "day_cost": p.cost.day_cost_eur, "handling_h": p.cost.handling_h_per_stop,
-                     "profit_per_day": ev["profit"] / max(ev["days"], 1), "eur_per_km": ev["revenue"] / ev["total_km"] if ev["total_km"] else 0.0},
+                     "route_days": _route_days(ev), "profit_per_day": ev["profit"] / max(_route_days(ev), 1), "eur_per_km": ev["revenue"] / ev["total_km"] if ev["total_km"] else 0.0},
             "schedule": {"feasible": bool(sch.feasible), "max_late_h": sch.max_late_h, "total_h": sch.total_h, "start": from_h(sch.start_h).strftime("%d.%m %H:%M"),
                          "end": from_h(sch.end_h).strftime("%d.%m %H:%M"), "wait_h": sch.wait_h, "rest_h": sch.rest_h,
                          "auto_start": not time_ctx.params.start_at, "windows": bool(time_ctx.params.enabled)},
@@ -877,7 +892,7 @@ class SimService:
             "estimated_in": est_in, "estimated_revenue": sum(float(price.get(i) or 0.0) for i in est_in),
             "steps": frame_to_rows(steps), "steps_meta": [{"kind": s.kind, "order_id": s.order_id} for s in v.stops], "orders_table": frame_to_rows(otab), "flags": flags,
             "mandatory": list(ctx["forced"]),
-            "oversize": _oversize_of(v.loading_order(), orders.set_index("id")),
+            "checks": _checks_of(v.loading_order(), orders.set_index("id"), v.peak_ldm, v.peak_weight_t, p.cargo),
         })
 
     @staticmethod

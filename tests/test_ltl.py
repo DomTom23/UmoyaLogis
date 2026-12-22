@@ -760,7 +760,8 @@ def test_cabotage_excluded_and_europe_rule():
                        ("PL", "PL", 3.0, 300.0), ("FR", "ES", 5.0, None)],
                       columns=["start_country", "end_country", "ldm", "price_eur"])
     why = check_eligibility(df, FleetProfile())
-    assert why.tolist() == ["kabotaż (ten sam kraj)", "", "", "kabotaż (ten sam kraj)", ""]
+    assert why.tolist() == ["kabotaż (ten sam kraj)", "", "", "", ""]         # PL -> PL to nasz transport krajowy, nie kabotaż
+    assert check_eligibility(df, FleetProfile(home_country="DE")).tolist() == ["", "", "", "kabotaż (ten sam kraj)", ""]
     assert (check_eligibility(df, FleetProfile(exclude_cabotage=False)) == "").all()
     out = apply_price_rules(df, DEFAULT_RULES)
     # DE->DE krajowe: bez szacunku; DE->PL: 5 x 200 = 1000; NL->FR: 400 < 500 -> brak; FR->ES: Europa (z FR) 1000

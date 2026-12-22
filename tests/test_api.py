@@ -457,8 +457,8 @@ def _sim_rows():
              "end_postal": "75001", "ldm": 6.0, "price_eur": 1500, "distance_km": 1050},
             {**base, "id": "B2", "client": "Beta", "start_country": "DE", "start_postal": "04109", "end_country": "FR",
              "end_postal": "77140", "ldm": 5.0, "price_eur": 1200, "distance_km": 950},
-            {**base, "id": "C3", "client": "Gamma", "start_country": "PL", "start_postal": "00-001", "end_country": "PL",
-             "end_postal": "00-001", "ldm": 2.0, "price_eur": 300}]
+            {**base, "id": "C3", "client": "Gamma", "start_country": "DE", "start_postal": "10115", "end_country": "DE",
+             "end_postal": "10115", "ldm": 2.0, "price_eur": 300}]
 
 
 @pytest.fixture
@@ -1292,7 +1292,7 @@ def test_cargo_and_price_threshold_settings_are_shared_and_in_the_panel(sim_clie
     c = sim_client[0]
     s = c.get("/api/sim/settings").json()
     groups = {g["id"]: g for g in s["groups"]}
-    assert groups["cargo"]["shared"] is True and [f["key"] for f in groups["cargo"]["fields"]] == ["s_tpl", "s_tplwarn", "s_maxldm", "s_maxt", "s_swapfix"]
+    assert groups["cargo"]["shared"] is True and [f["key"] for f in groups["cargo"]["fields"]] == ["s_tpl", "s_tplwarn", "s_stdldm", "s_stdt", "s_maxldm", "s_maxt", "s_swapfix"]
     assert "s_minprice" in [f["key"] for f in groups["costs"]["fields"]] and [g["id"] for g in s["groups"]][:2] == ["costs", "cargo"]
     v = s["values"]
     assert (v["s_tpl"], v["s_tplwarn"], v["s_maxldm"], v["s_maxt"], v["s_minprice"]) == (1.75, 1.5, 15.6, 26.0, 250.0)
@@ -2077,9 +2077,54 @@ def test_oversize_cargo_stays_in_variants_and_is_marked(sim_client):
     assert not mine["exclusion"] and mine["oversize"] == "szer. 2,9 m"
     res = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"]}).json()["ltl"]
     v = next(v for v in res["variants"] if "A1" in v["order_ids"])
-    assert v["oversize"] == [{"id": "A1", "why": "szer. 2,9 m"}]
+    assert [c_ for c_ in v["checks"] if c_["code"] == "oversize"] == [{"id": "A1", "code": "oversize", "why": "szer. 2,9 m"}]
     d = c.post(f"/api/sim/analysis/{an['analysis_id']}/detail", json={"kind": "ltl", "key": v["key"]}).json()
-    assert d["oversize"] == v["oversize"] and "oversize" in d["flags"]["A1"]
+    assert d["checks"] == v["checks"] and "oversize" in d["flags"]["A1"]
     c.put("/api/sim/settings", json={"values": {"s_oversize": True}})
     an2 = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
     assert "ponadgabaryt" in next(o for o in an2["orders"] if o["id"] == "A1")["exclusion"]
+
+
+def test_big_load_domestic_offer_and_possible_extra_points_are_kept_and_marked(sim_client):
+    """Zgłoszenie spedytora: ładunek ponad 13,6 LDM / 24 t (w limicie 15,6 / 26) i możliwe dodatkowe punkty są liczone, ale oznaczone,
+    a oferta PL -> PL nie jest kabotażem."""
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False}})
+    a1, b2, _ = _sim_rows()
+    a1.update(ldm=14.2, weight_t=24.5, distance_km=2600, load_type="LTL")          # z kodów ok. 1100 km: coś jest po drodze
+    b2.update(description="2 rozładunki w okolicy Paryża")
+    pl = {**b2, "id": "P1", "client": "Krajowa", "start_country": "PL", "start_postal": "00-001", "end_country": "PL",
+          "end_postal": "60-001", "ldm": 4.0, "price_eur": 500, "description": "", "distance_km": 0}
+    an = c.post("/api/sim/analyze", json={"orders": [a1, b2, pl], "online": False}).json()
+    by = {o["id"]: o for o in an["orders"]}
+    assert not by["P1"]["exclusion"]                                               # PL -> PL zostaje
+    assert not by["A1"]["exclusion"] and by["A1"]["over_std"] == "14,2 LDM (zwykła naczepa 13,6), 24,5 t (zwykła naczepa 24)"
+    assert by["A1"]["extra_points"].startswith("w ofercie 2600 km, z kodów ok. ")
+    assert by["B2"]["extra_points"] == "w opisie „2 rozładunki”" and not by["B2"]["over_std"] and not by["P1"]["extra_points"]
+
+    res = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"], "origin": None}).json()
+    rows = res["ltl"]["variants"] + res["ftl"]["variants"]
+    mine = [v for v in rows if "A1" in v["order_ids"]]
+    assert mine, "duży ładunek bierze udział w wariantach"
+    codes = {(x["id"], x["code"]) for x in mine[0]["checks"]}
+    assert ("", "over_std") in codes and ("A1", "extra_points") in codes
+    kind = "ftl" if mine[0] in res["ftl"]["variants"] else "ltl"
+    d = c.post(f"/api/sim/analysis/{an['analysis_id']}/detail", json={"kind": kind, "key": mine[0]["key"]}).json()
+    assert d["checks"] == mine[0]["checks"] and "over_std" in d["flags"]["A1"]
+    assert d["kpis"]["profit_per_day"] == pytest.approx(d["kpis"]["profit"] / max(d["kpis"]["route_days"], 1))
+
+
+def test_profit_per_day_counts_every_day_on_the_road_including_waiting(sim_client):
+    """Zysk/dzień dzieli przez dni na trasie (z czekaniem na okna), a nie przez same dni pracy."""
+    c = sim_client[0]
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": True, "s_gap": 7}})
+    a1, b2, _ = _sim_rows()
+    a1.update(load_date="2026-12-10", unload_date="2026-12-16", load_type="LTL")
+    b2.update(load_date="2026-12-14", unload_date="2026-12-15", load_type="LTL")          # po drodze, ale załadunek dopiero za 4 dni
+    an = c.post("/api/sim/analyze", json={"orders": [a1, b2], "online": False}).json()
+    res = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"], "origin": None}).json()
+    v = next(x for x in res["ltl"]["variants"] if len(x["order_ids"]) == 2)
+    d = c.post(f"/api/sim/analysis/{an['analysis_id']}/detail", json={"kind": "ltl", "key": v["key"]}).json()
+    k = d["kpis"]
+    assert k["route_days"] > k["days"] >= 1                                               # auto stoi dłużej, niż trwa sama praca
+    assert v["days"] == k["route_days"] and v["profit_per_day"] == pytest.approx(v["profit"] / k["route_days"])

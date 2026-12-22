@@ -25,6 +25,7 @@ from . import workspace as ws
 from .duplicates import date_range, window_gap_days
 from .geo import Geocoder
 from .offer_text import oversize_reason
+from .cargo import over_std_reason
 from .routing import LRUCache
 from .route_edit import apply_edit
 from .schedule import ScheduleParams, from_h
@@ -279,7 +280,7 @@ class WorkspaceService:
                                            "profit": e.ev["profit"] + credit, "shared_day_credit": credit})
         shown_prev = {"place": self._vehicle_place(ctx, vehicle), "date": prev.get("date")} if plan.get("start_base") else prev
         route_row, order_rows, end = rsh.build_sheet(route["code"], plan, e.ev if e else None, e.route.km if e else None,
-                                                     calendar_days(e), shown_prev, ctx.place, depart, ctx.cargo.warn_t_per_ldm)
+                                                     calendar_days(e), shown_prev, ctx.place, depart, ctx.cargo.warn_t_per_ldm, ctx.cargo)
         info = None
         by_country: list = []
         cost = None
@@ -326,6 +327,7 @@ class WorkspaceService:
             "assumptions": assumptions, "start": start_info, "estimated_orders": estimated,
             "orders": [{k: od.get(k) for k in ("id",) + self.ORDER_DATA_FIELDS} for od in plan["orders"]],
             "limits": {"max_ldm": vehicle["max_ldm"], "max_weight_t": vehicle["max_weight_t"]},
+            "over_std": over_std_reason(*ws.peaks(plan), ctx.cargo),         # trasa liczona, ale ładunek większy niż na zwykłą naczepę
         })
 
     FLEET_WORKERS = 8        # tyle tras auta liczymy naraz (zapytania do serwera tras i tak ogranicza routing._REQUESTS)
@@ -489,7 +491,7 @@ class WorkspaceService:
                   "peak_ldm": round(e.v.peak_ldm, 2), "peak_t": round(e.v.peak_weight_t, 2),
                   "max_ldm": vehicle["max_ldm"], "max_t": vehicle["max_weight_t"],
                   "start": from_h(e.sch.start_h).isoformat(timespec="minutes"), "end": from_h(e.sch.end_h).isoformat(timespec="minutes"),
-                  "wait_h": round(e.sch.wait_h, 1), "rest_h": round(e.sch.rest_h, 1)}
+                  "wait_h": round(e.sch.wait_h, 1), "rest_h": round(e.sch.rest_h, 1), "over_std": over_std_reason(e.v.peak_ldm, e.v.peak_weight_t, ctx.cargo)}
         return jsonable({"stops": stops, "legs": legs, "leg_info": leg_info, "totals": totals,
                          "crossings": [{"kind": c.kind, "name": c.name} for c in e.ev.get("crossings", [])],
                          "vias": [{"id": v.id, "leg": v.leg, "lat": v.lat, "lon": v.lon} for v in e.vias],
@@ -879,7 +881,7 @@ class WorkspaceService:
             raise ValueError("Nie udało się zapisać zmiany - lista zleceń zmieniła się w międzyczasie. Odśwież listę.")
         fresh["heavy"] = cargo.is_heavy(fresh.get("weight_t"), fresh.get("ldm"), ctx.cargo.warn_t_per_ldm, fresh.get("load_type", ""))
         fresh["t_per_ldm"] = cargo.t_per_ldm_of(fresh.get("weight_t"), fresh.get("ldm"))
-        quality.annotate_row(fresh)
+        quality.annotate_row(fresh, ctx.cargo)
         return {"order": fresh, "lists": lists, **result}
 
     def set_paid_sections(self, variant_id: int, version: int, sections: list[dict], user: str) -> int:
@@ -1160,6 +1162,7 @@ class WorkspaceService:
                 "ldm": r.get("ldm"), "weight_t": r.get("weight_t"), "load_date": r.get("load_date"), "unload_date": r.get("unload_date"),
                 "price_estimated": r.get("price_kind") == "szacunek", "price_note": r.get("price_note") or "", "price_rule": r.get("price_rule") or "",
                 "oversize": oversize_reason(r.get("description")),
+                "over_std": over_std_reason(r.get("ldm"), r.get("weight_t"), ctx.cargo), "extra_points": quality.order_extra_points(r),
                 "add_km": round(e.route.km - e0.route.km, 1), "delta_profit": round(e.ev["profit"] - base_profit, 2),
                 "profit_after": round(e.ev["profit"], 2), "feasible": bool(feasible), "worsens_windows": bool(worsens), "late_delta_h": late_delta, "problems": problems,
                 "late_h": round(e.sch.max_late_h, 1) if windows and not e.sch.feasible else 0.0,

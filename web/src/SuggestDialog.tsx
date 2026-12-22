@@ -2,8 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Wand2, X } from "lucide-react";
 import { api } from "./api";
-import { fmtInt, fmtMoney, oversizeTitle } from "./format";
+import { fmtInt, fmtMoney } from "./format";
 import type { RouteSheet, Suggestion } from "./types";
+import { CheckNotes } from "./checks";
 
 const plDate = (s?: string | null) => (s ? s.slice(8, 10) + "." + s.slice(5, 7) : "—");
 
@@ -38,7 +39,7 @@ export function SuggestDialog({ route, fmt, onClose, onAdd }: {
               <th className="r">Zysk dodatkowy</th><th className="r">Marża po</th><th>Terminy trasy</th><th /></tr></thead>
             <tbody>{d.candidates.map((s) => (
               <tr key={s.id} className={s.price_estimated ? "est-row" : ""}>
-                <td><b>{s.id}</b><div className="small muted">{s.client || "—"}</div>{s.oversize ? <div className="oversize-note" title={oversizeTitle(s.oversize)}>⚠ ponadgabaryt: {s.oversize}</div> : null}</td>
+                <td><b>{s.id}</b><div className="small muted">{s.client || "—"}</div><CheckNotes o={s} /></td>
                 <td className="small">{s.start} → {s.end}</td>
                 <td className="small nowrap">{plDate(s.load_date)} → {plDate(s.unload_date)}</td>
                 <td className="r">{s.ldm} / {s.weight_t}</td>

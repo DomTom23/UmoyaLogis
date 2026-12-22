@@ -45,6 +45,3 @@ export function fmtWhen(iso?: string | null): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${DAYS[d.getDay()]} ${p(d.getDate())}.${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
-
-/** Podpowiedź przy ładunku ponadgabarytowym (``why`` = powód z opisu oferty, np. „szer. 2,9 m”). Zlecenie nie jest wykluczane, tylko oznaczone. */
-export const oversizeTitle = (why: string) => `Ładunek ponadgabarytowy: ${why}. Sprawdź, czy wejdzie na naczepę i czy potrzebne są zezwolenia albo pilot - ich kosztu aplikacja nie liczy.`;

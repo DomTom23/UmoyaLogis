@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, RefreshCw, Save, Search, Send, Trash2 } from "lucide-react";
 import { ApiError, simApi } from "../api";
-import { fmtDec1, fmtInt, heavyTitle, plural, oversizeTitle } from "../format";
+import { fmtDec1, fmtInt, heavyTitle, plural } from "../format";
 import { PlaceEditor } from "../PlaceEditor";
 import { NumCell, TextCell } from "./cells";
 import type { ViaEvent } from "../viaDrag";
@@ -10,6 +10,7 @@ import { FIXED_LABEL, fixedState } from "./fixed";
 import { Mod } from "./Mod";
 import { STATUS_HELP, StatusSelect, statusOf, type OrderStatus } from "./status";
 import type { SimOrder, SimStop, SimVariant, Via, VariantDetail as Detail } from "./types";
+import { CHECKS, CheckBadges, checksOf } from "../checks";
 
 const SimMap = lazy(() => import("./SimMap").then((m) => ({ default: m.SimMap })));
 
@@ -100,7 +101,7 @@ function StepsTable({ rows, meta, orders, onReorder, onEditOrder, onEditMany }: 
                 const raw = text(r[c]);
                 const v = ["Ładunek", "Na naczepie po", "Do następnego"].includes(c) ? raw.replace(/(\d)\.(\d)/g, "$1,$2") : raw;      // liczby po polsku (przecinek), daty dd.mm zostają
                 let cell: ReactNode = v;
-                if (c === "Zlecenie" && o?.oversize) cell = <>{v} <span className="badge oversize" title={oversizeTitle(o.oversize)}>⚠ gabaryt</span></>;
+                if (c === "Zlecenie" && o) cell = <>{v} <CheckBadges items={checksOf(o)} /></>;
                 if (o) {
                   if (c === "Zleceniodawca") cell = <TextCell value={raw === "—" ? "" : raw} label={`Krok ${n} ${oid}: zleceniodawca`} onCommit={(x) => onEditOrder(oid, "client", x)} />;
                   else if (c === "Miejsce") cell = <PlaceDate o={o} side={side} onEdit={onEditOrder} onEditMany={onEditMany} labels={{ place: `Krok ${n} ${oid}: miejsce`, date: `Krok ${n} ${oid}: data` }} />;
@@ -167,8 +168,8 @@ function OrdersTable({ rows, flags, tpl, orders, onEditOrder, onEditMany }: { ro
               : !canEdit ? fmt(c, r[c] ?? null)
               : c === "Zleceniodawca" ? <TextCell value={r[c] === "—" ? "" : String(r[c] ?? "")} label={`Zleceniodawca ${oid}`} onCommit={(x) => onEditOrder(oid, field!, x)} />
               : <NumCell value={typeof r[c] === "number" ? (r[c] as number) : null} label={`${c} ${oid}`} onCommit={(x) => onEditOrder(oid, field!, x)} />;
-            const big = c === "Zlecenie" && f.includes("oversize") ? orders.get(oid)?.oversize : "";
-            return <td key={c} className={cls} title={heavy && c === "t/LDM" ? heavyTitle(Number(r["Waga (t)"]), Number(r["LDM"])) : undefined}>{cell}{big ? <span className="badge oversize" title={oversizeTitle(big)}>⚠ gabaryt</span> : null}</td>;
+            const marks = c === "Zlecenie" ? checksOf(orders.get(oid)) : [];
+            return <td key={c} className={cls} title={heavy && c === "t/LDM" ? heavyTitle(Number(r["Waga (t)"]), Number(r["LDM"])) : undefined}>{cell}<CheckBadges items={marks} /></td>;
           })}</tr>
         );
       })}</tbody>
@@ -220,7 +221,7 @@ function VariantEditor({ rows, mandatory, fixed, fixedApplied, checked, onStatus
               <td className="fixed-cell"><StatusSelect id={id} value={statusOf(id, fixed, checked)} locked={mand.has(id)} onChange={(i, v) => onStatus([i], v)} />
                 {mand.has(id) ? <span className="badge fixed own">obowiązkowe</span> : st && st !== "applied" && <span className={`badge fixed ${st}`} title={FIXED_LABEL[st]}>{st === "release" ? "do zwolnienia" : "czeka na ponowienie"}</span>}</td>
               <td><input type="checkbox" checked={drop.has(id)} aria-label={`Usuń ${id} z wariantu`} onChange={(e) => setDrop((d) => { const n = new Set(d); if (e.target.checked) n.add(id); else n.delete(id); return n; })} /></td>
-              <td className="strong">{id}{orders.get(id)?.oversize ? <span className="badge oversize" title={oversizeTitle(String(orders.get(id)?.oversize))}>⚠ gabaryt</span> : null}</td>
+              <td className="strong">{id}<CheckBadges items={checksOf(orders.get(id))} /></td>
               {(() => {
                 const o = orders.get(id);                                                   // własne ładunki i posiadane (P…, O…) nie są zleceniami z giełdy - bez edycji
                 const nm = (c: string, field: string, fmt: (n: number) => string) => {
@@ -341,7 +342,7 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fix
           <em>{[`paliwo ${fmtInt(k?.fuel ?? v.fuel ?? null)}`, `myto ${fmtInt(k?.tolls ?? v.tolls ?? null)}`, `praca ${fmtInt(k?.labor ?? v.labor ?? null)}`].join(" · ")}</em></div>
         <div className="kpi" title="Pełne: z ładunkiem. Puste: między rozładunkiem a kolejnym załadunkiem. Pod spodem suma kilometrów trasy."><span>Km pełne / puste</span>
           <b>{fmtInt(k ? k.loaded_km : v.km - v.empty_km)} / {fmtInt(k?.empty_km ?? v.empty_km)}</b><em>razem {fmtInt(k?.total_km ?? v.km)} km</em></div>
-        <div className="kpi" title="Dni pracy wg zasad czasu pracy kierowcy (jazda 9/10 h, przerwy, doba 13 h) i odpoczynek tygodniowy."><span>Czas</span><b>{fmtDec1(k?.days ?? v.days)} dnia</b><em>{k ? `jazda ${fmtDec1(k.drive_h)} h` : v.end ? `koniec ${v.end}` : " "}</em></div>
+        <div className="kpi" title="Dni pracy wg zasad czasu pracy kierowcy (jazda 9/10 h, przerwy, doba 13 h) i odpoczynek tygodniowy."><span>Czas</span><b>{fmtDec1(k?.route_days ?? v.days)} dnia</b><em>{k ? `jazda ${fmtDec1(k.drive_h)} h` : v.end ? `koniec ${v.end}` : " "}</em></div>
         <div className="kpi" title="Harmonogram z oknami czasowymi ofert, limitami jazdy i odpoczynkami."><span>Terminy</span>
           <b className={(sch ? sch.feasible : v.feasible) ? "pos" : "neg"}>{(sch ? sch.feasible : v.feasible) ? "✓ w oknach" : `⚠ +${fmtDec1(sch?.max_late_h ?? 0)} h`}</b>
           <em>{sch ? `${fmtDec1(sch.total_h / 24)} dnia od wyjazdu` : " "}</em></div>
@@ -354,9 +355,9 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fix
           {" "}({fmtDec1(k.days)} dnia × {fmtInt(k.day_cost)} EUR; {String(k.handling_h).replace(".", ",")} h na każdy załadunek i rozładunek). Naczepa: maks. {fmtDec1(k.peak_ldm)} LDM, {fmtDec1(k.peak_weight_t)} t.</div>}
           </Mod>
           <Mod id="alerty" title="Ostrzeżenia i przeprawy">
-        {!!d?.oversize?.length && (
-          <div className="alert warn oversize-alert" role="alert">⚠ <b>Ładunek ponadgabarytowy w wariancie.</b> Potwierdź, że wejdzie na naczepę, i sprawdź zezwolenia oraz pilota - ich kosztu aplikacja nie liczy.
-            <ul className="est-rules">{d.oversize.map((o) => <li key={o.id}><b>{o.id}</b>: {o.why}<div className="small">{String(byId.get(o.id)?.description ?? "")}</div></li>)}</ul></div>
+        {!!d?.checks?.length && (
+          <div className="alert warn check-alert" role="alert">⚠ <b>Do sprawdzenia przez spedytora przed przyjęciem:</b>
+            <ul className="est-rules">{d.checks.map((c) => <li key={`${c.code}-${c.id}`}><b>{c.id || "Cały wariant"}</b> - {CHECKS[c.code].name.toLowerCase()}: {c.why}<div className="small">{CHECKS[c.code].advice}{c.code === "oversize" ? ` Opis: ${String(byId.get(c.id ?? "")?.description ?? "")}` : ""}</div></li>)}</ul></div>
         )}
         {d?.late.length ? <div className="alert warn" role="alert">⏰ Ten wariant nie mieści się w oknach czasowych: {d.late.join("; ")}. Zmień datę wyjazdu, tolerancję spóźnienia albo wybierz inny wariant.</div> : null}
         {d && d.route.notes.length > 0 && <div className="alert info">Trasę wyznaczono po uproszczeniu zapytania ({d.route.notes.join("; ")}) - sprawdź przebieg na mapie.</div>}

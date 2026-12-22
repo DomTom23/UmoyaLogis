@@ -92,23 +92,22 @@ def test_oversize_cargo_stays_and_is_marked_in_variants(make_stack, page):
     load_example(page)
     page.get_by_role("tab", name="3 · Warianty").click()
     page.wait_for_selector(".ranking tbody tr", timeout=60000)
-    assert page.locator(".badge.oversize, .oversize-alert").count() == 0
+    assert page.locator(".badge.oversize, .check-note.oversize").count() == 0
     head = page.locator(".vd-head h3").inner_text()                                        # „Wariant #1: T1 + T4”
     oid = head.split(":")[1].split("+")[0].strip()
     page.get_by_role("tab", name="2 · Zlecenia").click()
     page.get_by_label("Szczegóły ofert").check()
     page.get_by_label(f"Opis oferty {oid}", exact=True).fill("traktor szer 2,9 m")
     page.get_by_label(f"Opis oferty {oid}", exact=True).press("Enter")
-    row = page.locator(".sim-grid tbody tr").filter(has=page.locator(".oversize-note"))
-    row.locator(".oversize-note").wait_for()
-    assert "szer. 2,9 m" in row.locator(".oversize-note").inner_text() and "w wyszukiwaniu" in row.inner_text()     # zostaje, tylko oznaczone
+    row = page.locator(".sim-grid tbody tr").filter(has=page.locator(".check-note.oversize"))
+    row.locator(".check-note.oversize").wait_for()
+    assert "szer. 2,9 m" in row.locator(".check-note.oversize").inner_text() and "w wyszukiwaniu" in row.inner_text()     # zostaje, tylko oznaczone
     page.get_by_role("tab", name="3 · Warianty").click()
     badge = page.locator(".ranking tbody tr .badge.oversize").first
     badge.wait_for(timeout=60000)
     assert oid in badge.inner_text()
     badge.click()                                                                          # wiersz z ładunkiem ponadgabarytowym
-    page.locator(".oversize-alert").wait_for()
-    assert "szer. 2,9 m" in page.locator(".oversize-alert").inner_text()
+    page.locator(".check-alert", has_text="szer. 2,9 m").wait_for()
     page.locator("[data-mod=kroki] .badge.oversize").first.wait_for()
     if os.environ.get("E2E_SHOT"):
         page.set_viewport_size({"width": 1500, "height": 1100})

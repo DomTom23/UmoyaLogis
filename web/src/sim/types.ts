@@ -1,3 +1,4 @@
+import type { Check } from "../checks";
 /** Typy Symulatora (odpowiedzi `/api/sim/*`). */
 export type FieldWhen = { key: string; truthy?: boolean; equals?: string | number } | null;
 export interface SimField {
@@ -25,7 +26,7 @@ export interface SimOrder {
   distance_est_km?: number | null; profit_single_eur?: number | null; geo_precise?: boolean;
   // ciężka oferta (więcej ton na 1 LDM niż norma z ustawień) jest tylko zaznaczana; LDM przeliczone z wagi ma w ``ldm_orig`` wartość z oferty
   heavy?: boolean; t_per_ldm?: number | null; ldm_orig?: number | null;
-  oversize?: string;                                                                                        // ponadgabaryt: powód z opisu oferty (pusty = mieści się)
+  oversize?: string; over_std?: string; extra_points?: string;                                             // do sprawdzenia przez spedytora (patrz checks.tsx)
   // kontrola jakości danych: waga i LDM zamienione miejscami (poprawione) oraz rozładunek przed załadunkiem (data pomijana w oknach) - oferta zostaje, tylko zaznaczona
   swapped?: boolean; date_issue?: boolean; quality_note?: string;
   dup_also?: string;                       // ta sama oferta na drugiej giełdzie (wykluczone duplikaty: „Trans.eu T45”) - przy ofercie, która została
@@ -55,7 +56,7 @@ export interface SimVariant {
   ldm: number; weight_t: number; eur_per_km: number; schedule: string; feasible: boolean; end: string; crossings: string;
   stops: SimStop[]; fuel?: number | null; tolls?: number | null; labor?: number | null;
   estimated?: { id: string; price: number; rule: string; note: string }[]; estimated_revenue?: number;      // ceny szacunkowe wliczone w przychód wariantu
-  oversize?: { id: string; why: string }[];                                                                 // ładunki ponadgabarytowe w wariancie
+  checks?: Check[];                                                                                         // co spedytor ma sprawdzić w wariancie
   profit_firm?: number | null;                                                                              // zysk bez przychodu z cen szacunkowych (null: wariant nie ma szacunków)
   manual?: boolean;                                                                                         // skład wariantu zmieniony ręcznie (✏️): zostaje w rankingu także poza top N i gdy jest stratny
 }
@@ -115,7 +116,7 @@ export interface FromCalculator {
 export interface Crossing { kind: string; name: string; leg: number; icon: string; label: string }
 export interface DetailKpis {
   profit: number; revenue: number; total: number; loaded_km: number; empty_km: number; total_km: number; days: number; drive_h: number;
-  fuel: number; tolls: number; labor: number; fees: number; idle_cost: number; idle_days: number; peak_ldm: number; peak_weight_t: number;
+  fuel: number; tolls: number; labor: number; fees: number; idle_cost: number; idle_days: number; route_days: number; peak_ldm: number; peak_weight_t: number;
   day_cost: number; handling_h: number; profit_per_day: number; eur_per_km: number;
 }
 /** Szczegóły wybranego wariantu: trasa (z punktami pośrednimi), koszty, harmonogram, przeprawy i tabele. */
@@ -127,7 +128,7 @@ export interface VariantDetail {
   late: string[]; crossings: Crossing[]; fees: { channel: number; alpine: number };
   estimated_in: string[]; estimated_revenue: number;
   steps: Record<string, string | number | null>[]; steps_meta?: { kind: SimStop["kind"]; order_id: string }[]; orders_table: Record<string, string | number | null>[]; flags: Record<string, string[]>; mandatory: string[];
-  oversize?: { id: string; why: string }[];
+  checks?: Check[];
 }
 export interface SavedRanking { name: string; n_rows: number; created_at: string; updated_at: string; note: string }
 export interface PostalCheck {

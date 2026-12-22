@@ -125,3 +125,17 @@ _DEPOSIT = re.compile(
 def asks_for_payment(text: str) -> bool:
     """Czy zleceniodawca żąda od przewoźnika wpłaty (kaucja, „trzeba zapłacić 1000e”) - typowy znak oszustwa na giełdzie."""
     return bool(_DEPOSIT.search(str(text or "")))
+
+
+_MULTI_STOP = re.compile(
+    r"(?<![\d.,:])(?:[2-9]|dwa|dwóch|dwoch|trzy|trzech)\s*(?:x\s*)?(?:miejsc\w*\s+|punkt\w*\s+)?(?:za|roz)[łl]adun\w*"
+    r"|(?<![\d.,:])[2-9]\s*(?:x\s*)?(?:lade|entlade|belade|abladestell)\w*"
+    r"|(?<![\d.,:])[2-9]\s*x\s*(?:loading|unloading|delivery|pick[- ]?up)"
+    r"|(?:dodatkow\w+|drugi\w*)\s+(?:punkt\w*|za[łl]adun\w*|roz[łl]adun\w*|adres\w*)"
+    r"|multi[- ]?(?:drop|stop|pick)", re.IGNORECASE)
+
+
+def extra_stops_mention(text) -> str:
+    """Fragment opisu mówiący o więcej niż jednym załadunku / rozładunku (np. „2 rozładunki”), pusty tekst = brak."""
+    m = _MULTI_STOP.search(str(text or ""))
+    return m.group(0) if m else ""

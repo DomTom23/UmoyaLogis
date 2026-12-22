@@ -296,8 +296,8 @@ table.sim-grid { table-layout: auto; width: 100%; min-width: 1080px; }
 .sim-grid .cell-num:hover { border-color: var(--line); background: #fff; } .sim-grid .cell-num:focus { border-color: var(--blue); outline: 0; background: #fff; }
 .sim-grid .why { display: inline-block; max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #92400e; vertical-align: bottom; }
 .badge.est { background: #fef3c7; color: #92400e; margin-left: 5px; border: 1px solid #f6c85f; }
-.badge.oversize { background: #ffedd5; color: #9a3412; margin-left: 5px; border: 1px solid #fb923c; white-space: nowrap; }
-.oversize-note { display: block; font-size: 11px; font-weight: 600; color: #9a3412; white-space: normal; max-width: 160px; }
+.badge.flag { background: #ffedd5; color: #9a3412; margin-left: 5px; border: 1px solid #fb923c; white-space: nowrap; }
+.check-note { display: block; font-size: 11px; font-weight: 600; color: #9a3412; white-space: normal; max-width: 160px; }
 .est-cell, table td.est-cell, .grid tr td.est-cell, .mini tr td.est-cell { background: #fffbeb; box-shadow: inset 3px 0 0 #f59e0b; }   /* td.est-cell: musi przebić `.grid td { background: inherit }` */ .est-price { font-style: italic; color: #92400e; font-weight: 600; } .est-note { font-size: 11px; color: #92400e; line-height: 1.25; margin-top: 2px; text-align: right; }
 .alert.est { background: #fffbeb; color: #78350f; border: 1px solid #f6c85f; border-left: 4px solid #f59e0b; } .est-rules { margin: 6px 0 0 18px; padding: 0; } .est-rules li { margin: 2px 0; }
 .est-fracht { display: inline-block; background: #fffbeb; border-radius: 4px; padding: 1px 5px; box-shadow: inset 3px 0 0 #f59e0b; }
