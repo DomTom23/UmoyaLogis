@@ -59,6 +59,7 @@ export interface SimVariant {
 }
 export interface Ranking {
   variants: SimVariant[]; more?: SimVariant[]; estimated: boolean; truncated: boolean; all_loss: boolean;       // more: reszta sprawdzonych na drogach (tylko do podglądu „bez szacunków”)
+  empty_run?: { cost: number; km: number; days: number } | null;                                              // trasa z powrotem: koszt pustego przejazdu (punkt odniesienia)
   n_hidden?: number; checked?: number; stats?: { evaluated?: number; candidates?: number; eligible?: number };
 }
 export interface SearchResult {

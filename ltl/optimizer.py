@@ -365,7 +365,7 @@ def find_best_combinations(
     df["price_eur"] = df["price_eur"].fillna(0.0)
     df = df[(df["ldm"] <= opt.max_ldm + 1e-9) & (df["weight_t"] <= opt.max_weight_t + 1e-9)]
     n_forced = int(df["id"].isin(forced_ids).sum())
-    if n_forced < len(forced_ids) or len(df) - n_forced < 1 or (len(df) < 2 and not forced_ids):
+    if n_forced < len(forced_ids) or len(df) - n_forced < 1 or (len(df) < 2 and not forced_ids and not opt.allow_single):
         return [], stats                  # własny ładunek nie mieści się na naczepie albo brak zleceń z giełdy
     df = df.reset_index(drop=True)
     stats["eligible"] = len(df)

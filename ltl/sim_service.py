@@ -29,7 +29,7 @@ from .eligibility import ALL_BODIES, DEFAULT_BODIES, FleetProfile, is_ftl
 from .geo import ROAD_FACTOR, Geocoder, haversine_km, postal_candidates
 from .ingest import UnreadableFile, append_orders, clean_edited, parse_sources_report, read_source
 from .shapes import simplify_shape
-from .optimizer import OptimizerParams, Stop, TimeCtx, find_best_combinations
+from .optimizer import OptimizerParams, Stop, TimeCtx, Variant, find_best_combinations
 from .ordertable import filter_orders
 from .ownpoints import build_extra_points, build_owned_orders
 from .pipeline import analyze_orders
@@ -600,8 +600,10 @@ class SimService:
             a["search_params"] = (p, time_ctx)
             out = {kind: self.ranking_out(a, kind) for kind in ("ltl", "ftl")}
             return self._search_out(out, origin_note, end_note, end_stop, point_notes, own_orders, forced_ids, fixed_applied, sched, ftl_ids, orders, p)
-        ltl_c, stats = find_best_combinations(opt_orders[~ftl_flag], p.cost,
-                                              dataclasses.replace(opt, top_n=opt.top_n + len(banned_set)) if banned_set else opt,
+        opt_ltl = dataclasses.replace(opt, top_n=opt.top_n + len(banned_set)) if banned_set else opt
+        if end_stop is not None:                  # trasa z powrotem: także pojedyncze zlecenie bywa lepsze niż pusty przejazd
+            opt_ltl = dataclasses.replace(opt_ltl, allow_single=True)
+        ltl_c, stats = find_best_combinations(opt_orders[~ftl_flag], p.cost, opt_ltl,
                                               start_stop, waypoints, forced_ids + tuple(i for i in fixed_applied if i in ltl_ids), time_ctx, end_stop)
         ltl_c = [c for c in ltl_c if "+".join(sorted(c.order_ids)) not in banned_set][:opt.top_n]
         ftl_c, ftl_stats = [], {"truncated": False}
@@ -614,6 +616,9 @@ class SimService:
         ctx = {"p": p, "time_ctx": time_ctx, "orders": opt_orders, "start": start_stop, "waypoints": waypoints, "forced": forced_ids,
                "route": get_route, "banned": banned_set, "end": end_stop}
         a["ctx"] = ctx
+        empty = None                              # punkt odniesienia trasy z powrotem: ten sam przejazd bez żadnego zlecenia
+        if start_stop is not None and end_stop is not None and not forced_ids and not fixed_applied:
+            empty = self._empty_run(p, time_ctx, get_route, [start_stop, *waypoints, end_stop])
         out = {}
         for kind, cands, st in (("ltl", ltl_c, stats), ("ftl", ftl_c, ftl_stats)):
             manual_rows = [m for m in (manual or []) if isinstance(m, dict) and m.get("kind") == kind and m.get("ids")]
@@ -640,11 +645,12 @@ class SimService:
                         cands_run[at] = ordered
             manual_keys = {"+".join(sorted(ids)) for ids in manual_ids}
             a.setdefault("manual_keys", {})[kind] = manual_keys
-            ranked, estimated, all_loss, n_main, n_hidden = self._rank(cands_run, p, time_ctx, get_route, progress, manual_keys)
+            ranked, estimated, all_loss, n_main, n_hidden = self._rank(cands_run, p, time_ctx, get_route, progress, manual_keys,
+                                                                 -empty["cost"] if empty else 0.0)
             a["searches"][kind] = ranked
             a.setdefault("n_main", {})[kind] = n_main
             a.setdefault("rank_meta", {})[kind] = {"estimated": estimated, "truncated": bool(st.get("truncated")), "all_loss": all_loss,
-                                                   "n_hidden": n_hidden, "checked": len(cands_run),
+                                                   "n_hidden": n_hidden, "checked": len(cands_run), "empty": empty,
                                                    "stats": {k: st.get(k) for k in ("evaluated", "candidates", "eligible")}}
             out[kind] = self.ranking_out(a, kind)
         a["search_params"] = (p, time_ctx)
@@ -687,14 +693,24 @@ class SimService:
         row = lambda i, r: self._variant_row(i, r, orders, "+".join(sorted(r.variant.order_ids)) in manual_keys)
         return {"variants": [row(i, r) for i, r in enumerate(ranked[:n_main], start=1)], "estimated": meta.get("estimated", False),
                 "truncated": meta.get("truncated", False), "all_loss": meta.get("all_loss", False), "n_hidden": meta.get("n_hidden", 0),
-                "checked": meta.get("checked", 0), "stats": meta.get("stats", {}),
+                "checked": meta.get("checked", 0), "stats": meta.get("stats", {}), "empty_run": meta.get("empty"),
                 "more": [row(i, r) for i, r in enumerate(ranked[n_main:], start=n_main + 1)]}      # podgląd „bez szacunków”
 
     @staticmethod
-    def _rank(cands: list, p: SimParams, time_ctx, get_route, progress, manual_keys: set | frozenset = frozenset()
+    def _empty_run(p: SimParams, time_ctx, get_route, stops: list) -> dict:
+        """Koszt przejazdu bez zleceń (start -> punkty obowiązkowe -> powrót): wariant ze stratą mniejszą niż ten koszt i tak się opłaca."""
+        v = Variant([], stops, 0.0, {}, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        route = get_route(v, [])
+        if not route.has_real:
+            route = route_for_variant(v, [], p.rcfg.truck, "none", "", p.rcfg.valhalla_url, p.rcfg.speed_kmh, p.rcfg.opts)
+        ev = evaluate_route(v, route, p.cost, time_ctx)
+        return jsonable({"cost": ev["total"], "km": ev["total_km"], "days": ev["days"]})
+
+    @staticmethod
+    def _rank(cands: list, p: SimParams, time_ctx, get_route, progress, manual_keys: set | frozenset = frozenset(), floor: float = 0.0
               ) -> tuple[list[Ranked], bool, bool, int, int]:
         """(wszystkie sprawdzone warianty: najpierw tabela główna, potem reszta; czy szacunkowy; czy wszystkie stratne; ile w tabeli głównej; ile stratnych ukryto).
-        Stratnych nie pokazujemy, chyba że innych nie ma - poza ręcznie zmienionymi (``manual_keys``), które zostają widoczne zawsze i także poza
+        Stratny = zysk nie większy niż ``floor`` (0, a przy trasie z powrotem minus koszt pustego przejazdu). Stratnych nie pokazujemy, chyba że innych nie ma - poza ręcznie zmienionymi (``manual_keys``), które zostają widoczne zawsze i także poza
         pierwszymi ``top_n``. Do tabeli idzie pierwsze ``top_n`` (domyślny ranking), reszta sprawdzonych służy tylko do podglądu „bez szacunków”."""
         if not cands:
             return [], False, False, 0, 0
@@ -704,8 +720,8 @@ class SimService:
             ranked = [Ranked(v, (r := route_for_variant(v, [], p.rcfg.truck, "none", "", p.rcfg.valhalla_url, p.rcfg.speed_kmh,
                                                         p.rcfg.opts)), evaluate_route(v, r, p.cost, time_ctx)) for v in cands]
         is_manual = lambda r: "+".join(sorted(r.variant.order_ids)) in manual_keys
-        profitable = [r for r in ranked if r.ev["profit"] > 0 or is_manual(r)]
-        n_hidden = len(ranked[:p.top_n]) - sum(r.ev["profit"] > 0 or is_manual(r) for r in ranked[:p.top_n])
+        profitable = [r for r in ranked if r.ev["profit"] > floor or is_manual(r)]
+        n_hidden = len(ranked[:p.top_n]) - sum(r.ev["profit"] > floor or is_manual(r) for r in ranked[:p.top_n])
         pool = profitable or ranked
         main = pool[:p.top_n] + [r for r in pool[p.top_n:] if is_manual(r)]
         rest = [r for r in pool[p.top_n:] if not is_manual(r)]

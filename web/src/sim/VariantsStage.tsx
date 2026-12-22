@@ -21,15 +21,16 @@ const RANK_VIEWS: [RankView, string][] = [["all", "Zysk z szacunkami"], ["firm",
 
 /** Podgląd rankingu (tylko widok): „all” = domyślna tabela, „firm” = wszystkie sprawdzone warianty wg zysku po odjęciu cen szacunkowych,
  *  „only” = tylko warianty bez żadnej ceny szacunkowej i z dodatnim zyskiem, „checked” = tylko warianty złożone wyłącznie ze zleceń zaufanych (Sprawdzone, Fix, własne i posiadane). */
-export function rankView(main: SimVariant[], pool: SimVariant[], view: RankView, trusted: ReadonlySet<string> = new Set()): SimVariant[] {
+export function rankView(main: SimVariant[], pool: SimVariant[], view: RankView, trusted: ReadonlySet<string> = new Set(), floor = 0): SimVariant[] {
   if (view === "checked") return pool.filter((v) => v.order_ids.every((id) => trusted.has(id)));
   if (view === "firm") return [...pool].sort((a, b) => (b.profit_firm ?? b.profit) - (a.profit_firm ?? a.profit));
-  if (view === "only") return pool.filter((v) => !v.estimated_ids.length && v.profit > 0);
+  if (view === "only") return pool.filter((v) => !v.estimated_ids.length && v.profit > floor);
   return main;
 }
 
 /** Tekst, w którym szuka pole „Szukaj w wariantach”: zleceniodawcy, numery zleceń i miejscowości w wariancie. */
 const variantText = (v: SimVariant) => [...v.order_ids, ...v.clients, ...v.stops.map((s) => `${s.city} ${s.postal} ${s.country}`)].join(" ").toLowerCase();
+const signed = (x: number) => `${x > 0 ? "+" : ""}${fmtInt(x)}`;
 const routeText = (v: SimVariant) => v.stops.map((s) => `${KIND_ARROW[s.kind]} ${s.kind === "S" ? "Start" : s.kind === "R" ? "Powrót" : s.order_id} ${s.country} ${s.postal}`).join(" → ");
 
 /** Wybór wielu wartości: lista rozwijana + znaczniki do zdjęcia. */
@@ -81,7 +82,9 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
   const variants = useMemo(() => ranking?.variants ?? [], [ranking]);
   const pool = useMemo(() => [...variants, ...(ranking?.more ?? [])], [variants, ranking]);              // wszystkie sprawdzone na drogach
   const trusted = useMemo(() => new Set([...checked, ...fixed, ...fixedApplied, ...(meta?.forced ?? [])]), [checked, fixed, fixedApplied, meta?.forced]);     // zlecenia, którym ufamy: Sprawdzone, Fix, własne i posiadane
-  const ranked = useMemo(() => rankView(variants, pool, view, trusted), [variants, pool, view, trusted]);
+  const empty = ranking?.empty_run ?? null;                                   // trasa z powrotem: z czym porównać (pusty przejazd)
+  const floor = empty ? -empty.cost : 0;
+  const ranked = useMemo(() => rankView(variants, pool, view, trusted, floor), [variants, pool, view, trusted, floor]);
   const orders = useMemo(() => [...(analysis?.orders ?? []), ...(meta?.own_orders ?? [])], [analysis, meta]);
   const usable = useMemo(() => orders.filter((o) => !o.exclusion), [orders]);                             // zlecenia biorące udział w wyszukiwaniu
   const codes = useMemo(() => parseCodes(fCodes), [fCodes]);
@@ -117,7 +120,7 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
     { id: "spr", head: "Sprawdzone", title: "Ile zleceń wariantu ma status Sprawdzone, Fix albo jest własne / posiadane (zaufane).", r: true, skip: () => !trusted.size,
       cell: (v) => <span className={v.order_ids.every((i) => trusted.has(i)) ? "badge checked" : ""}>{v.order_ids.filter((i) => trusted.has(i)).length}/{v.order_ids.length}</span> },
     { id: "zysk", head: "Zysk", r: true, cls: (v) => `profit-col ${v.profit < 0 ? "neg" : v.profit > 0 ? "pos" : ""}`,
-      cell: (v) => <>{fmtInt(v.profit)}{v.profit_firm != null && <span className={`profit-sub ${v.profit_firm < 0 ? "neg" : ""}`} title="Zysk po odjęciu przychodu z cen szacunkowych (tylko ceny z ofert)">bez szac. {fmtInt(v.profit_firm)}</span>}</> },
+      cell: (v) => <>{fmtInt(v.profit)}{empty && <span className={`profit-sub ${v.profit - floor < 0 ? "neg" : ""}`} title="O ile ten wariant jest lepszy niż powrót bez ładunku">{signed(v.profit - floor)} vs pusty</span>}{v.profit_firm != null && <span className={`profit-sub ${v.profit_firm < 0 ? "neg" : ""}`} title="Zysk po odjęciu przychodu z cen szacunkowych (tylko ceny z ofert)">bez szac. {fmtInt(v.profit_firm)}</span>}</> },
     { id: "firm", head: "Bez szac.", title: "Zysk po odjęciu przychodu z cen szacunkowych (widoczny w podglądzie rankingu).", r: true, cls: (v) => ((v.profit_firm ?? v.profit) < 0 ? "neg" : ""),
       cell: (v) => fmtInt(v.profit_firm ?? v.profit), skip: () => view === "all" },
     { id: "dzien", head: "Zysk/dzień", r: true, cls: (v) => (v.profit_per_day < 0 ? "neg" : v.profit_per_day > 0 ? "pos" : ""), cell: (v) => fmtInt(v.profit_per_day) },
@@ -149,7 +152,7 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
         {kind === "ftl" && !meta?.ftl_allowed ? "Wyszukiwanie FTL jest wyłączone w ustawieniach („Zestaw i oferty” → „Łącz też oferty FTL”)."
           : kind === "ftl" && !(meta?.n_ftl_all ?? meta?.n_ftl) ? "Wśród ofert nie ma FTL (typ FTL albo więcej niż 11,9 LDM)."
           : kind === "ftl" ? `Znaleziono ${meta?.n_ftl_all ?? meta?.n_ftl} ${plural(meta?.n_ftl_all ?? meta?.n_ftl ?? 0, "ofertę", "oferty", "ofert")} FTL, ale żaden wariant z FTL nie spełnia warunków.${meta?.n_ftl_noprice ? ` ${meta.n_ftl_noprice} z nich nie ma ceny - ceny szacunkowe nie dotyczą FTL, więc takie oferty są pomijane.` : ""} Sprawdź też limit odchylenia, daty załadunku i okna czasowe w ustawieniach.`
-          : "Nie znaleziono doładunków spełniających warunki. Potrzeba co najmniej 2 ofert z ceną, a ich trasy muszą mieścić się w limicie odchylenia - spróbuj go zwiększyć w ustawieniach."
+          : `Nie znaleziono doładunków spełniających warunki. Potrzeba co najmniej ${meta?.returns ? "1 oferty" : "2 ofert"} z ceną, a ich trasy muszą mieścić się w limicie odchylenia - spróbuj go zwiększyć w ustawieniach.`
             + (meta?.windows ? " Okna czasowe są włączone: warianty muszą mieścić się w terminach z ofert, więc sprawdź datę wyjazdu (oferty z datami w przeszłości się nie zmieszczą), tolerancję spóźnienia albo wyłącz „Uwzględniaj okna czasowe ofert” w ustawieniach." : "")
             + (meta?.forced?.length ? " Masz własny ładunek albo zlecenie posiadane: jest w każdym wariancie, więc sprawdź jego datę odbioru (zlecenia z giełdy muszą mieć załadunek w limicie dni od niej), miejsce zrzutu i LDM." : "")
             + (meta?.fixed_applied?.length ? " Zafixowane zlecenia są obowiązkowe w każdym wariancie - jeśli któreś się nie mieści z resztą albo nie ma pasujących zleceń, odznacz zafixowanie (📌 w tabeli „Zlecenia w wariancie”) i kliknij „Ponów obliczenia”." : "")}
@@ -160,17 +163,18 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
     const st = ranking?.stats ?? {};
     body = (
       <>
-        {ranking?.all_loss && <div className="alert warn">Wszystkie znalezione warianty są stratne (zysk ≤ 0) - pokazuję je, ale warto zmienić limity wyszukiwania albo uzupełnić ceny.</div>}
+        {ranking?.all_loss && <div className="alert warn">{empty ? "Żaden wariant nie jest lepszy niż powrót bez ładunku" : "Wszystkie znalezione warianty są stratne (zysk ≤ 0)"} - pokazuję je, ale warto zmienić limity wyszukiwania albo uzupełnić ceny.</div>}
+        {empty && <div className="alert info empty-run" role="note">Powrót bez ładunku kosztuje {eur(empty.cost)} ({fmtInt(empty.km)} km, {fmtDec1(empty.days)} dnia). Wariant ze stratą mniejszą niż ta kwota i tak się opłaca - kolumna „Zysk” pokazuje pod spodem, o ile jest lepszy („vs pusty”).</div>}
         {ranking?.estimated && <div className="alert warn">Silnik tras jest niedostępny - ranking jest szacunkowy (linia prosta × 1,3). Sprawdź ustawienia silnika tras.</div>}
         {ranking?.truncated && <div className="alert info">Przy tylu ofertach sprawdzono najlepsze kombinacje, a nie wszystkie możliwe (limit czasu obliczeń). Wyniki są wiarygodne, ale żeby nie przeoczyć nic ciekawego, zawęź dane albo zwiększ „Maks. odchylenie”.</div>}
         {meta?.windows && !best.feasible && <div className="alert warn">⏰ Żaden z wariantów nie mieści się w oknach czasowych ofert - pokazuję najlepsze z ostrzeżeniem w kolumnie „Harmonogram”. Zmień datę wyjazdu, zwiększ tolerancję spóźnienia albo wyłącz „Uwzględniaj okna czasowe ofert” w ustawieniach.</div>}
         <div className="best-banner" role="note">
-          <div className="big">🏆 Najlepszy wariant: {best.order_ids.length} {plural(best.order_ids.length, "zlecenie", "zlecenia", "zleceń")} ({best.order_ids.join(" + ")}) · zysk {eur(best.profit)} · {fmtDec1(best.days)} dnia · {eur(best.profit_per_day)}/dzień</div>
+          <div className="big">🏆 Najlepszy wariant: {best.order_ids.length} {plural(best.order_ids.length, "zlecenie", "zlecenia", "zleceń")} ({best.order_ids.join(" + ")}) · zysk {eur(best.profit)}{empty ? ` (${signed(best.profit - floor)} € wobec pustego powrotu)` : ""} · {fmtDec1(best.days)} dnia · {eur(best.profit_per_day)}/dzień</div>
           <div className="small muted">naczepa {fmtDec1(best.ldm)}/{String(meta?.max_ldm ?? 15.6).replace(".", ",")} LDM, {fmtDec1(best.weight_t)}/{String(meta?.max_t ?? 26).replace(".", ",")} t{ranking?.estimated ? "" : " · trasa po drogach dla ciężarówek"}. Kliknij wiersz w tabeli, aby wybrać inny wariant.</div>
           {best.profit_firm != null && (
             <div className={`bb-est ${best.profit_firm < 0 ? "bad" : ""}`}>
               ⚠ Ten zysk zawiera ceny szacunkowe ({best.estimated_ids.join(", ")}{best.estimated_revenue ? `: ${eur(best.estimated_revenue)}` : ""}), nie z ofert.
-              {" "}<b>Bez nich: {eur(best.profit_firm)}</b>{best.profit_firm < 0 ? " - wariant jest stratny, jeśli nie uzyskasz tych cen." : "."}
+              {" "}<b>Bez nich: {eur(best.profit_firm)}</b>{best.profit_firm < floor ? (empty ? " - gorzej niż powrót bez ładunku, jeśli nie uzyskasz tych cen." : " - wariant jest stratny, jeśli nie uzyskasz tych cen.") : "."}
             </div>
           )}
         </div>
@@ -229,7 +233,7 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
           </div>
           <div className="small muted rank-view-note">
             {st.evaluated != null ? <>Sprawdzono {fmtInt(st.evaluated)} kombinacji z {fmtInt(st.candidates ?? null)} ofert{(st.eligible ?? 0) > (st.candidates ?? 0) ? ` (z ${fmtInt(st.eligible ?? null)} kwalifikujących się - zbadano ${fmtInt(st.candidates ?? null)} o najlepszej cenie za km)` : ""}; </> : null}
-            na drogach policzono {ranking?.checked ?? pool.length} najlepszych{ranking?.n_hidden ? `, ukryto ${ranking.n_hidden} stratnych` : ""}. ▲ załadunek, ▼ rozładunek. W wariancie maks. {meta?.max_orders ?? "—"} zleceń, a zestaw nie może przekroczyć {String(meta?.max_ldm ?? 15.6).replace(".", ",")} LDM / {String(meta?.max_t ?? 26).replace(".", ",")} t w żadnym punkcie trasy.
+            na drogach policzono {ranking?.checked ?? pool.length} najlepszych{ranking?.n_hidden ? `, ukryto ${ranking.n_hidden} ${empty ? "gorszych niż pusty powrót" : "stratnych"}` : ""}. ▲ załadunek, ▼ rozładunek. W wariancie maks. {meta?.max_orders ?? "—"} zleceń, a zestaw nie może przekroczyć {String(meta?.max_ldm ?? 15.6).replace(".", ",")} LDM / {String(meta?.max_t ?? 26).replace(".", ",")} t w żadnym punkcie trasy.
           </div>
         </div>
       </>

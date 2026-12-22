@@ -2046,3 +2046,21 @@ def test_search_result_is_remembered_for_identical_data_and_ignores_client_names
     c.put("/api/sim/settings", json={"values": {"s_fuel": 2.9}})
     run(rows)
     assert calls["find"] > n_find
+
+
+def test_return_trip_is_compared_with_driving_back_empty(sim_client):
+    """Z miejscem powrotu: ranking zna koszt pustego przejazdu, pokazuje też pojedyncze zlecenie i nie chowa wariantu lepszego niż pusty powrót."""
+    c, _store, _vid = sim_client
+    c.put("/api/sim/settings", json={"values": {"s_provider": "Brak (linie proste)", "s_win": False, "s_gap": 0}})
+    rows = _sim_rows3()[:1]
+    rows[0]["price_eur"] = 300                     # poniżej kosztu trasy, ale dużo lepiej niż powrót na pusto
+    an = c.post("/api/sim/analyze", json={"orders": rows, "online": False}).json()
+    origin = {"country": "DE", "postal": "10115"}
+    plain = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"], "origin": origin}).json()["ltl"]
+    assert plain["variants"] == [] and plain["empty_run"] is None          # bez powrotu jak dotąd: potrzeba dwóch zleceń
+    res = c.post("/api/sim/search", json={"analysis_id": an["analysis_id"], "origin": origin, "end": {"country": "FR", "postal": "75001"}}).json()["ltl"]     # ładunek po drodze do domu
+    empty = res["empty_run"]
+    assert empty["cost"] > 0 and empty["km"] > 0
+    best = res["variants"][0]
+    assert best["order_ids"] == [rows[0]["id"]]
+    assert best["profit"] < 0 and best["profit"] > -empty["cost"] and res["all_loss"] is False       # strata, ale mniejsza niż przy pustym powrocie
