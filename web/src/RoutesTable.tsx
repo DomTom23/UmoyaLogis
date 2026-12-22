@@ -205,7 +205,7 @@ function Section(p: SectionProps) {
                     const dcol = cell.column.columnDef.meta as DCol;
                     const first = cell.column.id === DCOLS[0].id;
                     return (
-                      <td key={cell.id} className={`${first ? "sticky-l" : ""} ${dcol.align === "right" ? "r" : ""} g-${dcol.group}`}>
+                      <td key={cell.id} data-label={first ? undefined : dcol.label} className={`${first ? "sticky-l" : ""} ${dcol.align === "right" ? "r" : ""} g-${dcol.group}`}>
                         {first ? (
                           <div className="first-wrap">
                             {first && row.depth > 0 && <span className="indent" style={{ width: row.depth * 12 }} />}

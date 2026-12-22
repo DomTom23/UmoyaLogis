@@ -1,6 +1,6 @@
 """Usługa Symulatora dla API (React): ustawienia, wczytanie ofert, kwalifikacja zleceń i ranking wariantów.
 
-Bez zależności od interfejsu (jak ``ws_service``). Symulator w Streamlicie (``calculator.py``) robi to samo w swoim skrypcie;
+Bez zależności od interfejsu (jak ``ws_service``);
 tu ta logika jest wyjęta do wywołań, które może obsłużyć dowolny frontend. Stan analizy trzyma serwer (``analysis_id`` ->
 tabela zleceń po kwalifikacji i ranking), a klient przysyła tylko identyfikator - wyniki ``search`` bierze z tej samej analizy.
 """

@@ -89,6 +89,16 @@ export interface MapData {
   legs: [number, number][][]; vias: { id: number; leg: number; lat: number; lon: number }[]; straight_legs?: number[]; error?: string; notes?: string[]; why: string;
   leg_info?: MapLeg[]; totals?: MapTotals; crossings?: { kind: string; name: string }[];
 }
+export interface DuePayment {
+  route_id: number; vehicle_id: number; vehicle: string; code: string; order_id: string; client: string; amount: number; due: string | null; days: number | null; route_status: string;
+}
+/** Dane ekranu startowego (``GET /api/dashboard``). */
+export interface DashboardData {
+  today: string; drafts: number;
+  active: { route_id: number; vehicle_id: number; vehicle: string; code: string; driver: string; from: string; to: string; start: string | null; end: string | null; n_orders: number; revenue: number; late: boolean }[];
+  vehicles: { id: number; name: string; busy: boolean; last_place: string; last_date: string | null; next_code: string; next_start: string | null; base: string }[];
+  payments: { overdue: DuePayment[]; soon: DuePayment[]; overdue_total: number; soon_total: number; open_total: number; no_term: number };
+}
 export type Scope = "group" | "personal";
 export interface TableView {
   visibility: Record<string, boolean>; filters: { id: string; value: unknown }[]; sorting: { id: string; desc: boolean }[]; pageSize: number;

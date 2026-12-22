@@ -1,4 +1,4 @@
-import type { Account, ArchiveData, CompareData, Config, LdmRecalc, MapData, ParsedOffer, PoolOrder, RegistrationMode, RegistrationSettings, RouteBrief, RouteSheet, RouteStatus, SavedView, Scope, SessionInfo, StopsData, SuggestResult, TableView, Vehicle } from "./types";
+import type { DashboardData, Account, ArchiveData, CompareData, Config, LdmRecalc, MapData, ParsedOffer, PoolOrder, RegistrationMode, RegistrationSettings, RouteBrief, RouteSheet, RouteStatus, SavedView, Scope, SessionInfo, StopsData, SuggestResult, TableView, Vehicle } from "./types";
 import type { AnalyzeResult, FxState, Ghost, HistoryFilter, HistoryResult, ManualVariant, Origin, OwnedRow, ParseResult, PointRow, PostalCheck, Ranking, Rule, SavedRanking, SavedTable, SearchResult, SimMapData, SimOrder, SimSettings, TextSource, Via, VariantDetail, Workspace } from "./sim/types";
 
 export class ApiError extends Error {
@@ -72,6 +72,7 @@ export const api = {
     req<{ version: number; changed: boolean; order: number[] | null; saved_km: number; saved_eur: number; message: string }>("POST", `/api/variants/${id}/optimize`, { format: fmt }),
   setStops: (id: number, version: number, order: number[], remove: number[], notes: Record<string, string>, scope: Scope) =>
     req<{ version: number }>("PUT", `/api/variants/${id}/stops` + q({ scope }), { version, order, remove, notes }),
+  dashboard: (scope: Scope) => req<DashboardData>("GET", "/api/dashboard" + q({ scope })),
   recalc: (id: number) => req<{ ok: boolean }>("POST", `/api/variants/${id}/recalc`),
   setStart: (id: number, version: number, b: { country?: string; postal?: string; city?: string; start_at?: string | null; base?: boolean }, fmt: string, scope: Scope) =>
     req<{ version: number }>("PUT", `/api/variants/${id}/start` + q({ scope }), { version, ...b, format: fmt }),

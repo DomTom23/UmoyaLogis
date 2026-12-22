@@ -386,6 +386,13 @@ def _vehicle(vid: int) -> dict:
     return v
 
 
+# ------------------------------------------------------------------ pulpit
+@app.get("/api/dashboard")
+def dashboard(scope: Scope = Depends()):
+    """Ekran startowy: trasy w trakcie, należności i stan aut (``Scope`` sprawdza logowanie i tryb grupowy / osobisty)."""
+    return service().dashboard(scope.scope, scope.owner)
+
+
 # ------------------------------------------------------------------ konfiguracja, pojazdy
 @app.get("/api/config", dependencies=[Depends(auth)])
 def config(fmt: str | None = None, user: dict | None = Depends(auth)):

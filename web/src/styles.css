@@ -767,3 +767,52 @@ input.invalid, input[aria-invalid="true"] { border-color: var(--bad) !important;
 .unlocated { margin: 0 0 10px; padding: 10px 12px; border: 1px solid #f6c85f; border-radius: 8px; background: #fffbeb; }
 .unlocated p { margin: 0 0 8px; } .unloc-row { display: grid; grid-template-columns: minmax(90px, auto) 1fr 1fr; gap: 8px; align-items: center; margin-bottom: 8px; } .unloc-row input { min-width: 0; }
 .row-warn { display: inline-flex; vertical-align: -2px; margin-left: 4px; color: var(--warn); cursor: help; }
+
+/* baner najlepszego wariantu: zysk oparty na cenie szacunkowej */
+.best-banner .bb-est { margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: #fffbeb; border: 1px solid #f6c85f; color: #78350f; font-size: 13px; }
+.best-banner .bb-est.bad { background: #fef2f2; border-color: #fca5a5; color: #991b1b; }
+
+/* panel mapy: tabela odcinków mieści się w szerokości panelu (kolumna „Razem” nie może być ucięta) */
+.ms-tbl { table-layout: fixed; }
+.ms-tbl th, .ms-tbl td { padding-left: 6px; padding-right: 6px; }
+.ms-tbl th:nth-child(2), .ms-tbl td:nth-child(2) { width: 52px; }
+.ms-tbl th:nth-child(3), .ms-tbl td:nth-child(3) { width: 80px; }
+.ms-tbl th:nth-child(4), .ms-tbl td:nth-child(4) { width: 78px; }
+.ms-tbl .clip { max-width: 100%; }
+
+/* PULPIT (ekran startowy) */
+.dash { display: grid; gap: 12px; }
+.dash-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.dash-card { padding: 12px 16px 16px; overflow-x: auto; } .dash-card h3 { margin: 4px 0 8px; font-size: 14px; }
+.dash-cols { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; align-items: start; }
+.dash-tbl { width: 100%; } .dash-tbl tbody tr { cursor: pointer; } .dash-tbl tbody tr:hover td, .dash-tbl tbody tr:focus td { background: var(--blue-soft); }
+.dash-tbl .r { text-align: right; }
+.dash-cars { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.dash-car { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; width: 100%; text-align: left; padding: 8px 10px; background: #fff; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.dash-car:hover { background: var(--blue-soft); } .dash-car .badge.free { background: #dcfce7; color: #166534; } .dash-car .badge.busy { background: #dbeafe; color: #1e40af; }
+.dash-start { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); }
+@media (max-width: 900px) { .dash-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dash-cols { grid-template-columns: minmax(0, 1fr); } }
+.crumbs a[role="button"] { cursor: pointer; }
+.vehicle-bar[hidden] { display: none; }
+
+/* TELEFON: lista tras jako karty (każdy wiersz = karta, pola w dwóch kolumnach z nazwą nad wartością) zamiast tabeli przewijanej w bok */
+@media (max-width: 700px) {
+  .table-scroll:has(> table.grid) { max-height: none; overflow: visible; }
+  table.grid, table.grid tbody { display: block; width: 100% !important; min-width: 0 !important; }
+  table.grid colgroup, table.grid thead, .legend-rows { display: none; }
+  table.grid tr { display: block; }
+  table.grid td { display: block; width: auto; border-right: 0; }
+  table.grid tbody.sec-body tr.row-route, table.grid tbody.sec-body tr.row-variant, table.grid tbody.sec-body tr.row-child {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin: 8px; border: 1px solid var(--grid-strong); border-radius: 8px; overflow: hidden; }
+  table.grid tbody.sec-body tr.row-variant { margin-left: 18px; }
+  table.grid tbody.sec-body tr.row-child { margin-left: 28px; }
+  table.grid tbody.sec-body td { padding: 6px 8px; text-align: left; min-width: 0; }
+  table.grid tbody.sec-body td.r { text-align: left !important; }                    /* `.r` wyrównuje do prawej: w karcie etykieta i wartość zaczynają się razem */
+  table.grid tbody.sec-body td[data-label]::before { content: attr(data-label); display: block; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 2px; }
+  table.grid tbody.sec-body td.sticky-l, table.grid tbody.sec-body td.actions { position: static; grid-column: 1 / -1; }
+  table.grid tbody.sec-body td.actions { display: flex; justify-content: flex-end; gap: 6px; }
+  table.grid tbody.sec-body td.actions .icon-btn.sm { width: 36px; height: 36px; }
+  table.grid tbody.sec-body tr.row-vhead { margin: 8px; }
+  table.grid .stack.r { justify-items: start; } table.grid .stack.r .line { justify-content: flex-start; }
+  .sec-bar { flex-wrap: wrap; position: static; } .vhead-inner { flex-wrap: wrap; }
+}

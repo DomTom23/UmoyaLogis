@@ -10,7 +10,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import cached_property
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Callable
 
 import pandas as pd
@@ -380,6 +380,72 @@ class WorkspaceService:
             return [t() for t in tasks]
         with ThreadPoolExecutor(max_workers=min(self.FLEET_WORKERS, len(tasks))) as ex:
             return list(ex.map(lambda t: t(), tasks))
+
+    # ------------------------------------------------------------ pulpit (ekran startowy)
+    DUE_SOON_DAYS = 7        # „płatność za chwilę”: termin w tylu dniach
+
+    def dashboard(self, scope: str, owner: str, today: date | None = None) -> dict:
+        """Ekran startowy: trasy w trakcie, należności (po terminie i z bliskim terminem) oraz stan aut. Liczy się z samych zapisanych planów - bez
+        wyznaczania tras po drogach, więc otwiera się od razu. Płatności dotyczą tras w trakcie i zakończonych (robocze nie są jeszcze wykonane)."""
+        today = today or date.today()
+        active, vehicles, overdue, soon = [], [], [], []
+        open_total = 0.0
+        no_term = drafts = 0
+        for veh in self.vehicles():
+            state = {"id": veh["id"], "name": veh["name"], "busy": False, "last_place": "", "last_date": None, "next_code": "", "next_start": None,
+                     "base": " ".join(x for x in (veh.get("start_country"), veh.get("start_postal"), veh.get("start_city")) if x)}
+            for r in self.store.list_routes(scope, owner, veh["id"]):
+                row = self.store.get_variant(r["active_variant_id"]) if r["active_variant_id"] else None
+                if row is None:
+                    continue
+                plan = self._plan(row)
+                orders = {o["id"]: o for o in plan["orders"]}
+                first = next((orders.get(s.get("order_id")) for s in plan["stops"] if s["kind"] == "L"), None)
+                last = next((orders.get(s.get("order_id")) for s in reversed(plan["stops"]) if s["kind"] == "U"), None)
+                loads = [o["load_date"] for o in plan["orders"] if o.get("load_date")]
+                ends = [o["unload_date"] for o in plan["orders"] if o.get("unload_date")]
+                start = plan["start_at"][:10] if plan.get("start_at") else (min(loads) if loads else None)
+                end = max(ends) if ends else None
+                origin = rsh.place_label(first["start_country"], first["start_postal"], first["start_city"]) if first else "—"
+                target = rsh.place_label(last["end_country"], last["end_postal"], last["end_city"]) if last else "—"
+                if r["status"] == "draft":
+                    drafts += 1
+                    if plan["orders"] and not state["next_code"]:
+                        state["next_code"], state["next_start"] = r["code"], start
+                    continue
+                if r["status"] == "active":
+                    state["busy"] = True
+                    active.append({"route_id": r["id"], "vehicle_id": veh["id"], "vehicle": veh["name"], "code": r["code"], "driver": r.get("driver", ""),
+                                   "from": origin, "to": target, "start": start, "end": end, "n_orders": len(orders),
+                                   "revenue": round(sum(ws.order_revenue(o) for o in plan["orders"]), 2), "late": bool(end and end < today.isoformat())})
+                if last and (state["last_date"] is None or (end or "") >= state["last_date"]):
+                    state["last_place"], state["last_date"] = target, end
+                for o in plan["orders"]:
+                    amount = ws.order_revenue(o)
+                    status = o.get("pay_status") or ws.PAY_STATUSES[0]
+                    if amount <= 0 or status == "opłacone":
+                        continue
+                    open_total += amount
+                    due = None
+                    if o.get("unload_date") and o.get("pay_term_days"):
+                        due = date.fromisoformat(o["unload_date"]) + timedelta(days=int(o["pay_term_days"]))
+                    late = status == "przeterminowane" or (due is not None and due < today)
+                    item = {"route_id": r["id"], "vehicle_id": veh["id"], "vehicle": veh["name"], "code": r["code"], "order_id": o["id"],
+                            "client": o.get("client") or "", "amount": round(amount, 2), "due": due.isoformat() if due else None,
+                            "days": (today - due).days if due else None, "route_status": r["status"]}
+                    if late:
+                        overdue.append(item)
+                    elif due is not None and (due - today).days <= self.DUE_SOON_DAYS:
+                        soon.append(item)
+                    elif due is None:
+                        no_term += 1
+            vehicles.append(state)
+        active.sort(key=lambda x: x["end"] or "9999")
+        overdue.sort(key=lambda x: x["due"] or "")
+        soon.sort(key=lambda x: x["due"])
+        return {"today": today.isoformat(), "active": active, "vehicles": vehicles, "drafts": drafts,
+                "payments": {"overdue": overdue, "soon": soon, "overdue_total": round(sum(x["amount"] for x in overdue), 2),
+                             "soon_total": round(sum(x["amount"] for x in soon), 2), "open_total": round(open_total, 2), "no_term": no_term}}
 
     # ------------------------------------------------------------ mapa
     def map_data(self, ctx: WsCtx, vehicle: dict, vrow: dict, routes: list[dict] | None = None, route: dict | None = None) -> dict:

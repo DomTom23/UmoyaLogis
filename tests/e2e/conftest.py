@@ -145,6 +145,13 @@ def browser(pw):
     exe = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
     try:
         b = pw.chromium.launch(args=["--no-sandbox"], **({"executable_path": exe} if exe else {}))
+        new_context = b.new_context
+
+        def context_on_the_route_list(**kw):                 # testy zaczynają od listy tras; ekran startowy (pulpit) sprawdza test_dashboard_ui.py
+            ctx = new_context(**kw)
+            ctx.add_init_script("if (!sessionStorage.getItem('e2e_keep_start')) localStorage.setItem('ltl_start_dashboard', 'false')")
+            return ctx
+        b.new_context = context_on_the_route_list
     except Exception as e:                                   # brak zainstalowanej przeglądarki: python -m playwright install chromium
         pytest.skip(f"Chromium niedostępny: {e}")
     yield b
