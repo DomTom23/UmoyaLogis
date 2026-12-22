@@ -197,29 +197,3 @@ def build_owned_orders(rows: Iterable[dict], geocode: Callable[[str, str], tuple
             "price_kind": "własny", "price_note": "posiadane zlecenie (wpisane ręcznie)", "exclusion": "",
         })
     return pd.DataFrame(own), notes
-
-
-# ---- tabele edytorów punktów (Streamlit): stałe typy kolumn, pusta tabela albo odtworzona z zapisanych wierszy
-POINT_COLS = {"Kraj": str, "Kod pocztowy": str, "Opis": str, "Ładunek LDM": float, "Ładunek (t)": float, "Cena (EUR)": float, "Data odbioru": "date",
-           "Zrzut: kraj": str, "Zrzut: kod": str, "Zrzut: opis": str}
-OWNED_ORDER_COLS = {"Zleceniodawca": str, "Kraj zał.": str, "Kod zał.": str, "Miejscowość zał.": str, "Kraj rozł.": str, "Kod rozł.": str, "Miejscowość rozł.": str,
-              "LDM": float, "Waga (t)": float, "Cena (EUR)": float, "Data zał.": "date", "Data rozł.": "date"}
-
-
-def editor_frame(cols: dict, records=None) -> pd.DataFrame:
-    """Tabela edytora o stałych typach kolumn (pusta albo z zapisanych wierszy)."""
-    df = pd.DataFrame(records or [], columns=list(cols))
-    for c, t in cols.items():
-        if t == "date":
-            df[c] = pd.to_datetime(df[c], errors="coerce")
-        elif t is float:
-            df[c] = pd.to_numeric(df[c], errors="coerce").astype(float)
-        else:
-            df[c] = df[c].where(df[c].notna(), "").astype(str) if len(df) else pd.Series(dtype=str)
-    return df
-
-
-def editor_records(df) -> list:
-    if df is None or len(df) == 0:
-        return []
-    return json.loads(df.to_json(orient="records", date_format="iso", force_ascii=False))

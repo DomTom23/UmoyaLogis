@@ -47,7 +47,7 @@ export interface SessionInfo {
 }
 export interface RegistrationSettings { mode: RegistrationMode; code_set: boolean; pending_count: number }
 export interface Config {
-  formats: string[]; format: string; calculator_url: string; user: Account | null; pay_statuses: string[]; pay_terms: number[]; paid_kinds: string[]; drivers: string[];
+  formats: string[]; format: string; user: Account | null; pay_statuses: string[]; pay_terms: number[]; paid_kinds: string[]; drivers: string[];
   settings: { fuel_price_eur: number; fuel_l_per_100km: number; day_cost_eur: number; toll_eur_per_km: number;
               avg_speed_kmh: number; provider: string };
 }

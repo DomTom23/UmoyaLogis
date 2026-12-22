@@ -370,9 +370,6 @@ export default function App() {
   const drawerBase = [...routes, ...doneRoutes].find((r) => r.route_id === drawerRoute);
   const drawer = drawerBase && drawerVariant !== null && drawerVariant !== drawerBase.variant_id
     ? (variantSheets[drawerBase.route_id] ?? []).find((v) => v.variant_id === drawerVariant) ?? drawerBase : drawerBase;          // wiersz wariantu: szuflada tego wariantu
-  // Symulator to osobna aplikacja (Streamlit, port 8501 - ten sam serwer); format ustawień przekazujemy w adresie
-  const calcBase = config.data?.calculator_url || `${location.protocol}//${location.hostname}:8501`;
-  const calcUrl = `${calcBase.replace(/\/$/, "")}/?stary=1&f=${encodeURIComponent(effFmt || "")}`;      // stary Symulator (Streamlit) tylko świadomie: bez ?stary=1 pokazuje przejście do nowego
 
   /** „Optymalizuj trasę”: serwer proponuje najlepszą kolejność punktów, my zapisujemy ją z kontrolą wersji i z „Cofnij”. */
   const optimizeRoute = async (r: RouteSheet) => {
@@ -522,7 +519,7 @@ export default function App() {
 
       {mode === "sim" ? (
         <Suspense fallback={<main className="page"><Loading /></main>}>
-          <ErrorBoundary><SimApp fmt={effFmt} toast={toast} onFormatChange={setFmt} streamlitUrl={calcUrl} onCalculator={() => goMode("calc")} /></ErrorBoundary>
+          <ErrorBoundary><SimApp fmt={effFmt} toast={toast} onFormatChange={setFmt} onCalculator={() => goMode("calc")} /></ErrorBoundary>
         </Suspense>
       ) : (
       <main className="page">

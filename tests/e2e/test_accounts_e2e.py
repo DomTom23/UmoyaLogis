@@ -1,17 +1,12 @@
-"""Konta i wspólne logowanie: zakładanie administratora, logowanie w Streamlicie i w React tym samym ciasteczkiem, wylogowanie."""
+"""Konta i logowanie: zakładanie administratora, wylogowanie i logowanie, dyspozytor i plany osobiste z konta, rejestracja kont przez użytkowników."""
 from tests.e2e.conftest import poll
 
 
-def test_setup_admin_login_shared_between_streamlit_and_react(make_stack, browser):
-    s = make_stack(streamlit=True, password="serwer-1")
+def test_setup_admin_then_logout_and_login(make_stack, browser):
+    s = make_stack(password="serwer-1")
     ctx = browser.new_context(viewport={"width": 1500, "height": 1000})
     p = ctx.new_page()
-    p.goto(s.st_url)
-    p.get_by_role("link", name="Utwórz konto administratora").wait_for(timeout=60000)
-    with p.expect_popup() as pop:
-        p.get_by_role("link", name="Utwórz konto administratora").click()
-    p = pop.value
-    p.wait_for_url("**/login**")
+    p.goto(s.api_url + "/login")
     p.get_by_label("Hasło serwera", exact=False).fill("zle-haslo")
     p.get_by_label("Login", exact=False).fill("andrzej")
     p.get_by_label("Imię i nazwisko", exact=False).fill("Andrzej Oleksy")
@@ -21,23 +16,14 @@ def test_setup_admin_login_shared_between_streamlit_and_react(make_stack, browse
     p.wait_for_selector("text=Nieprawidłowe hasło serwera")
     p.get_by_label("Hasło serwera", exact=False).fill("serwer-1")
     p.get_by_role("button", name="Utwórz konto").click()
-    p.wait_for_url(s.st_url + "/**", timeout=60000)                          # po założeniu konta powrót do Symulatora, od razu zalogowany
-    p.wait_for_selector("text=Zalogowano: Andrzej Oleksy", timeout=60000)
-    r = ctx.new_page()                                                       # to samo ciasteczko w React
-    r.goto(s.api_url + "/")
-    r.wait_for_selector("text=Andrzej Oleksy")
-    r.get_by_title("Konto").click()
-    r.get_by_role("button", name="Wyloguj").click()
-    r.wait_for_selector("input[placeholder=Login]")
-    p.goto(s.st_url)                                                         # wylogowanie w React wylogowuje też Symulator
-    p.get_by_role("link", name="Zaloguj się").wait_for(timeout=60000)
-    with p.expect_popup() as pop:
-        p.get_by_role("link", name="Zaloguj się").click()
-    q = pop.value
-    q.get_by_placeholder("Login").fill("ANDRZEJ")
-    q.get_by_placeholder("Hasło").fill("haslo1234")
-    q.get_by_role("button", name="Zaloguj").click()
-    q.wait_for_url(s.st_url + "/**", timeout=60000)
+    p.wait_for_selector("text=Andrzej Oleksy", timeout=60000)                  # po założeniu konta od razu zalogowany
+    p.get_by_title("Konto").click()
+    p.get_by_role("button", name="Wyloguj").click()
+    p.wait_for_selector("input[placeholder=Login]")
+    p.get_by_placeholder("Login").fill("ANDRZEJ")                              # login bez rozróżniania wielkości liter
+    p.get_by_placeholder("Hasło").fill("haslo1234")
+    p.get_by_role("button", name="Zaloguj").click()
+    p.wait_for_selector("text=Andrzej Oleksy", timeout=60000)
     ctx.close()
 
 

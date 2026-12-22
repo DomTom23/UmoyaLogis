@@ -394,7 +394,7 @@ def config(fmt: str | None = None, user: dict | None = Depends(auth)):
     return {"formats": svc.formats(), "format": c.fmt, "pay_statuses": list(ws.PAY_STATUSES), "pay_terms": list(ws.PAY_TERMS),
             "drivers": [d["name"] for d in svc.store.list_drivers()],
             "paid_kinds": ["Prom", "Pociąg", "Tunel", "Inny"],
-            "calculator_url": os.environ.get("CALCULATOR_URL", ""), "user": user,
+            "user": user,
             "settings": {"fuel_price_eur": c.cost.fuel_price_eur, "fuel_l_per_100km": c.cost.fuel_l_per_100km,
                          "day_cost_eur": c.cost.day_cost_eur, "toll_eur_per_km": c.cost.toll_eur_per_km,
                          "avg_speed_kmh": c.cost.avg_speed_kmh, "provider": c.rcfg.provider}}
