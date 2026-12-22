@@ -10,6 +10,7 @@ import { useTableCtx } from "./ctx";
 import { fmtDec1, fmtInt, fmtMoney, heavyTitle, initials, plural, splitPlace } from "./format";
 import type { TRow } from "./rows";
 import type { Cell } from "./types";
+import { CheckBadges, checksOf } from "./checks";
 
 export function PlaceChip({ value }: { value: Cell }) {
   const { cc, name } = splitPlace(value);
@@ -272,12 +273,14 @@ function CodeCell({ row }: { row: TRow }) {
   const ctx = useTableCtx();
   const code = displayText(row.cells["Nr trasy/zlecenia"]);
   if (row.kind === "order") {
+    const marks = checksOf(row.route.children.find((x) => x.order_id === row.orderId));
     return (
       <div className="code-child">
         <span className="dot" style={{ background: DOTS[(row.index ?? 0) % DOTS.length] }} />
         <div>
           <a className="link" onClick={() => ctx.onOpenRoute(row)}><Breakable text={code} /></a>
           <div className="small muted">z oferty {row.orderId}</div>
+          <CheckBadges items={marks} />
         </div>
       </div>
     );
@@ -303,6 +306,7 @@ function CodeCell({ row }: { row: TRow }) {
       <a className="link strong" onClick={() => ctx.onOpenRoute(row)}><Breakable text={code} /></a>
       {r.problems.length > 0 && row.status !== "done" && (
         <span className="row-warn" role="img" aria-label={`Ostrzeżenia trasy ${r.code}: ${r.problems.join(" ")}`} title={r.problems.join("\n")}><AlertTriangle size={13} /></span>)}
+      {r.over_std ? <CheckBadges items={[{ code: "over_std", why: r.over_std }]} /> : null}
       <div className="route-sub">
         {row.status === "draft"
           ? <span className="small muted" title="Warianty rozwiniesz strzałką - tam zmienisz nazwy i porównasz warianty">{n} {plural(n, "wariant", "warianty", "wariantów")}</span>

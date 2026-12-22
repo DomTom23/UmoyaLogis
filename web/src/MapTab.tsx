@@ -7,6 +7,7 @@ import "leaflet/dist/leaflet.css";
 import { api } from "./api";
 import { fmtHM, fmtInt, fmtMoney, fmtWhen } from "./format";
 import type { MapData, MapLeg, MapStop, RouteSheet } from "./types";
+import { CHECKS } from "./checks";
 
 const COLOR = "#2563eb", EMPTY = "#64748b", SEL = "#f59e0b";
 const KIND: Record<string, string> = { L: "Załadunek", U: "Rozładunek", S: "Start pojazdu", W: "Punkt dodatkowy", R: "Powrót" };
@@ -92,6 +93,7 @@ export function MapTab({ routes, fmt, selectedId, onSelect, onEdit }: {
   const legTitle = (l: MapLeg) => `${stepName(l.from_step)} → ${stepName(l.to_step)}: ${l.from} → ${l.to} · ${dec(l.km)} km · ${fmtHM(l.h)}`;
   const warnings: string[] = [];
   if (r?.problems?.length) warnings.push(...r.problems);
+  if (tot?.over_std) warnings.push(`${CHECKS.over_std.name}: na naczepie maks. ${tot.over_std}. ${CHECKS.over_std.advice}`);
   if (r?.schedule && !r.schedule.feasible) warnings.push(`Harmonogram nie mieści się w oknach czasowych (największe spóźnienie ${dec(r.schedule.max_late_h)} h).`);
   return (
     <div className="card map-card">

@@ -123,6 +123,13 @@ def date_range(rec):
     return (min(lo, hi), max(lo, hi))
 
 
+def window_gap_days(a, b) -> int:
+    """Ile dni dzieli dwa okna załadunku (wyniki ``date_range``): 0, gdy na siebie zachodzą; brak daty po którejś stronie = 0."""
+    if a is None or b is None:
+        return 0
+    return max(0, (b[0] - a[1]).days, (a[0] - b[1]).days)
+
+
 def dates_ok(a, b, p: "DupParams" = DupParams()) -> bool:
     """Czy daty załadunku się nie wykluczają: równe dni albo - przy ``date_windows`` - zachodzące na siebie okna; brak daty = zgodne."""
     if not p.date_windows:

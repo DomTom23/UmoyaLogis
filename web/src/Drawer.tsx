@@ -6,6 +6,7 @@ import { PaidEditor } from "./PaidEditor";
 import { StopsPanel, type StopActions } from "./StopsPanel";
 import { fmtDec1, fmtInt, fmtMoney } from "./format";
 import { STATUS_NAMES, type Config, type PaidSection, type RouteSheet, type Scope } from "./types";
+import { CHECKS } from "./checks";
 
 export interface DrawerActions extends StopActions {
   onSavePaid: (sections: PaidSection[]) => void;
@@ -58,6 +59,7 @@ export function RouteDrawer({ route, config, fmt, scope, canPersonal, actions, o
         {tab === "summary" && (
           <>
             {route.problems.map((p, i) => <div key={i} className="alert warn">{p}</div>)}
+            {route.over_std && <div className="alert warn check-alert">⚠ <b>{CHECKS.over_std.name}:</b> na naczepie maks. {route.over_std}. {CHECKS.over_std.advice}</div>}
             {!frozen && !!route.unlocated?.length && <UnlocatedForm codes={route.unlocated} onSaved={actions.onLocated} />}
             {!route.evaluated && <div className="alert info">Trasy nie da się jeszcze policzyć (za mało punktów albo brak współrzędnych) - w tabeli są tylko dane ze zleceń.</div>}
             {c && (

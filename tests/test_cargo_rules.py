@@ -434,3 +434,20 @@ def test_checked_or_fixed_order_wins_the_duplicate_against_the_timocom_offer():
     df2 = clean_edited(_frame(rows2)).assign(prefer=[False, True])
     out2, use2, _ = run(df2)
     assert use2.tolist() == [True, False] and "duplikat T0" in out2.loc[1, "exclusion"]
+
+
+def test_over_standard_trailer_and_extra_points_reasons():
+    from ltl.cargo import over_std_reason
+    from ltl.offer_text import extra_stops_mention
+    from ltl.quality import extra_points_reason
+    rules = CargoRules()
+    assert over_std_reason(13.6, 24.0, rules) == "" and over_std_reason(float("nan"), None, rules) == ""
+    assert over_std_reason(15.34, 20, rules) == "15,34 LDM (zwykła naczepa 13,6)"
+    assert over_std_reason(10, 25, rules) == "25 t (zwykła naczepa 24)"
+    for text in ("2 rozładunki", "Uwaga 2x załadunek", "dwa miejsca rozładunku", "dodatkowy punkt w Lyonie", "2 Entladestellen", "drugi załadunek", "multi drop"):
+        assert extra_stops_mention(text), text
+    for text in ("", "załadunek 22.12 i rozładunek 23.12", "24 t rozładunek bokiem", "1 załadunek", "dostawa 2 palet"):
+        assert not extra_stops_mention(text), text
+    assert extra_points_reason(892, 490) == "w ofercie 892 km, z kodów ok. 490 km"
+    assert extra_points_reason(130, 40) == ""                 # krótka trasa: mała różnica to szum
+    assert extra_points_reason(1100, 1000) == "" and extra_points_reason(None, 500) == "" and extra_points_reason(900, None) == ""

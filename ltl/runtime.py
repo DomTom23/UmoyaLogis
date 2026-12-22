@@ -8,7 +8,7 @@ import os
 from dataclasses import dataclass
 from typing import Mapping
 
-from .cargo import MIN_T_PER_LDM, CargoRules
+from .cargo import MIN_T_PER_LDM, CargoRules, STD_LDM, STD_T
 from .costs import CostParams, weekly_rest_days
 from .pricing import ShortRule
 from .routing import VALHALLA_URL, RouteOptions, TruckProfile
@@ -69,7 +69,8 @@ def cargo_rules(s: Mapping) -> CargoRules:
     """Przelicznik t/LDM, próg zaznaczania ciężkich ofert i limity zestawu z ustawień (wspólnych dla wszystkich formatów)."""
     tpl = float(s["s_tpl"])
     return CargoRules(t_per_ldm=tpl if tpl >= MIN_T_PER_LDM else 0.0, warn_t_per_ldm=float(s["s_tplwarn"]),
-                      max_ldm=float(s["s_maxldm"]), max_weight_t=float(s["s_maxt"]), fix_swapped=bool(s.get("s_swapfix", True)))
+                      max_ldm=float(s["s_maxldm"]), max_weight_t=float(s["s_maxt"]), fix_swapped=bool(s.get("s_swapfix", True)),
+                      std_ldm=float(s.get("s_stdldm", STD_LDM)), std_weight_t=float(s.get("s_stdt", STD_T)))
 
 
 def schedule_params(s: Mapping, cost: CostParams, start_at=None) -> ScheduleParams:

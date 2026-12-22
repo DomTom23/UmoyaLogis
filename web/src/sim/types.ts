@@ -1,3 +1,4 @@
+import type { Check } from "../checks";
 /** Typy Symulatora (odpowiedzi `/api/sim/*`). */
 export type FieldWhen = { key: string; truthy?: boolean; equals?: string | number } | null;
 export interface SimField {
@@ -25,6 +26,7 @@ export interface SimOrder {
   distance_est_km?: number | null; profit_single_eur?: number | null; geo_precise?: boolean;
   // ciężka oferta (więcej ton na 1 LDM niż norma z ustawień) jest tylko zaznaczana; LDM przeliczone z wagi ma w ``ldm_orig`` wartość z oferty
   heavy?: boolean; t_per_ldm?: number | null; ldm_orig?: number | null;
+  oversize?: string; over_std?: string; extra_points?: string;                                             // do sprawdzenia przez spedytora (patrz checks.tsx)
   // kontrola jakości danych: waga i LDM zamienione miejscami (poprawione) oraz rozładunek przed załadunkiem (data pomijana w oknach) - oferta zostaje, tylko zaznaczona
   swapped?: boolean; date_issue?: boolean; quality_note?: string;
   dup_also?: string;                       // ta sama oferta na drugiej giełdzie (wykluczone duplikaty: „Trans.eu T45”) - przy ofercie, która została
@@ -54,11 +56,13 @@ export interface SimVariant {
   ldm: number; weight_t: number; eur_per_km: number; schedule: string; feasible: boolean; end: string; crossings: string;
   stops: SimStop[]; fuel?: number | null; tolls?: number | null; labor?: number | null;
   estimated?: { id: string; price: number; rule: string; note: string }[]; estimated_revenue?: number;      // ceny szacunkowe wliczone w przychód wariantu
+  checks?: Check[];                                                                                         // co spedytor ma sprawdzić w wariancie
   profit_firm?: number | null;                                                                              // zysk bez przychodu z cen szacunkowych (null: wariant nie ma szacunków)
   manual?: boolean;                                                                                         // skład wariantu zmieniony ręcznie (✏️): zostaje w rankingu także poza top N i gdy jest stratny
 }
 export interface Ranking {
   variants: SimVariant[]; more?: SimVariant[]; estimated: boolean; truncated: boolean; all_loss: boolean;       // more: reszta sprawdzonych na drogach (tylko do podglądu „bez szacunków”)
+  empty_run?: { cost: number; km: number; days: number } | null;                                              // trasa z powrotem: koszt pustego przejazdu (punkt odniesienia)
   n_hidden?: number; checked?: number; stats?: { evaluated?: number; candidates?: number; eligible?: number };
 }
 export interface SearchResult {
@@ -112,7 +116,7 @@ export interface FromCalculator {
 export interface Crossing { kind: string; name: string; leg: number; icon: string; label: string }
 export interface DetailKpis {
   profit: number; revenue: number; total: number; loaded_km: number; empty_km: number; total_km: number; days: number; drive_h: number;
-  fuel: number; tolls: number; labor: number; fees: number; idle_cost: number; idle_days: number; peak_ldm: number; peak_weight_t: number;
+  fuel: number; tolls: number; labor: number; fees: number; idle_cost: number; idle_days: number; route_days: number; peak_ldm: number; peak_weight_t: number;
   day_cost: number; handling_h: number; profit_per_day: number; eur_per_km: number;
 }
 /** Szczegóły wybranego wariantu: trasa (z punktami pośrednimi), koszty, harmonogram, przeprawy i tabele. */
@@ -124,6 +128,7 @@ export interface VariantDetail {
   late: string[]; crossings: Crossing[]; fees: { channel: number; alpine: number };
   estimated_in: string[]; estimated_revenue: number;
   steps: Record<string, string | number | null>[]; steps_meta?: { kind: SimStop["kind"]; order_id: string }[]; orders_table: Record<string, string | number | null>[]; flags: Record<string, string[]>; mandatory: string[];
+  checks?: Check[];
 }
 export interface SavedRanking { name: string; n_rows: number; created_at: string; updated_at: string; note: string }
 export interface PostalCheck {
@@ -136,6 +141,7 @@ export interface HistoryRow {
   id: number; uid: string; edited_at?: string | null; first_seen_at: string; last_seen_at: string; seen_count: number; client: string; start_country: string; start_postal: string;
   start_city: string; end_country: string; end_postal: string; end_city: string; load_date: string | null; unload_date: string | null; weight_t: number | null; ldm: number | null;
   distance_km: number | null; price_eur: number | null; realized_price_eur: number | null; outcome: string; note: string;
+  source?: string; load_type?: string; vehicles?: string; body?: string; extras?: string; description?: string; load_from?: string | null; load_to?: string | null; unload_from?: string | null; unload_to?: string | null;
 }
 export interface HistoryResult {
   token: string; total: number; rows: HistoryRow[]; outcomes: string[]; clients: string[]; from_countries: string[]; to_countries: string[];

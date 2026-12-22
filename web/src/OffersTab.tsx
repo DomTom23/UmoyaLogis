@@ -8,6 +8,7 @@ import { dragHandle, getDrag, setDrag, useDrag } from "./dnd";
 import { fmtDec1, fmtInt, heavyTitle, plural } from "./format";
 import { PlaceEditor } from "./PlaceEditor";
 import type { PoolOrder, RouteSheet } from "./types";
+import { CheckNotes } from "./checks";
 
 type SortKey = "id" | "client" | "from" | "to" | "load" | "ldm" | "weight" | "price" | "km" | "ekm";
 interface Filters {
@@ -204,7 +205,7 @@ export function OffersTab({ routes, fmt, busy, onAdd, notify }: {
                       title="Przeciągnij na trasę po prawej, aby dodać zlecenie (zaznaczone: wszystkie zaznaczone)" aria-label={`Przeciągnij zlecenie ${o.id}`}><GripVertical size={14} /></span>}</td>
                     <td><input type="checkbox" className="check" disabled={!!used} checked={picked.has(o.id)}
                                onChange={() => { const n = new Set(picked); n.has(o.id) ? n.delete(o.id) : n.add(o.id); setPicked(n); }} /></td>
-                    <td className="strong">{o.id}</td>
+                    <td className="strong">{o.id}<CheckNotes o={o} /></td>
                     <td>{used ? (o.client || "—") : <Editable label={`Zleceniodawca, zlecenie ${o.id}`} display={o.client || "—"} raw={o.client ?? ""} type="text" onCommit={(v) => void edit(o, { client: v })} />}</td>
                     <td>{(() => {
                       const chip = <><span className="cc">{o.start_country}</span> {o.start_postal} <span className="muted">{o.start_city}</span></>;

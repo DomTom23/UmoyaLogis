@@ -21,6 +21,7 @@ from typing import Optional
 
 import pandas as pd
 
+from .offer_text import ldm_from_dimensions
 from .cargo import MAX_LDM, MAX_T, T_PER_LDM, TOO_BIG
 
 FULL_TRUCK_LDM = 13.6        # pełna naczepa: tyle zakładamy, gdy oferta nie podaje ani wagi, ani LDM
@@ -504,26 +505,6 @@ def _parse_card_weight_line(o: RawOrder, line: str) -> bool:
             body.append(tok.lower())
     o.body = ", ".join(body)
     return True
-
-
-_DIMS_RE = re.compile(
-    r"(?P<n>\d{1,3})\s*(?:x|×|pal\w*|pall?et\w*|colli|szt\.?)\s*:?\s*"
-    r"(?P<a>\d+(?:[.,]\d+)?)\s*[x*×X]\s*(?P<b>\d+(?:[.,]\d+)?)(?:\s*[x*×X]\s*\d+(?:[.,]\d+)?)?", re.I)
-
-
-def ldm_from_dimensions(text: str) -> Optional[float]:
-    """LDM z opisu typu '4 pal : 120*80*143', '7 pal 80*120 + 4 pal 100*120', '2 x 150x150x80': suma
-    powierzchni podłogi (n × długość × szerokość) / 2,4 m szerokości naczepy. Wymiary > 10 to cm, inaczej m."""
-    total = 0.0
-    for m in _DIMS_RE.finditer(text):
-        n, a, b = int(m["n"]), parse_number(m["a"]), parse_number(m["b"])
-        if not n or a is None or b is None:
-            continue
-        a, b = (a / 100, b / 100) if max(a, b) > 10 else (a, b)
-        if not (0.2 <= a <= 13.6 and 0.2 <= b <= 3.0 or 0.2 <= b <= 13.6 and 0.2 <= a <= 3.0):
-            continue                                         # wymiary niepodobne do ładunku (np. "3 x 400 x 120 kg")
-        total += n * a * b / 2.4
-    return round(total, 2) if total > 0 else None
 
 
 def _finish_card(o: RawOrder) -> None:

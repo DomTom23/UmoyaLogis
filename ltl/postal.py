@@ -185,7 +185,10 @@ def parse_geonames(text: str, country: str = "") -> list[Row]:
             lat, lon = float(p[9]), float(p[10])
         except ValueError:
             continue
-        rows.append(Row((p[0] or country).strip().upper(), p[1].strip(), p[2].strip(), lat, lon))
+        cc, code = (p[0] or country).strip().upper(), p[1].strip()
+        if cc == "LU":                            # GeoNames zapisuje Luksemburg jako „L-1111”; aplikacja i kody kontrolne szukają „1111”
+            code = re.sub(r"^L[\s\-]+", "", code.upper())
+        rows.append(Row(cc, code, p[2].strip(), lat, lon))
     return rows
 
 

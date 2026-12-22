@@ -28,6 +28,8 @@ T_PER_LDM = 1.75                  # 1 LDM = 1,75 t
 HEAVY_T_PER_LDM = 1.5             # powyżej tylu ton na 1 LDM oferta jest zaznaczana jako ciężka
 MAX_LDM = 15.6                    # limit zestawu: metry ładowne
 MAX_T = 26.0                      # limit zestawu: tony
+STD_LDM = 13.6                    # zwykła naczepa: więcej (do limitu zestawu) liczymy, ale z informacją
+STD_T = 24.0
 TOO_BIG = "Za duże dla naczepy"   # status oferty ponad limit zestawu
 EPS = 1e-9
 TOLERANCE = 0.02                  # rozbieżność wagi z LDM do 2% uznajemy za zgodną (pełna naczepa 24 t / 13,6 LDM to 1,76 t/LDM i zostaje bez zmian)
@@ -47,10 +49,22 @@ class CargoRules:
     max_ldm: float = MAX_LDM
     max_weight_t: float = MAX_T
     fix_swapped: bool = True          # zamieniaj miejscami wagę i LDM, gdy LDM jest ponad limit, a waga mieści się w limicie LDM
+    std_ldm: float = STD_LDM          # zwykła naczepa; ładunek między nią a limitem zestawu jest tylko oznaczony (``over_std_reason``)
+    std_weight_t: float = STD_T
 
 
 def _g(x: float) -> str:
     return f"{x:g}".replace(".", ",")
+
+
+def over_std_reason(ldm, weight_t, rules: "CargoRules | None" = None) -> str:
+    """Czym ładunek (zlecenie albo suma na naczepie) przekracza zwykłą naczepę, np. „15,34 LDM (zwykła naczepa 13,6)”; pusty tekst = mieści się."""
+    rules = rules or CargoRules()
+    parts = []
+    for value, std, unit in ((ldm, rules.std_ldm, "LDM"), (weight_t, rules.std_weight_t, "t")):
+        if value is not None and pd.notna(value) and float(value) > std + 0.005:
+            parts.append(f"{_g(round(float(value), 2))} {unit} (zwykła naczepa {_g(std)})")
+    return ", ".join(parts)
 
 
 def ldm_from_weight(weight_t: float, t_per_ldm: float = T_PER_LDM) -> float:
