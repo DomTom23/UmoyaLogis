@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import L from "leaflet";
 import { MapContainer, Marker, Pane, Polyline, TileLayer, Tooltip, useMap } from "react-leaflet";
-import { CtrlWheelZoom } from "../CtrlWheelZoom";
+import { CtrlWheelZoom, ZOOM_OPTS } from "../CtrlWheelZoom";
 import "leaflet/dist/leaflet.css";
 import { DragVia, viaIcon, type ViaEvent } from "../viaDrag";
 import { fmtInt } from "../format";
@@ -80,7 +80,7 @@ export function SimMap({ data, ghosts = [], vias = [], onVia, onGhost, busy = fa
           <div><span className="lg-via" />punkt pośredni <span className="lg-bar" />trasa <span className="lg-bar dash" />linia prosta</div>
           {ghosts.length > 0 && <div><span className="lg-bar ghost" />pozostałe warianty (#)</div>}
         </div>
-        <MapContainer center={[50, 10]} zoom={5} className="map sim-map" scrollWheelZoom zoomAnimation={false} fadeAnimation={false} markerZoomAnimation={false}>
+        <MapContainer center={[50, 10]} zoom={5} className="map sim-map" scrollWheelZoom {...ZOOM_OPTS} zoomAnimation={false} fadeAnimation={false} markerZoomAnimation={false}>
           <CtrlWheelZoom />
           <TileLayer attribution="&copy; OpenStreetMap" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
           {/* pozostałe warianty pod wybraną trasą: najpierw wszystkie obrysy, potem wszystkie linie - jedna linia nie zakrywa drugiej */}

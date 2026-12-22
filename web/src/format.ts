@@ -29,3 +29,19 @@ export const heavyTitle = (weight: number | null | undefined, ldm: number | null
   return ldmOrig != null && Math.abs(ldmOrig - ldm) > 1e-9
     ? `${base} LDM przeliczone z wagi: ${String(ldmOrig).replace(".", ",")} → ${String(ldm).replace(".", ",")} (${String(weight).replace(".", ",")} t ÷ 1,75 t/LDM).` : base;
 };
+
+/** Czas w godzinach jako „5 h 20 min” (krótsze niż godzina: „40 min”). */
+export function fmtHM(h: number): string {
+  const m = Math.round(h * 60);
+  const hh = Math.floor(m / 60), mm = m % 60;
+  return hh ? `${hh} h${mm ? ` ${mm} min` : ""}` : `${mm} min`;
+}
+const DAYS = ["nd", "pn", "wt", "śr", "cz", "pt", "sb"];
+/** „pn 12.01 08:30” z daty ISO (bez strefy: czas lokalny trasy). */
+export function fmtWhen(iso?: string | null): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${DAYS[d.getDay()]} ${p(d.getDate())}.${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}

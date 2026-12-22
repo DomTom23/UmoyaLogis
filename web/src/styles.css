@@ -729,3 +729,33 @@ tr.st-fix > td:first-child { box-shadow: inset 3px 0 0 #4a78d6; }
 /* ---- kursy walut z NBP (ustawienia) ---- */
 .fx-status { display: grid; gap: 4px; margin: 2px 0 6px; justify-items: start; }
 .fx-status .btn-sm { margin-top: 2px; }
+
+/* MAPA KALKULATORA: mapa + czytelny panel obok (wskaźniki, odcinki, przystanki) */
+.map-layout { display: grid; grid-template-columns: minmax(0, 1fr) 420px; align-items: start; }
+.map-layout .map-col { min-width: 0; }
+.map-side { border-left: 1px solid var(--line); max-height: calc(100vh - 300px); min-height: 480px; overflow-y: auto; padding: 12px 14px 16px; background: #fbfcfe; }
+.map-side .ms-head { font-size: 15px; margin-bottom: 8px; }
+.mk-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+.mk { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mk-l { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
+.mk-v { font-size: 17px; line-height: 1.25; } .mk-s { font-size: 12px; color: var(--muted); }
+.mk.good .mk-v { color: var(--ok); } .mk.bad .mk-v { color: var(--bad); }
+.ms-cross { margin: 6px 0; }
+.ms-sec { margin-top: 14px; } .ms-sec h4 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #44506a; }
+.ms-tbl { width: 100%; border-collapse: collapse; font-size: 13px; background: #fff; border: 1px solid var(--line); border-radius: 8px; }
+.ms-tbl th { text-align: left; font-size: 11px; text-transform: uppercase; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.ms-tbl td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.ms-tbl .r { text-align: right; white-space: nowrap; } .ms-tbl tbody tr { cursor: pointer; } .ms-tbl tbody tr:hover { background: var(--blue-soft); }
+.ms-tbl tr.sel { background: #fff4d6; outline: 2px solid #f59e0b; outline-offset: -2px; } .ms-tbl tr.empty td:first-child { border-left: 3px solid #94a3b8; }
+.ms-tbl tfoot td { font-weight: 700; background: #f4f6fa; }
+.ms-tbl .seg b { display: inline-block; min-width: 18px; text-align: center; background: #e8eefb; border-radius: 4px; padding: 0 4px; }
+.ms-tbl .clip { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip { display: inline-block; margin-top: 2px; margin-right: 4px; padding: 0 7px; border-radius: 999px; background: #e2e8f0; color: #475569; font-size: 11px; } .chip.warn { background: #fef3c7; color: #92400e; }
+.ms-stops { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.ms-stops li { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; background: #fff; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.ms-stops li:hover { background: var(--blue-soft); } .ms-stops li.sel { background: #fff4d6; border-color: #f59e0b; }
+.ms-stops .pin { flex: none; margin-top: 1px; } .ms-stops .pin.S { background: #1f4e9c; }
+.pin.sel { outline: 3px solid #f59e0b; transform: scale(1.18); }
+.legend .lg-pin { width: 12px; height: 12px; border-radius: 50%; border: 1px solid #fff; box-shadow: 0 0 2px #0006; display: inline-block; margin-right: 6px; vertical-align: -2px; }
+.legend .lg-pin.L { background: #1a9850; } .legend .lg-pin.U { background: #d73027; } .legend .lg-pin.S { background: #1f4e9c; }
+@media (max-width: 1100px) { .map-layout { grid-template-columns: minmax(0, 1fr); } .map-side { border-left: 0; border-top: 1px solid var(--line); max-height: none; min-height: 0; } }

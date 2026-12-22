@@ -114,7 +114,7 @@ export const api = {
   addOrders: (id: number, version: number, orderIds: string[], manual: Record<string, unknown>[], fmt: string, scope: Scope,
               stops?: { kind: string; order_id: string }[], insert?: { order_id: string; load_at: number; unload_at: number },
               start?: { country: string; postal: string; city: string } | null, startAt?: string | null) =>
-    req<{ version: number }>("POST", `/api/variants/${id}/orders` + q({ scope }),
+    req<{ version: number; problems?: string[] }>("POST", `/api/variants/${id}/orders` + q({ scope }),
       { version, order_ids: orderIds, manual, format: fmt, stops: stops ?? [], insert: insert ?? null, start: start ?? null, start_at: start ? (startAt ?? null) : null }),
   parseOrderText: (text: string, fmt: string) =>
     req<{ orders: ParsedOffer[]; source: string }>("POST", "/api/orders/parse", { text, format: fmt || null }),

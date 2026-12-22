@@ -94,6 +94,9 @@ export default function App() {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), action ? 8000 : level === "ok" ? 3500 : 7000);
   }, []);
 
+  /** Po dodaniu zleceń serwer zwraca problemy planu (przeładowanie naczepy, brak LDM i wagi): pokazujemy je od razu, a nie dopiero w szufladzie trasy. */
+  const warnProblems = useCallback(<T extends { problems?: string[] }>(res: T): T => { if (res.problems?.length) toast("warn", `Uwaga: ${res.problems.join(" ")}`); return res; }, [toast]);
+
   const session = useQuery({ queryKey: ["session"], queryFn: api.session });
   const authed = session.data?.authenticated ?? false;
   const account = session.data?.user ?? null;                        // zalogowane konto (null w trybie otwartym)
@@ -218,7 +221,7 @@ export default function App() {
       run: async () => { for (const id of orderIds) setVer(variantId, (await api.removeOrder(variantId, id, verOf(variantId), scope)).version); qc.invalidateQueries({ queryKey: ["pool"] }); },
     });
     if (r) {
-      await mutate(r, (v) => api.addOrders(r.variant_id, v, orderIds, [], effFmt, scope), `${what} do ${r.code}.`, undoAdd(r.variant_id));
+      await mutate(r, async (v) => warnProblems(await api.addOrders(r.variant_id, v, orderIds, [], effFmt, scope)), `${what} do ${r.code}.`, undoAdd(r.variant_id));
       qc.invalidateQueries({ queryKey: ["pool"] });
       return null;
     }
@@ -226,10 +229,10 @@ export default function App() {
     await run(async () => {
       const created = await api.createRoute(vid!, scope);
       newId = created.route_id;
-      await api.addOrders(created.variant_id, 1, orderIds, [], effFmt, scope);
+      warnProblems(await api.addOrders(created.variant_id, 1, orderIds, [], effFmt, scope));
     }, `${what} do nowej trasy.`, { label: `utworzenie trasy z ${orderIds.length} zleceń`, run: async () => { await api.deleteRoute(newId!); qc.invalidateQueries({ queryKey: ["pool"] }); } });
     return newId;
-  }, [routes, mutate, run, effFmt, scope, vid, qc]);
+  }, [routes, mutate, run, effFmt, scope, vid, qc, warnProblems]);
 
   /** Przeniesienie zlecenia na inną trasę (przeciągnięcie wiersza): jedna atomowa zmiana obu tras. */
   const moveOrder = useCallback((p: Extract<DragPayload, { t: "order" }>, toRouteId: number) => {
@@ -639,7 +642,7 @@ export default function App() {
                 const created = await api.createRoute(vid!, scope);
                 t = { variantId: created.variant_id, version: 1 };
               }
-              await api.addOrders(t.variantId, t.version, orderIds, manual, effFmt, scope);
+              warnProblems(await api.addOrders(t.variantId, t.version, orderIds, manual, effFmt, scope));
             }, "Dodano zlecenia.");
           }} />
       )}

@@ -16,7 +16,7 @@ def test_calculator_map_shows_only_the_selected_route(make_stack, page):
     legs = lambda r: sum(1 for leg in s.api(f"/api/variants/{r['variant_id']}/map")["legs"] if len(leg) > 1)
     n0, n1 = legs(routes[0]), legs(routes[1])
     assert n0 != n1                                                        # trasy mają różną liczbę odcinków: widać, czy rysowana jest jedna, czy obie naraz
-    blue = lambda: page.locator(".leaflet-overlay-pane path[stroke='#2563eb']").count()
+    blue = lambda: page.locator(".leaflet-overlay-pane path[stroke='#2563eb'], .leaflet-overlay-pane path[stroke='#64748b']").count()      # niebieska = z ładunkiem, szara = bez
     page.get_by_role("button", name="Mapa").click()
     page.wait_for_selector(".leaflet-container")
     sel = page.get_by_label("Trasa na mapie")
@@ -124,3 +124,30 @@ def test_variant_goes_from_calculator_to_simulator_and_return_trip(make_stack, p
     set2 = s.api("/api/sim/settings")["import"]
     assert (set2["origin_country"], set2["origin_postal"]) == ("GB", "WR14 1JJ")                  # start tam, gdzie kończy się trasa (ostatni rozładunek)
     assert ws2["startManual"] is True and ws2["startAt"].startswith("2026-12")
+
+
+def test_calculator_map_side_panel_shows_numbered_pins_leg_lengths_and_times(make_stack, page):
+    """Mapa Kalkulatora: pinezki z numerami kroków (jak w Symulatorze), obok panel z długością i czasem trasy oraz każdego odcinka;
+    kliknięcie odcinka w panelu zaznacza go, kliknięcie pinezki zaznacza przystanek."""
+    s = make_stack()
+    page.goto(s.api_url + "/")
+    page.wait_for_selector("tr.row-route")
+    page.get_by_role("button", name="Mapa").click()
+    page.wait_for_selector(".map-side .mk-grid")
+    page.wait_for_selector(".map-card .pin")
+    pins = [t.strip() for t in page.locator(".map-card .leaflet-container .pin").all_inner_texts()]
+    assert "S" in pins or any(p.startswith("S") for p in pins)
+    assert "2" in pins or any("2" in p.split(",") for p in pins)
+    kpi = page.locator("[data-testid=map-kpi]").inner_text()
+    assert "km" in kpi and "ZAPEŁNIENIE" in kpi.upper() and "ZYSK" in kpi.upper()
+    assert " h" in kpi or " min" in kpi                                           # czas jazdy podany czytelnie
+    rows = page.locator("table[aria-label='Odcinki trasy'] tbody tr")
+    assert rows.count() == 4
+    first = rows.nth(1)
+    assert "→" in first.inner_text()
+    first.click()
+    page.wait_for_function("document.querySelectorAll('table[aria-label=\"Odcinki trasy\"] tr.sel').length === 1")
+    steps = page.locator("ol[aria-label='Przystanki trasy'] > li")
+    assert steps.count() == 5
+    steps.nth(2).click()
+    page.wait_for_function("document.querySelectorAll('ol[aria-label=\"Przystanki trasy\"] > li.sel').length === 1")
