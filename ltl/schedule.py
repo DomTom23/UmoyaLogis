@@ -30,6 +30,8 @@ EPOCH = datetime(2000, 1, 1)
 
 
 def to_h(dt) -> float:
+    if type(dt) is datetime and dt.tzinfo is None:          # najczęstszy przypadek (data wyjazdu w pętli optymalizatora): bez kosztownego pd.Timestamp
+        return (dt - EPOCH).total_seconds() / 3600.0
     return (pd.Timestamp(dt).to_pydatetime().replace(tzinfo=None) - EPOCH).total_seconds() / 3600.0
 
 

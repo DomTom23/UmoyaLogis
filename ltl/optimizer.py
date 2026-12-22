@@ -30,7 +30,7 @@ from .duplicates import date_range
 from .cargo import MAX_LDM, MAX_T
 from .costs import CostParams, profit
 from .geo import ROAD_FACTOR, haversine_km, road_distance_matrix
-from .schedule import ScheduleParams, StopSpec, simulate
+from .schedule import ScheduleParams, StopSpec, simulate, to_h
 
 
 @dataclass(frozen=True)
@@ -402,7 +402,7 @@ def find_best_combinations(
         pspec = [StopSpec("L" if p % 2 == 0 else "U", ids[p // 2],
                           (time_ctx.windows.get(ids[p // 2]) or {}).get("L" if p % 2 == 0 else "U"), hp.handling_h)
                  for p in range(2 * n)]
-    plan = _Planner(D, lats, lons, d0, origin, tuple(waypoints), time_ctx if time_on else None, pspec, end)
+    plan = _Planner(D, lats, lons, d0, origin, tuple(waypoints), time_ctx if time_on else None, pspec, end, Dl)
     ok_seq = plan.seq_feasible if time_on else None
     wp_h = cost.waypoint_stop_h * len(waypoints)
     ldates = list(df["load_date"])
@@ -606,9 +606,14 @@ class _Planner:
 
     Węzły: p >= 0 = punkt zlecenia (2i załadunek, 2i+1 rozładunek), -1 = start, -2-k = k-ty punkt dodatkowy."""
 
-    def __init__(self, D, lats, lons, d0, origin, waypoints, tctx=None, pspec=None, end=None):
+    def __init__(self, D, lats, lons, d0, origin, waypoints, tctx=None, pspec=None, end=None, Dl=None):
         self.D, self.d0, self.origin, self.wps, self.end = D, d0, origin, waypoints, end
         self.tctx, self.pspec = tctx, pspec
+        if tctx is not None:
+            self.Dl = D.tolist() if Dl is None else Dl
+            hp = tctx.params
+            self.t0 = -1e18 if hp.start_at is None else to_h(hp.start_at)        # start automatyczny: czas wyznacza pierwsze okno
+            self.speed, self.late_limit = hp.speed_kmh, hp.tolerance_h + 1e-6    # 1e-6 h zapasu na zaokrąglenia (symulacja dzieli odcinki na kawałki)
         self.trivial = origin is None and not waypoints and tctx is None and end is None
         self.dw = [haversine_km(w.lat, w.lon, lats, lons) * ROAD_FACTOR for w in waypoints]
         self.de = None if end is None else haversine_km(end.lat, end.lon, lats, lons) * ROAD_FACTOR       # od punktów zleceń do miejsca powrotu
@@ -640,14 +645,48 @@ class _Planner:
     def seq_length(self, seq):
         return sum(float(self.D[a, b]) for a, b in zip(seq, seq[1:]))
 
+    def surely_late(self, nodes) -> bool:
+        """Tani warunek konieczny przed pełną symulacją: True = trasa na pewno nie mieści się w oknach.
+
+        Liczy tylko jazdę, obsługę i czekanie na otwarcie okna - bez przerw i odpoczynków, które mogą czas wyłącznie wydłużyć (w obu modelach
+        czasu pracy). Jeśli nawet tak pojazd się spóźnia, ``simulate`` też odrzuci trasę; False niczego nie przesądza. Odrzuca większość kolejności
+        sprawdzanych przez optymalizator, a kosztuje ułamek symulacji."""
+        t, Dl, pspec, speed, limit = self.t0, self.Dl, self.pspec, self.speed, self.late_limit
+        prev = None
+        for n in nodes:
+            if n >= 0:
+                sp = pspec[n]
+                if prev is not None:
+                    t += (Dl[prev][n] if prev >= 0 else self.dist(prev, n)) / speed
+            else:
+                sp = self.spec(n, self.tctx.params)
+                if prev is not None:
+                    t += self.dist(prev, n) / speed
+            w = sp.window
+            if w is not None:
+                if t < w[0]:
+                    t = w[0]
+                elif t - w[1] > limit:
+                    return True
+            t += sp.service_h
+            prev = n
+        return False
+
+    def legs_and_specs(self, nodes) -> tuple:
+        """Godziny jazdy kolejnych odcinków i opisy przystanków - wejście dla ``schedule.simulate``."""
+        hp, Dl, pspec, speed = self.tctx.params, self.Dl, self.pspec, self.speed
+        specs = [pspec[n] if n >= 0 else self.spec(n, hp) for n in nodes]
+        legs = [(Dl[a][b] if a >= 0 and b >= 0 else self.dist(a, b)) / speed for a, b in zip(nodes, nodes[1:])]
+        return legs, specs
+
     def feasible(self, nodes) -> bool:
         """Czy trasa [start] + punkty + punkty dodatkowe mieści się w oknach czasowych (przy zadanych zasadach jazdy)."""
         if self.tctx is None:
             return True
-        hp = self.tctx.params
-        specs = [self.spec(n, hp) for n in nodes]
-        legs = [self.dist(a, b) / hp.speed_kmh for a, b in zip(nodes, nodes[1:])]
-        return simulate(legs, specs, hp, fast=True).feasible
+        if self.surely_late(nodes):
+            return False
+        legs, specs = self.legs_and_specs(nodes)
+        return simulate(legs, specs, self.tctx.params, fast=True).feasible
 
     def seq_feasible(self, seq) -> bool:
         return self.feasible(([-1] if self.origin else []) + list(seq))
@@ -687,10 +726,8 @@ class _Planner:
         dist = sum(self.dist(a, b) for a, b in zip(nodes, nodes[1:]))
         if self.tctx is None:
             return dist, 0.0
-        hp = self.tctx.params
-        specs = [self.spec(n, hp) for n in nodes]
-        legs = [self.dist(a, b) / hp.speed_kmh for a, b in zip(nodes, nodes[1:])]
-        return dist, simulate(legs, specs, hp, fast=True).total_h
+        legs, specs = self.legs_and_specs(nodes)
+        return dist, simulate(legs, specs, self.tctx.params, fast=True).total_h
 
 
 def _build_variant(df, D, single, res, cost: CostParams, ldm=None, wt=None, plan=None, wp_h=0.0) -> Variant:
