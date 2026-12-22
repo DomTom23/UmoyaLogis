@@ -16,6 +16,7 @@ export interface RouteSheet {
   driver: string;                           // kierowca trasy (lista rozwijana w tabeli; pusty = nie wybrano)
   variants_hidden: number;                  // trasa w trakcie / zakończona pokazuje jeden wariant; tyle innych jest schowanych (wrócą po cofnięciu do roboczych)
   variant_id: number; label: string; version: number; updated_by: string; updated_at: string; note: string;
+  unlocated?: { country: string; postal: string }[];       // kody, których nie znaleziono: punkty liczone ze środka kraju
   start_at: string | null; row: Row; children: Child[]; evaluated: boolean; why: string; problems: string[];
   route_info: { km: number; hours: number; provider: string; real: boolean; error: string; straight_legs: number[]; notes?: string[] } | null;
   cost: Record<string, number | null> | null;
@@ -46,7 +47,7 @@ export interface SessionInfo {
 }
 export interface RegistrationSettings { mode: RegistrationMode; code_set: boolean; pending_count: number }
 export interface Config {
-  formats: string[]; format: string; calculator_url: string; user: Account | null; pay_statuses: string[]; pay_terms: number[]; paid_kinds: string[]; drivers: string[];
+  formats: string[]; format: string; user: Account | null; pay_statuses: string[]; pay_terms: number[]; paid_kinds: string[]; drivers: string[];
   settings: { fuel_price_eur: number; fuel_l_per_100km: number; day_cost_eur: number; toll_eur_per_km: number;
               avg_speed_kmh: number; provider: string };
 }
@@ -87,6 +88,16 @@ export interface MapData {
   stops: MapStop[];
   legs: [number, number][][]; vias: { id: number; leg: number; lat: number; lon: number }[]; straight_legs?: number[]; error?: string; notes?: string[]; why: string;
   leg_info?: MapLeg[]; totals?: MapTotals; crossings?: { kind: string; name: string }[];
+}
+export interface DuePayment {
+  route_id: number; vehicle_id: number; vehicle: string; code: string; order_id: string; client: string; amount: number; due: string | null; days: number | null; route_status: string;
+}
+/** Dane ekranu startowego (``GET /api/dashboard``). */
+export interface DashboardData {
+  today: string; drafts: number;
+  active: { route_id: number; vehicle_id: number; vehicle: string; code: string; driver: string; from: string; to: string; start: string | null; end: string | null; n_orders: number; revenue: number; late: boolean }[];
+  vehicles: { id: number; name: string; busy: boolean; last_place: string; last_date: string | null; next_code: string; next_start: string | null; base: string }[];
+  payments: { overdue: DuePayment[]; soon: DuePayment[]; overdue_total: number; soon_total: number; open_total: number; no_term: number };
 }
 export type Scope = "group" | "personal";
 export interface TableView {

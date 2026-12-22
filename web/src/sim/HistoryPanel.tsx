@@ -6,6 +6,7 @@ import { simApi } from "../api";
 import { fmtDec1, fmtInt } from "../format";
 import { PlaceEditor } from "../PlaceEditor";
 import { MultiPick } from "./cells";
+import { NumInput } from "../num";
 import { downloadCsv } from "./csv";
 import type { HistoryFilter, HistoryRow } from "./types";
 
@@ -17,7 +18,6 @@ const HIST_KEYS = ["realized_price_eur", "outcome", "note"] as const;
 type OrderKey = typeof ORDER_KEYS[number];
 type Edit = Partial<Pick<HistoryRow, OrderKey | typeof HIST_KEYS[number]>>;
 const dayOf = (v: string | null | undefined) => (v ? String(v).slice(0, 10) : "");
-const numOrNull = (s: string): number | null => { const n = Number(s.replace(",", ".")); return s.trim() !== "" && Number.isFinite(n) ? n : null; };
 
 /** Historia ofert: filtry, statystyki cen i poprawianie zleceń (zleceniodawca, miejsca, daty, LDM, waga, km, cena oferty) oraz ceny zrealizowanej, wyniku i notatki. */
 export function HistoryPanel({ notify, refreshKey }: { notify: (level: "ok" | "warn" | "err", text: string) => void; refreshKey: number }) {
@@ -66,8 +66,8 @@ export function HistoryPanel({ notify, refreshKey }: { notify: (level: "ok" | "w
   const st = h.data?.stats;
   const txt = (r: HistoryRow, k: OrderKey, label: string, w = 130) => (
     <input value={String(val(r, k) ?? "")} aria-label={`${label} ${r.id}`} style={{ minWidth: w }} onChange={(e) => patch(r, { [k]: e.target.value })} />);
-  const num = (r: HistoryRow, k: OrderKey, label: string) => (
-    <input inputMode="decimal" className="r" value={String(val(r, k) ?? "")} aria-label={`${label} ${r.id}`} onChange={(e) => patch(r, { [k]: numOrNull(e.target.value) })} />);
+  const num = (r: HistoryRow, k: OrderKey, label: string, max?: number) => (
+    <NumInput className="r" min={0} max={max} value={val(r, k) as number | null} aria-label={`${label} ${r.id}`} onValue={(n) => patch(r, { [k]: n })} />);
   const date = (r: HistoryRow, k: OrderKey, label: string) => (
     <input type="date" value={dayOf(val(r, k) as string | null)} aria-label={`${label} ${r.id}`} onChange={(e) => patch(r, { [k]: e.target.value || null })} />);
   return (
@@ -107,9 +107,9 @@ export function HistoryPanel({ notify, refreshKey }: { notify: (level: "ok" | "w
                     <td className="nowrap"><PlaceEditor label={`Rozładunek ${r.id}`} value={{ country: String(val(r, "end_country") ?? ""), postal: String(val(r, "end_postal") ?? ""), city: String(val(r, "end_city") ?? "") }}
                       onSave={(p) => patch(r, { end_country: p.country, end_postal: p.postal, end_city: p.city })}>{String(val(r, "end_country") ?? "")} {String(val(r, "end_postal") ?? "")} {String(val(r, "end_city") ?? "")}</PlaceEditor></td>
                     <td>{date(r, "load_date", "Data załadunku")}</td><td>{date(r, "unload_date", "Data rozładunku")}</td>
-                    <td className="r">{num(r, "ldm", "LDM")}</td><td className="r">{num(r, "weight_t", "Waga")}</td><td className="r">{num(r, "distance_km", "Km")}</td><td className="r">{num(r, "price_eur", "Cena oferty")}</td>
-                    <td><input type="number" min={0} value={(val(r, "realized_price_eur") as number | null) ?? ""} aria-label={`Cena zrealizowana ${r.id}`}
-                               onChange={(e) => patch(r, { realized_price_eur: e.target.value === "" ? null : Number(e.target.value) })} /></td>
+                    <td className="r">{num(r, "ldm", "LDM", 100)}</td><td className="r">{num(r, "weight_t", "Waga", 200)}</td><td className="r">{num(r, "distance_km", "Km")}</td><td className="r">{num(r, "price_eur", "Cena oferty")}</td>
+                    <td><NumInput min={0} value={val(r, "realized_price_eur") as number | null} aria-label={`Cena zrealizowana ${r.id}`}
+                               onValue={(n) => patch(r, { realized_price_eur: n })} /></td>
                     <td><select value={String(val(r, "outcome") ?? "")} aria-label={`Wynik ${r.id}`} onChange={(e) => patch(r, { outcome: e.target.value })}>
                       <option value="" />{(h.data?.outcomes ?? []).map((o) => <option key={o}>{o}</option>)}</select></td>
                     <td><input value={String(val(r, "note") ?? "")} aria-label={`Notatka ${r.id}`} onChange={(e) => patch(r, { note: e.target.value })} /></td>

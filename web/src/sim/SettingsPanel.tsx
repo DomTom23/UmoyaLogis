@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { simApi } from "../api";
 import { ChevronDown, ChevronRight, HelpCircle, Plus, Trash2 } from "lucide-react";
+import { formatDecimal, numberIn, NumInput, parseDecimal } from "../num";
 import type { CountryRate, FieldWhen, Rule, SettingValue, SimField, SimGroup, SimSettings } from "./types";
 
 type Values = Record<string, SettingValue>;
@@ -13,19 +14,13 @@ function Help({ text }: { text?: string }) {
   return text ? <span className="help" title={text} aria-label={text} role="img" tabIndex={0}><HelpCircle size={13} /></span> : null;
 }
 
-/** Pole liczbowe: wpisywana wartość zostaje tekstem do zatwierdzenia (bez skakania kursora po zapisie na serwerze). */
+/** Pole liczbowe ustawień (przecinek albo kropka; poza zakresem = czerwona ramka, nic się nie zapisuje; puste = bez zmian). */
 function NumberField({ f, value, disabled, onChange }: { f: SimField; value: number; disabled: boolean; onChange: (v: number) => void }) {
-  const [text, setText] = useState(String(value));
-  const focused = useRef(false);
-  useEffect(() => { if (!focused.current) setText(String(value)); }, [value]);
   return (
     <label className={`sim-field ${disabled ? "off" : ""}`}>
       <span className="lbl">{f.label}<Help text={f.help} /></span>
       <span className="inp">
-        <input type="number" value={text} min={f.min} max={f.max} step={f.step} disabled={disabled}
-               onFocus={() => { focused.current = true; }}
-               onBlur={() => { focused.current = false; setText(String(value)); }}
-               onChange={(e) => { setText(e.target.value); const n = Number(e.target.value); if (e.target.value !== "" && Number.isFinite(n)) onChange(f.int ? Math.round(n) : n); }} />
+        <NumInput value={value} min={f.min} max={f.max} disabled={disabled} onValue={(n) => { if (n !== null) onChange(f.int ? Math.round(n) : n); }} />
         {f.unit && <em>{f.unit}</em>}
       </span>
     </label>
@@ -34,9 +29,11 @@ function NumberField({ f, value, disabled, onChange }: { f: SimField; value: num
 
 const TYPICAL_COUNTRIES = ["DE", "FR", "PL", "CZ", "AT", "IT", "ES", "NL", "BE", "LU", "CH", "GB", "DK", "SK", "HU", "SI"];
 interface CountryText { cc: string; toll: string; fuel: string }
-const toText = (r: CountryRate): CountryText => ({ cc: r.cc, toll: r.toll === null ? "" : String(r.toll), fuel: r.fuel === null ? "" : String(r.fuel) });
+const toText = (r: CountryRate): CountryText => ({ cc: r.cc, toll: formatDecimal(r.toll), fuel: formatDecimal(r.fuel) });
+const TOLL_RANGE = [0, 2] as const, FUEL_RANGE = [0.5, 4] as const;                       // zakresy jak na serwerze (ltl/countries.py)
+const rateOk = (r: CountryText) => numberIn(r.toll, ...TOLL_RANGE) !== undefined && numberIn(r.fuel, ...FUEL_RANGE) !== undefined;
 const validCc = (cc: string) => /^[A-Za-z]{2}$/.test(cc.trim());
-const toRate = (r: CountryText): CountryRate => ({ cc: r.cc.trim().toUpperCase(), toll: r.toll.trim() === "" ? null : Number(r.toll.replace(",", ".")), fuel: r.fuel.trim() === "" ? null : Number(r.fuel.replace(",", ".")) });
+const toRate = (r: CountryText): CountryRate => ({ cc: r.cc.trim().toUpperCase(), toll: numberIn(r.toll, ...TOLL_RANGE) ?? null, fuel: numberIn(r.fuel, ...FUEL_RANGE) ?? null });
 
 /** Tabela stawek myta (EUR/km) i paliwa (EUR/l) wg kraju; puste pole = stawka ogólna (pokazana jako podpowiedź). Zapisują się kompletne wiersze (kod z 2 liter). */
 function CountriesEditor({ f, value, general, onChange }: { f: SimField; value: CountryRate[]; general: { toll: number; fuel: number }; onChange: (rows: CountryRate[]) => void }) {
@@ -50,7 +47,8 @@ function CountriesEditor({ f, value, general, onChange }: { f: SimField; value: 
   }, [sig]);   // eslint-disable-line react-hooks/exhaustive-deps
   const push = (next: CountryText[]) => {
     setRows(next);
-    const ok = next.filter((r) => validCc(r.cc)).map(toRate).filter((r) => (r.toll === null || Number.isFinite(r.toll)) && (r.fuel === null || Number.isFinite(r.fuel)));
+    if (!next.filter((r) => validCc(r.cc)).every(rateOk)) return;                          // błędna liczba: czekamy na poprawkę, zapisane stawki zostają
+    const ok = next.filter((r) => validCc(r.cc)).map(toRate);
     sent.current = JSON.stringify(ok);
     onChange(ok);
   };
@@ -66,8 +64,8 @@ function CountriesEditor({ f, value, general, onChange }: { f: SimField; value: 
             {rows.map((r, i) => (
               <tr key={i} className={validCc(r.cc) ? "" : "incomplete"} title={validCc(r.cc) ? undefined : "Wpisz dwuliterowy kod kraju (np. DE) - wiersz zapisze się po uzupełnieniu."}>
                 <td><input value={r.cc} maxLength={2} placeholder="DE" onChange={(e) => set(i, { cc: e.target.value.toUpperCase() })} aria-label="Kod kraju" /></td>
-                <td><input type="number" min={0} max={2} step={0.01} value={r.toll} placeholder={`ogólne ${general.toll}`} onChange={(e) => set(i, { toll: e.target.value })} aria-label={`Myto w kraju ${r.cc || "?"}`} /></td>
-                <td><input type="number" min={0.5} max={4} step={0.01} value={r.fuel} placeholder={`ogólne ${general.fuel}`} onChange={(e) => set(i, { fuel: e.target.value })} aria-label={`Paliwo w kraju ${r.cc || "?"}`} /></td>
+                <td><input inputMode="decimal" aria-invalid={numberIn(r.toll, ...TOLL_RANGE) === undefined || undefined} className={numberIn(r.toll, ...TOLL_RANGE) === undefined ? "invalid" : undefined} value={r.toll} placeholder={`ogólne ${general.toll}`} onChange={(e) => set(i, { toll: e.target.value })} aria-label={`Myto w kraju ${r.cc || "?"}`} /></td>
+                <td><input inputMode="decimal" aria-invalid={numberIn(r.fuel, ...FUEL_RANGE) === undefined || undefined} className={numberIn(r.fuel, ...FUEL_RANGE) === undefined ? "invalid" : undefined} value={r.fuel} placeholder={`ogólne ${general.fuel}`} onChange={(e) => set(i, { fuel: e.target.value })} aria-label={`Paliwo w kraju ${r.cc || "?"}`} /></td>
                 <td><button className="icon-btn sm" title="Usuń kraj" aria-label={`Usuń ${r.cc || "wiersz"}`} onClick={() => push(rows.filter((_, j) => j !== i))}><Trash2 size={14} /></button></td>
               </tr>
             ))}
@@ -177,14 +175,13 @@ export function Field({ f, values, onChange }: { f: SimField; values: Values; on
 }
 
 const ruleOk = (r: Rule, country: string, rate: string) => String(r[country] ?? "").trim() !== "" && Number(r[rate]) > 0;
-const cellNum = (v: Rule[string]): string | number => (typeof v === "number" || typeof v === "string" ? v : "");
+const cellNum = (v: Rule[string]): number | null => (typeof v === "number" ? v : typeof v === "string" ? parseDecimal(v) ?? null : null);
 
 /** Tabela reguł cen szacunkowych (stawka EUR/LDM i minimum dla kraju załadunku / rozładunku, z wyjątkami tras). */
 function RulesEditor({ settings, onRules }: { settings: SimSettings; onRules: (r: Rule[]) => void }) {
   const [c0, c1, c2, c3, c4, c5, c6] = settings.rule_columns;
   const rules = settings.rules;
   const set = (i: number, col: string, v: string | number | boolean | null) => onRules(rules.map((r, j) => (j === i ? { ...r, [col]: v } : r)));
-  const num = (s: string) => (s === "" ? null : Number(s));
   return (
     <div className="rules">
       <div className="rules-scroll">
@@ -198,8 +195,8 @@ function RulesEditor({ settings, onRules }: { settings: SimSettings; onRules: (r
                 <td><select value={String(r[c2] ?? "")} onChange={(e) => set(i, c2, e.target.value)} aria-label="Kierunek">
                   {settings.rule_directions.map((d) => <option key={d}>{d}</option>)}</select></td>
                 <td><input value={String(r[c3] ?? "")} placeholder="np. BE,NL,DE" onChange={(e) => set(i, c3, e.target.value)} aria-label="Kraje" /></td>
-                <td><input type="number" min={0} value={cellNum(r[c4])} onChange={(e) => set(i, c4, num(e.target.value))} aria-label="Stawka EUR/LDM" /></td>
-                <td><input type="number" min={0} value={cellNum(r[c5])} onChange={(e) => set(i, c5, num(e.target.value))} aria-label="Minimum EUR" /></td>
+                <td><NumInput min={0} max={100000} value={cellNum(r[c4])} onValue={(n) => set(i, c4, n)} aria-label="Stawka EUR/LDM" /></td>
+                <td><NumInput min={0} value={cellNum(r[c5])} onValue={(n) => set(i, c5, n)} aria-label="Minimum EUR" /></td>
                 <td><input value={String(r[c6] ?? "")} placeholder="np. GB>FR" onChange={(e) => set(i, c6, e.target.value)} aria-label="Wyjątki" /></td>
                 <td><button className="icon-btn sm" title="Usuń regułę" onClick={() => onRules(rules.filter((_, j) => j !== i))}><Trash2 size={14} /></button></td>
               </tr>

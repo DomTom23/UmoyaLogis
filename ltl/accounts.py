@@ -1,8 +1,8 @@
-"""Konta użytkowników i sesje logowania - wspólne dla Symulatora (Streamlit) i Kalkulatora (React/API).
+"""Konta użytkowników i sesje logowania - wspólne dla Symulatora i Kalkulatora (React/API).
 
 * Hasła: scrypt z solą (biblioteka standardowa), porównanie w stałym czasie.
 * Sesja: losowy token w ciasteczku ``ltl_session`` (w bazie tylko jego skrót SHA-256). Ciasteczka nie rozróżniają portów, więc
-  logowanie w jednej aplikacji (port 8502) obowiązuje też w drugiej (port 8501) na tym samym serwerze.
+  logowanie obowiązuje na każdym porcie tego samego serwera.
 * Każde konto ma swój format ustawień (``format_name``) - koszty i parametry zapisują się w nim automatycznie - oraz nazwę
   (``display_name``), która jest dyspozytorem zleceń i podpisem zmian.
 * Samodzielne zakładanie kont (rejestracja), tryb ustawia administrator: ``code`` (domyślny, gdy ustawiono APP_PASSWORD: wystarczy kod firmy, konto działa od razu),

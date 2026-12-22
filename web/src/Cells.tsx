@@ -1,6 +1,7 @@
+import { formatDecimal, NUM_HINT, numberIn } from "./num";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, Star } from "lucide-react";
+import { AlertTriangle, ChevronDown, Star } from "lucide-react";
 import { PaidEditor } from "./PaidEditor";
 import { PlaceEditor } from "./PlaceEditor";
 import type { Col } from "./columns";
@@ -29,14 +30,20 @@ export function Editable({ display, raw, type, options, suggestions, onCommit, l
   options?: { value: string; label: string }[]; suggestions?: string[]; onCommit: (v: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
-  const [val, setVal] = useState(raw);
+  const money = type === "money";
+  const shown = money && raw !== "" ? formatDecimal(Number(raw)) : raw;       // w polu z przecinkiem, jak wpisuje użytkownik
+  const [val, setVal] = useState(shown);
   const ref = useRef<HTMLInputElement & HTMLSelectElement>(null);
   useEffect(() => { if (editing) ref.current?.focus(); }, [editing]);
-  useEffect(() => { setVal(raw); }, [raw]);
+  useEffect(() => { setVal(shown); }, [shown]);
+  const bad = money && numberIn(val, 0) === undefined;
   const done = (commit: boolean) => {
+    if (commit && bad) return;                                               // błędna liczba: pole zostaje otwarte (czerwone), nic się nie zapisuje; Esc porzuca
     setEditing(false);
-    if (commit && val !== raw) onCommit(val);
-    else setVal(raw);
+    if (commit && val !== shown) {
+      const n = money ? numberIn(val, 0) : undefined;
+      onCommit(money ? (n === null || n === undefined ? "" : String(n)) : val);
+    } else setVal(shown);
   };
   if (!editing) return <span className="editable" title={title ?? "Kliknij, aby edytować"} role="button" tabIndex={0} onClick={() => setEditing(true)}
                              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setEditing(true); } }}>{display}</span>;
@@ -48,7 +55,8 @@ export function Editable({ display, raw, type, options, suggestions, onCommit, l
     ? <select {...common} onChange={(e) => { setVal(e.target.value); }}>
         {options!.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
-    : <input {...common} type={type === "money" ? "number" : type === "date" ? "date" : "text"} step={type === "money" ? "0.01" : undefined} min={type === "money" ? 0 : undefined}
+    : <input {...common} type={type === "date" ? "date" : "text"} inputMode={money ? "decimal" : undefined} aria-invalid={bad || undefined}
+             className={bad ? "cell-input invalid" : "cell-input"} title={bad ? NUM_HINT : undefined}
              onChange={(e) => setVal(e.target.value)} list={suggestions ? "dispatchers" : undefined} />;
 }
 
@@ -293,6 +301,8 @@ function CodeCell({ row }: { row: TRow }) {
   return (
     <div>
       <a className="link strong" onClick={() => ctx.onOpenRoute(row)}><Breakable text={code} /></a>
+      {r.problems.length > 0 && row.status !== "done" && (
+        <span className="row-warn" role="img" aria-label={`Ostrzeżenia trasy ${r.code}: ${r.problems.join(" ")}`} title={r.problems.join("\n")}><AlertTriangle size={13} /></span>)}
       <div className="route-sub">
         {row.status === "draft"
           ? <span className="small muted" title="Warianty rozwiniesz strzałką - tam zmienisz nazwy i porównasz warianty">{n} {plural(n, "wariant", "warianty", "wariantów")}</span>

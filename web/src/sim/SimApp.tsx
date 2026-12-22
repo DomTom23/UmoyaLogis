@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ExternalLink, Loader2, SlidersHorizontal, Undo2 } from "lucide-react";
+import { Check, Loader2, SlidersHorizontal, Undo2 } from "lucide-react";
 import { ApiError, simApi } from "../api";
 import { plural } from "../format";
 import { DataStage, type Upload } from "./DataStage";
@@ -37,8 +37,8 @@ const FIELD_LABEL: Record<string, string> = { client: "zleceniodawca", price_eur
   load_type: "typ", load_from: "okno załadunku", load_to: "okno załadunku", unload_from: "okno rozładunku", unload_to: "okno rozładunku", vehicles: "pojazdy", body: "nadwozie", extras: "dodatki", description: "opis" };
 const FX_LABEL: Record<keyof Fx, string> = { pln: "PLN", gbp: "GBP", chf: "CHF" };
 
-export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator }: {
-  fmt: string; toast: Notify; onFormatChange: (name: string) => void; streamlitUrl: string; onCalculator: () => void;
+export function SimApp({ fmt, toast, onFormatChange, onCalculator }: {
+  fmt: string; toast: Notify; onFormatChange: (name: string) => void; onCalculator: () => void;
 }) {
   const qc = useQueryClient();
   const sim = useSimSettings(fmt, true);
@@ -321,7 +321,6 @@ export function SimApp({ fmt, toast, onFormatChange, streamlitUrl, onCalculator 
         <div><h1>Symulator</h1><p>Wklej oferty z giełdy, a aplikacja znajdzie najbardziej opłacalne doładunki: zestaw do {String(settings.values.s_maxldm ?? 15.6).replace(".", ",")} LDM / {String(settings.values.s_maxt ?? 26).replace(".", ",")} t, terminy i trasy po drogach.</p></div>
         <div className="head-actions">
           <button className="btn sim-settings-toggle" onClick={() => setSettingsOpen(!settingsOpen)} aria-expanded={settingsOpen}><SlidersHorizontal size={16} /> Ustawienia</button>
-          <a className="btn" href={streamlitUrl} title="Dotychczasowy Symulator (Streamlit) - zostanie wkrótce usunięty; poprawki zleceń zrobione w nim nie trafiają do jednej bazy zleceń."><ExternalLink size={16} /> Stary Symulator (Streamlit)</a>
         </div>
       </div>
       {undoLabel && <button className="undo-bar" onClick={undoLast} title="Cofa ostatnią poprawkę wartości zlecenia (też w bazie zleceń). Skrót: Ctrl+Z poza polami tekstowymi."><Undo2 size={15} /> Cofnij zmianę {undoLabel}</button>}

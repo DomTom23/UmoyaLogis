@@ -10,6 +10,7 @@ from datetime import datetime
 
 import pandas as pd
 
+from .geo import COUNTRY_CENTROIDS
 from . import route_sheet as rsh
 from . import workspace as ws
 from .optimizer import TimeCtx
@@ -33,13 +34,49 @@ def vias_of(plan: dict) -> list[Via]:
     return [Via(id=i + 1, leg=int(v["leg"]), lat=float(v["lat"]), lon=float(v["lon"])) for i, v in enumerate(plan["vias"])]
 
 
+def at_country_centre(country, lat, lon) -> bool:
+    """Geokoder, który nie zna kodu, oddaje środek kraju - taki punkt jest tylko przybliżeniem."""
+    c = COUNTRY_CENTROIDS.get(str(country or "").upper(), (50.0, 10.0))
+    return lat is not None and lon is not None and abs(lat - c[0]) < 1e-6 and abs(lon - c[1]) < 1e-6
+
+
+def unlocated_points(points) -> list[dict]:
+    """Punkty liczone ze środka kraju: ``points`` = (kraj, kod, lat, lon, opis). Każda para kraj + kod raz."""
+    out: dict = {}
+    for country, postal, lat, lon, what in points:
+        if country and postal and at_country_centre(country, lat, lon):
+            out.setdefault((country, postal), {"country": country, "postal": postal, "what": []})["what"].append(what)
+    return list(out.values())
+
+
+def unlocated_text(u: dict) -> str:
+    return (f"Nie znaleziono kodu {u['country']} {u['postal']} ({', '.join(u['what'])}) - punkt liczony ze środka kraju, więc kilometry i koszty są przybliżone. "
+            "Popraw kod albo wpisz współrzędne.")
+
+
+def stop_points(stops) -> list[tuple]:
+    names = {"L": "załadunek", "U": "rozładunek", "S": "start", "W": "punkt dodatkowy", "R": "powrót"}
+    return [(s.country, s.postal, s.lat, s.lon, f"{names.get(s.kind, s.kind)} {s.order_id if s.kind in ('L', 'U') else ''}".strip()) for s in stops]
+
+
+def plan_points(plan: dict) -> list[tuple]:
+    out = [(o[f"{side}_country"], o[f"{side}_postal"], o[f"{side}_lat"], o[f"{side}_lon"], f"{what} {o['id']}")
+           for o in plan["orders"] for side, what in (("start", "załadunek"), ("end", "rozładunek"))]
+    out += [(s.get("country"), s.get("postal"), s.get("lat"), s.get("lon"), "punkt dodatkowy") for s in plan["stops"] if s.get("kind") == "W"]
+    st = plan.get("start")
+    if st:
+        out.append((st.get("country"), st.get("postal"), st.get("lat"), st.get("lon"), "start"))
+    return out
+
+
 def heal_coordinates(plan: dict, geocode) -> None:
     """Współrzędne zapisane w planie, które leżą poza krajem punktu (np. zapisane przed poprawką geokodowania: punkt na Antarktydzie),
     ustalamy od nowa z kodu pocztowego. Poprawka dotyczy planu w pamięci na czas obliczeń - zapis w bazie zmienia się przy najbliższej edycji."""
     from .postal import plausible
 
     def bad(country, lat, lon) -> bool:
-        return bool(country) and (lat is None or lon is None or not plausible(country, lat, lon))
+        # środek kraju też liczymy od nowa: kod mógł zostać uzupełniony (ręczne współrzędne, nowsza baza kodów)
+        return bool(country) and (lat is None or lon is None or not plausible(country, lat, lon) or at_country_centre(country, lat, lon))
 
     for o in plan["orders"]:
         for side in ("start", "end"):
@@ -79,6 +116,7 @@ def evaluate_plan(ctx, plan: dict, vehicle: dict, chain: dict | None = None):
         ev["profit"] -= manual
         ev["fees"] += manual
     ev["manual_fees"] = manual
+    problems = problems + ws.data_warnings(plan) + [unlocated_text(u) for u in unlocated_points(stop_points(v.stops))]      # tylko ostrzeżenia - nie blokują
     return Eval(v, route, ev, ev["schedule"], frame, vias), "", problems
 
 

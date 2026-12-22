@@ -15,6 +15,7 @@ from typing import Callable
 import pandas as pd
 
 from . import cargo as cargo_rules
+from . import validate
 from . import workspace as ws
 from .geo import ROAD_FACTOR, haversine_km
 from .storage import Store
@@ -28,26 +29,15 @@ Geocode = Callable[[str, str], tuple]
 
 def clean_fields(fields: dict) -> dict:
     """Waliduje i ujednolica poprawkę (te same reguły co edycja w tabeli puli). Rzuca ``ValueError`` z komunikatem po polsku."""
-    out: dict = {}
-    for k, v in (fields or {}).items():
-        if k not in EDIT_FIELDS:
-            continue
-        if k in TEXT_FIELDS:
-            out[k] = str(v or "").strip()
-            if k.endswith("country"):
-                out[k] = out[k].upper()
-        elif k in ("load_date", "unload_date"):
-            out[k] = ws._iso(v)
-        else:
-            out[k] = ws._num(v)
+    out = validate.order_values({k: v for k, v in (fields or {}).items() if k in EDIT_FIELDS})
+    for k in TEXT_FIELDS:
+        if k in out:
+            out[k] = str(out[k] or "").strip()
     if not out:
         raise ValueError("Brak pól do zmiany.")
     for k in ("ldm", "weight_t"):
         if k in out and not (out[k] and out[k] > 0):
             raise ValueError("LDM i waga muszą być większe od zera.")
-    for k in ("price_eur", "distance_km"):
-        if k in out and out[k] is not None and out[k] < 0:
-            raise ValueError("Cena i dystans nie mogą być ujemne.")
     for side in ("start", "end"):
         if f"{side}_country" in out or f"{side}_postal" in out:
             c, p = out.get(f"{side}_country"), out.get(f"{side}_postal")

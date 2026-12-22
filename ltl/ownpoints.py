@@ -25,6 +25,20 @@ def _f(x) -> Optional[float]:
     return None if v != v or v <= 0 else v
 
 
+def _invalid_notes(r: dict, tag: str, notes: list, numbers: tuple, dates: tuple) -> bool:
+    """Uwagi o polach, których nie da się odczytać (ujemne, nie-liczby, złe daty) - bez nich wiersz po cichu dostawał np. całą naczepę. True = któreś z pól ładunku jest błędne."""
+    bad_cargo = False
+    for key, label in numbers:
+        raw = _s(r.get(key))
+        if raw and raw not in ("0", "0.0", "0,0") and _f(r.get(key)) is None:
+            notes.append(f"{tag}: {label} „{raw}” to nie jest liczba dodatnia.")
+            bad_cargo = bad_cargo or key in ("ldm", "weight")
+    for key, label in dates:
+        if _s(r.get(key)) and _date(r.get(key)) is None:
+            notes.append(f"{tag}: {label} „{_s(r.get(key))}” nie została odczytana.")
+    return bad_cargo
+
+
 def _date(x):
     """Data odbioru z edytora; dwucyfrowy rok (wpisane „02.11.26” bywa odczytane jako rok 26) -> 20xx."""
     if x is None or (isinstance(x, float) and x != x):
@@ -66,7 +80,10 @@ def build_extra_points(rows: Iterable[dict], geocode: Callable[[str, str], tuple
         if src == "kraj":
             notes.append(f"Punkt {tag} ({country} {postal}): nie udało się zlokalizować kodu - użyto środka kraju.")
         desc = _s(r.get("desc"))
+        bad_cargo = _invalid_notes(r, f"Punkt {tag}", notes, (("ldm", "LDM"), ("weight", "waga"), ("price", "cena")), (("date", "data odbioru"),))
         ldm, wt, price = _f(r.get("ldm")), _f(r.get("weight")), _f(r.get("price"))
+        if bad_cargo:
+            ldm = wt = None                                   # błędny ładunek: punkt zostaje zwykłym przystankiem (uwaga wyżej)
         has_cargo = ldm is not None or wt is not None
         drop_postal = _s(r.get("drop_postal"))
         if has_cargo and not drop_postal:
@@ -139,6 +156,14 @@ def build_owned_orders(rows: Iterable[dict], geocode: Callable[[str, str], tuple
             notes.append(f"Zlecenie posiadane {tag}: podaj dwuliterowe kody krajów - wiersz pominięto.")
             n -= 1
             continue
+        if _invalid_notes(r, f"Zlecenie posiadane {tag}", notes, (("ldm", "LDM"), ("weight", "waga"), ("price", "cena")),
+                          (("date", "data załadunku"), ("unload_date", "data rozładunku"))):
+            notes.append(f"Zlecenie posiadane {tag}: popraw LDM i wagę - wiersz pominięto.")
+            n -= 1
+            continue
+        a, b = _date(r.get("date")), _date(r.get("unload_date"))
+        if a and b and b < a:
+            notes.append(f"Zlecenie posiadane {tag}: data rozładunku jest przed datą załadunku.")
         ldm, wt, price = _f(r.get("ldm")), _f(r.get("weight")), _f(r.get("price"))
         if ldm is None and wt is None:
             ldm, wt = FULL_TRUCK_LDM, FULL_TRUCK_TONS
@@ -172,29 +197,3 @@ def build_owned_orders(rows: Iterable[dict], geocode: Callable[[str, str], tuple
             "price_kind": "własny", "price_note": "posiadane zlecenie (wpisane ręcznie)", "exclusion": "",
         })
     return pd.DataFrame(own), notes
-
-
-# ---- tabele edytorów punktów (Streamlit): stałe typy kolumn, pusta tabela albo odtworzona z zapisanych wierszy
-POINT_COLS = {"Kraj": str, "Kod pocztowy": str, "Opis": str, "Ładunek LDM": float, "Ładunek (t)": float, "Cena (EUR)": float, "Data odbioru": "date",
-           "Zrzut: kraj": str, "Zrzut: kod": str, "Zrzut: opis": str}
-OWNED_ORDER_COLS = {"Zleceniodawca": str, "Kraj zał.": str, "Kod zał.": str, "Miejscowość zał.": str, "Kraj rozł.": str, "Kod rozł.": str, "Miejscowość rozł.": str,
-              "LDM": float, "Waga (t)": float, "Cena (EUR)": float, "Data zał.": "date", "Data rozł.": "date"}
-
-
-def editor_frame(cols: dict, records=None) -> pd.DataFrame:
-    """Tabela edytora o stałych typach kolumn (pusta albo z zapisanych wierszy)."""
-    df = pd.DataFrame(records or [], columns=list(cols))
-    for c, t in cols.items():
-        if t == "date":
-            df[c] = pd.to_datetime(df[c], errors="coerce")
-        elif t is float:
-            df[c] = pd.to_numeric(df[c], errors="coerce").astype(float)
-        else:
-            df[c] = df[c].where(df[c].notna(), "").astype(str) if len(df) else pd.Series(dtype=str)
-    return df
-
-
-def editor_records(df) -> list:
-    if df is None or len(df) == 0:
-        return []
-    return json.loads(df.to_json(orient="records", date_format="iso", force_ascii=False))

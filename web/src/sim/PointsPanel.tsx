@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Plus, Trash2 } from "lucide-react";
 import type { Origin, OwnedRow, PointRow } from "./types";
+import { NumInput } from "../num";
 
 const EMPTY_POINT: PointRow = { country: "PL", postal: "", desc: "", ldm: null, weight: null, price: null, date: "", drop_country: "", drop_postal: "", drop_desc: "" };
 const EMPTY_OWNED: OwnedRow = { client: "", country: "PL", postal: "", city: "", drop_country: "", drop_postal: "", drop_city: "", ldm: null, weight: null, price: null, date: "", unload_date: "" };
-const num = (s: string): number | null => { const n = Number(s.replace(",", ".")); return s.trim() !== "" && Number.isFinite(n) ? n : null; };
 const same = (a: unknown[], b: unknown[]) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
@@ -78,9 +78,9 @@ export function PointsPanel({ origin, onOrigin, returnTo, onReturn, endNote, sta
                 <td><input value={p.country} maxLength={2} onChange={(e) => set(i, { country: e.target.value })} aria-label={`Kraj punktu ${i + 1}`} /></td>
                 <td><input value={p.postal} onChange={(e) => set(i, { postal: e.target.value })} aria-label={`Kod punktu ${i + 1}`} /></td>
                 <td><input value={p.desc} onChange={(e) => set(i, { desc: e.target.value })} aria-label={`Opis punktu ${i + 1}`} /></td>
-                <td><input inputMode="decimal" value={p.ldm ?? ""} onChange={(e) => set(i, { ldm: num(e.target.value) })} aria-label={`LDM punktu ${i + 1}`} /></td>
-                <td><input inputMode="decimal" value={p.weight ?? ""} onChange={(e) => set(i, { weight: num(e.target.value) })} aria-label={`Tony punktu ${i + 1}`} /></td>
-                <td><input inputMode="decimal" value={p.price ?? ""} onChange={(e) => set(i, { price: num(e.target.value) })} aria-label={`Cena punktu ${i + 1}`} /></td>
+                <td><NumInput min={0} max={100} value={p.ldm} onValue={(n) => set(i, { ldm: n })} aria-label={`LDM punktu ${i + 1}`} /></td>
+                <td><NumInput min={0} max={200} value={p.weight} onValue={(n) => set(i, { weight: n })} aria-label={`Tony punktu ${i + 1}`} /></td>
+                <td><NumInput min={0} value={p.price} onValue={(n) => set(i, { price: n })} aria-label={`Cena punktu ${i + 1}`} /></td>
                 <td><input type="date" value={p.date} onChange={(e) => set(i, { date: e.target.value })} aria-label={`Data odbioru punktu ${i + 1}`} /></td>
                 <td><input value={p.drop_country} maxLength={2} disabled={!hasCargo(p)} onChange={(e) => set(i, { drop_country: e.target.value })} aria-label={`Kraj zrzutu punktu ${i + 1}`} /></td>
                 <td><input value={p.drop_postal} disabled={!hasCargo(p)} onChange={(e) => set(i, { drop_postal: e.target.value })} aria-label={`Kod zrzutu punktu ${i + 1}`} /></td>
@@ -108,9 +108,9 @@ export function PointsPanel({ origin, onOrigin, returnTo, onReturn, endNote, sta
                 <td><input value={o.drop_country} maxLength={2} placeholder={o.country} onChange={(e) => setOwn(i, { drop_country: e.target.value })} aria-label={`Kraj rozładunku posiadanego ${i + 1}`} /></td>
                 <td><input value={o.drop_postal} onChange={(e) => setOwn(i, { drop_postal: e.target.value })} aria-label={`Kod rozładunku posiadanego ${i + 1}`} /></td>
                 <td><input value={o.drop_city} onChange={(e) => setOwn(i, { drop_city: e.target.value })} aria-label={`Miejscowość rozładunku posiadanego ${i + 1}`} /></td>
-                <td><input inputMode="decimal" value={o.ldm ?? ""} onChange={(e) => setOwn(i, { ldm: num(e.target.value) })} aria-label={`LDM posiadanego ${i + 1}`} /></td>
-                <td><input inputMode="decimal" value={o.weight ?? ""} onChange={(e) => setOwn(i, { weight: num(e.target.value) })} aria-label={`Waga posiadanego ${i + 1}`} /></td>
-                <td><input inputMode="decimal" value={o.price ?? ""} onChange={(e) => setOwn(i, { price: num(e.target.value) })} aria-label={`Cena posiadanego ${i + 1}`} /></td>
+                <td><NumInput min={0} max={100} value={o.ldm} onValue={(n) => setOwn(i, { ldm: n })} aria-label={`LDM posiadanego ${i + 1}`} /></td>
+                <td><NumInput min={0} max={200} value={o.weight} onValue={(n) => setOwn(i, { weight: n })} aria-label={`Waga posiadanego ${i + 1}`} /></td>
+                <td><NumInput min={0} value={o.price} onValue={(n) => setOwn(i, { price: n })} aria-label={`Cena posiadanego ${i + 1}`} /></td>
                 <td><input type="date" value={o.date} onChange={(e) => setOwn(i, { date: e.target.value })} aria-label={`Data załadunku posiadanego ${i + 1}`} /></td>
                 <td><input type="date" value={o.unload_date} onChange={(e) => setOwn(i, { unload_date: e.target.value })} aria-label={`Data rozładunku posiadanego ${i + 1}`} /></td>
                 <td><button className="icon-btn sm" title="Usuń zlecenie posiadane" aria-label={`Usuń posiadane ${i + 1}`} onClick={() => setOwnDraft((d) => d.filter((_, j) => j !== i))}><Trash2 size={14} /></button></td>

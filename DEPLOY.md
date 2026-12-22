@@ -1,7 +1,7 @@
 # Wdrożenie na serwer biurowy (wersja początkowa)
 
 Aplikacja działa w jednym kontenerze Docker. Użytkownicy otwierają ją w przeglądarce pod adresem serwera
-(`http://ADRES_SERWERA:8501`), nic nie instalują. Dane (historia ofert, zapisane tabele i rankingi) są wspólne dla
+(`http://ADRES_SERWERA:8502/symulator` - Symulator, `http://ADRES_SERWERA:8502` - Kalkulator; dawny adres z portem 8501 też działa), nic nie instalują. Dane (historia ofert, zapisane tabele i rankingi) są wspólne dla
 wszystkich i leżą w katalogu `data/` na serwerze.
 
 ## 1. Wymagania na serwerze (Windows 11 Pro)
@@ -38,13 +38,12 @@ notepad .env                 # ustaw APP_PASSWORD (hasło serwera do założenia
 docker compose up -d --build
 ```
 
-Sprawdź: `docker compose ps` (stan `healthy`) i otwórz `http://localhost:8501`. Adres 8501 pokazuje tablicę z przyciskiem „Otwórz nowy Symulator”
-(Symulator w React: `http://localhost:8502/symulator`); stary Symulator (Streamlit) jest tymczasowo pod `http://localhost:8501/?stary=1` i zostanie usunięty.
+Sprawdź: `docker compose ps` (stan `healthy`) i otwórz `http://localhost:8502/symulator` (Symulator) albo `http://localhost:8502` (Kalkulator). Dawny port 8501 prowadzi do tej samej aplikacji (stary Symulator w Streamlicie został usunięty). Kursy walut aplikacja pobiera sama z `api.nbp.pl`, więc serwer musi mieć dostęp HTTPS do internetu.
 
 **Konta użytkowników.** Przy pierwszym wejściu aplikacja poprosi o założenie konta administratora (kliknij „Utwórz konto
 administratora”; potrzebne jest hasło z `APP_PASSWORD` w pliku `.env`). Potem administrator dodaje kolejne osoby w
 Kalkulator (adres `:8502`): menu użytkownika w prawym górnym rogu → „Konta użytkowników”. Logowanie jest wspólne dla
-Symulatora (port 8501) i Kalkulatora (port 8502), bo ciasteczko sesji obowiązuje na całym serwerze. Każde konto ma własny
+Symulatora i Kalkulatora, bo to jedna aplikacja (ciasteczko sesji obowiązuje na całym serwerze). Każde konto ma własny
 format ustawień (zapisuje się w nim paliwo, koszty itd.), a jego nazwa jest podpisem zmian i dyspozytorem dodawanych
 zleceń. **Lokalna baza kodów pocztowych.** Położenie kodów (do tras i map) bierzemy z lokalnej bazy SQLite zbudowanej z danych GeoNames
 (CC-BY 4.0) dla krajów z map: PL, DE, FR, BE, NL, LU, IT, AT, CZ, CH, ES, GB, DK, SK, HU. Baza ma pierwszeństwo przed usługami online,
@@ -68,9 +67,9 @@ jeśli login nowego konta jest taki sam jak dotychczasowe imię (małymi literam
 ## 3. Dostęp z innych komputerów
 
 1. Wpuść port w zaporze (PowerShell jako administrator):
-   `New-NetFirewallRule -DisplayName "Umoyalogis" -Direction Inbound -Protocol TCP -LocalPort 8501 -Action Allow -Profile Private`
+   `New-NetFirewallRule -DisplayName "Umoyalogis" -Direction Inbound -Protocol TCP -LocalPort 8502 -Action Allow -Profile Private`
    (sieć biurowa musi być oznaczona w Windows jako „Prywatna”).
-2. Na innym komputerze otwórz `http://ADRES_SERWERA:8501` i zaloguj się wspólnym hasłem z `.env`.
+2. Na innym komputerze otwórz `http://ADRES_SERWERA:8502/symulator` i zaloguj się wspólnym hasłem z `.env`.
 3. **Nie wystawiaj portu do internetu** (bez przekierowania portów w routerze). Hasło jest tylko osłoną sieci biurowej,
    a nie systemem kont.
 

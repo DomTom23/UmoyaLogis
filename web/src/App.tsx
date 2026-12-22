@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useIsFetching, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, CalendarDays, Calculator, HelpCircle, Inbox, KeyRound, List, LogOut, Map as MapIcon, Plus, Search, SlidersHorizontal, Truck, User, Users } from "lucide-react";
+import { Archive, CalendarDays, Calculator, HelpCircle, Inbox, KeyRound, LayoutDashboard, List, LogOut, Map as MapIcon, Plus, Search, SlidersHorizontal, Truck, User, Users } from "lucide-react";
 import { ApiError, api, setApiUser } from "./api";
 import { AccountsDialog, PasswordDialog } from "./AccountsDialog";
 import { AddDialog } from "./AddDialog";
@@ -13,6 +13,7 @@ import { CalendarTab } from "./CalendarTab";
 import { OffersTab } from "./OffersTab";
 import { Ctx } from "./ctx";
 import { RouteDrawer } from "./Drawer";
+import { Dashboard } from "./Dashboard";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import type { DragPayload } from "./dnd";
 import { RoutesTable, type RowAction } from "./RoutesTable";
@@ -42,7 +43,7 @@ interface ToastAction { label: string; fn: () => void }
 interface Toast { id: number; level: "ok" | "warn" | "err"; text: string; action?: ToastAction }
 /** Odwrócenie zmiany („Cofnij”): opis do komunikatu i wywołanie przywracające poprzedni stan. */
 interface UndoItem { label: string; run: () => Promise<unknown> }
-type Tab = "lista" | "zlecenia" | "kalendarz" | "mapa" | "archiwum";
+type Tab = "pulpit" | "lista" | "zlecenia" | "kalendarz" | "mapa" | "archiwum";
 
 /** „Odświeżanie…” przy pobieraniu tras. Osobny komponent: gdyby ``App`` czytał ``fleet.isFetching``, każde odpytanie (co 8 s) przerysowywałoby
  *  całą tabelę dwa razy (start i koniec pobierania) - bez żadnej zmiany danych. */
@@ -58,7 +59,8 @@ export default function App() {
   const [scope, setScope] = usePersisted<Scope>("ltl_scope", "group");
   const [fmt, setFmt] = usePersisted<string>("ltl_fmt", "");
   const [vehicleId, setVehicleId] = usePersisted<number | null>("ltl_vehicle", null);
-  const [tab, setTab] = useState<Tab>("lista");
+  const [startDashboard, setStartDashboard] = usePersisted<boolean>("ltl_start_dashboard", true);       // ekran startowy: pulpit albo od razu lista tras
+  const [tab, setTab] = useState<Tab>(startDashboard ? "pulpit" : "lista");
   const [drawerRoute, setDrawerRoute] = useState<number | null>(null);
   const [mapRoute, setMapRoute] = useState<number | null>(null);                  // trasa pokazana na mapie: ostatnio otwarta w tabeli albo wybrana na samej mapie
   useEffect(() => { if (drawerRoute !== null) setMapRoute(drawerRoute); }, [drawerRoute]);
@@ -173,6 +175,7 @@ export default function App() {
       else toast("err", e instanceof Error ? e.message : String(e));
     } finally {
       qc.invalidateQueries({ queryKey: ["fleet"] });
+      qc.invalidateQueries({ queryKey: ["dashboard"] });
       qc.invalidateQueries({ queryKey: ["vehicles"] });
       qc.invalidateQueries({ queryKey: ["map"] });
       qc.invalidateQueries({ queryKey: ["compare"] });
@@ -358,6 +361,7 @@ export default function App() {
       else if (k === "/") { e.preventDefault(); setTab("lista"); setTimeout(() => document.getElementById("global-search")?.focus(), 0); }
       else if (k === "n" || k === "N") { if (vid !== null) { e.preventDefault(); void run(() => api.createRoute(vid, scope), "Utworzono nową trasę."); } }
       else if (k === "a" || k === "A") { if (vid !== null) { e.preventDefault(); setAddFor(lastRouteId() ?? "new"); } }
+      else if (k === "0") setTab("pulpit");
       else if (k >= "1" && k <= "5") setTab((["lista", "zlecenia", "kalendarz", "mapa", "archiwum"] as const)[Number(k) - 1]!);
     };
     document.addEventListener("keydown", onKey);
@@ -370,9 +374,6 @@ export default function App() {
   const drawerBase = [...routes, ...doneRoutes].find((r) => r.route_id === drawerRoute);
   const drawer = drawerBase && drawerVariant !== null && drawerVariant !== drawerBase.variant_id
     ? (variantSheets[drawerBase.route_id] ?? []).find((v) => v.variant_id === drawerVariant) ?? drawerBase : drawerBase;          // wiersz wariantu: szuflada tego wariantu
-  // Symulator to osobna aplikacja (Streamlit, port 8501 - ten sam serwer); format ustawień przekazujemy w adresie
-  const calcBase = config.data?.calculator_url || `${location.protocol}//${location.hostname}:8501`;
-  const calcUrl = `${calcBase.replace(/\/$/, "")}/?stary=1&f=${encodeURIComponent(effFmt || "")}`;      // stary Symulator (Streamlit) tylko świadomie: bez ?stary=1 pokazuje przejście do nowego
 
   /** „Optymalizuj trasę”: serwer proponuje najlepszą kolejność punktów, my zapisujemy ją z kontrolą wersji i z „Cofnij”. */
   const optimizeRoute = async (r: RouteSheet) => {
@@ -522,15 +523,15 @@ export default function App() {
 
       {mode === "sim" ? (
         <Suspense fallback={<main className="page"><Loading /></main>}>
-          <ErrorBoundary><SimApp fmt={effFmt} toast={toast} onFormatChange={setFmt} streamlitUrl={calcUrl} onCalculator={() => goMode("calc")} /></ErrorBoundary>
+          <ErrorBoundary><SimApp fmt={effFmt} toast={toast} onFormatChange={setFmt} onCalculator={() => goMode("calc")} /></ErrorBoundary>
         </Suspense>
       ) : (
       <main className="page">
-        <nav className="crumbs"><a>Pulpit</a> <span>/</span> Trasy/Zlecenia</nav>
+        <nav className="crumbs"><a role="button" tabIndex={0} onClick={() => setTab("pulpit")}>Pulpit</a> <span>/</span> Trasy/Zlecenia</nav>
         <div className="page-head">
           <div>
-            <h1>Trasy/Zlecenia</h1>
-            <p>Planuj trasy, warianty i marżę każdego zlecenia z jednej listy.</p>
+            <h1>{tab === "pulpit" ? "Pulpit" : "Trasy/Zlecenia"}</h1>
+            <p>{tab === "pulpit" ? "Trasy w drodze, płatności do pilnowania i wolne auta." : "Planuj trasy, warianty i marżę każdego zlecenia z jednej listy."}</p>
           </div>
           <div className="head-actions grid2">
             <button className="btn" onClick={() => setCostsOpen(true)} title="Stawki kosztów (paliwo, myto, dzień pracy…) i czas pracy - zmiana przelicza wszystkie trasy"><SlidersHorizontal size={16} /> Koszty…</button>
@@ -541,7 +542,7 @@ export default function App() {
           </div>
         </div>
 
-        <div className="vehicle-bar">
+        <div className="vehicle-bar" hidden={tab === "pulpit"}>
           <label>Auto
             <select className="sel wide" value={vid ?? ""} onChange={(e) => setVehicleId(Number(e.target.value))}>
               {vehicleList.map((v) => <option key={v.id} value={v.id}>{v.name} · tras: {v.n_routes} · zleceń: {v.n_orders}{v.n_done ? ` · zakończonych: ${v.n_done}` : ""}</option>)}
@@ -553,6 +554,7 @@ export default function App() {
         </div>
 
         <div className="tabs">
+          <button className={tab === "pulpit" ? "on" : ""} onClick={() => setTab("pulpit")}><LayoutDashboard size={15} /> Pulpit</button>
           <button className={tab === "lista" ? "on" : ""} onClick={() => setTab("lista")}><List size={15} /> Lista</button>
           <button className={tab === "zlecenia" ? "on" : ""} onClick={() => setTab("zlecenia")}><Inbox size={15} /> Zlecenia z wyszukiwania</button>
           <button className={tab === "kalendarz" ? "on" : ""} onClick={() => setTab("kalendarz")}><CalendarDays size={15} /> Kalendarz</button>
@@ -563,6 +565,10 @@ export default function App() {
         {needName ? <div className="card"><div className="empty">Wpisz swoje imię (u góry), aby korzystać z pracy osobistej.</div></div>
           : vehicles.isSuccess && vehicleList.length === 0 ? (
             <div className="card"><div className="empty">Najpierw dodaj pojazdy. <button className="btn-sm primary" onClick={() => setVehiclesOpen(true)}>Dodaj auto</button></div></div>
+          ) : tab === "pulpit" ? (
+            <Dashboard scope={scope} startHere={startDashboard} onStartHere={setStartDashboard}
+              onVehicle={(id) => { setVehicleId(id); setTab("lista"); }}
+              onOpen={(vehicleId, routeId) => { setVehicleId(vehicleId); setTab("lista"); setDrawerVariant(null); setDrawerRoute(routeId); }} />
           ) : fleet.isError && !fleet.data ? <div className="card"><div className="empty">Nie udało się wczytać tras: {(fleet.error as Error).message}</div></div>
           : (
             <>
@@ -598,6 +604,7 @@ export default function App() {
           onClose={() => { setDrawerRoute(null); setDrawerVariant(null); }} onCompare={() => { setDrawerRoute(null); setCompareRoute(drawer.route_id); }}
           onEditRoute={() => { setDrawerRoute(null); setEditRoute(drawer.route_id); }}
           actions={{
+            onLocated: () => run(async () => { await api.recalc(drawer.variant_id); }, "Zapisano położenie, trasa przeliczona."),
             onSavePaid: (s) => mutate(drawer, (v) => api.paidSections(drawer.variant_id, v, s, scope), "Zapisano płatne odcinki."),
             onSaveSettings: (b) => mutate(drawer, (v) => api.settings(drawer.variant_id, v, b, scope), "Zapisano ustawienia wariantu."),
             onStops: (order, remove, notes, prev) => mutate(drawer, (v) => api.setStops(drawer.variant_id, v, order, remove, notes, scope), "Zapisano kolejność punktów.",

@@ -1,7 +1,7 @@
 """Baza danych (SQLite): zapisane tabele zleceń i rankingi pod nazwą nadaną przez użytkownika.
 
 Plik bazy: zmienna środowiskowa ``LTL_DB_PATH`` albo ``data/umoyalogis.db`` w katalogu projektu.
-Każda operacja otwiera własne krótkie połączenie (bezpieczne przy wielu sesjach Streamlita).
+Każda operacja otwiera własne krótkie połączenie (bezpieczne przy wielu równoległych żądaniach).
 """
 from __future__ import annotations
 
@@ -321,7 +321,7 @@ class Store:
                 if col not in have:
                     try:
                         c.execute(f"ALTER TABLE routes ADD COLUMN {col} {ddl}")
-                    except sqlite3.OperationalError as e:                    # drugi proces (Streamlit i API startują razem) zdążył pierwszy
+                    except sqlite3.OperationalError as e:                    # drugi proces zdążył pierwszy
                         if "duplicate column" not in str(e).lower():
                             raise
 
@@ -933,12 +933,6 @@ class Store:
                       (f"sim_ws:{key}", payload))
         return rev
 
-    def prune_sim_workspaces(self, prefix: str, max_age_days: int = 14) -> int:
-        """Usuwa stany robocze Symulatora (Streamlit, klucze ``prefix...``) nieruszane od ``max_age_days`` dni (każda karta przeglądarki ma własny)."""
-        cutoff = (datetime.now() - timedelta(days=max_age_days)).isoformat(timespec="seconds")
-        with self._conn() as c:
-            return c.execute("DELETE FROM meta WHERE key LIKE ? AND json_extract(value, '$.saved_at') < ?", (f"sim_ws:{prefix}%", cutoff)).rowcount
-
     def delete_sim_workspace(self, key: str) -> None:
         with self._conn() as c:
             c.execute("DELETE FROM meta WHERE key=?", (f"sim_ws:{key}",))
@@ -1360,7 +1354,7 @@ class Store:
 
     def save_pool(self, owner: str, orders: pd.DataFrame) -> int:
         """Zapamiętuje zlecenia z ostatniego wyszukiwania danego użytkownika (formatu) - Kalkulator dodaje z nich zlecenia do tras.
-        Symulator (Streamlit) i Kalkulator (API) to osobne procesy/sesje, więc pula leży w bazie."""
+        Pula leży w bazie, skąd czyta ją Kalkulator (API)."""
         cols = [c for c in self.POOL_FIELDS if c in orders.columns]
         recs = json.loads(orders[cols].to_json(orient="records", date_format="iso", force_ascii=False))
         with self._conn() as c:

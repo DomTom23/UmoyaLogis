@@ -1,11 +1,12 @@
 # Symulator Tras LTL
 
-Streamlit + Pandas + Leaflet (własny komponent mapy). Wklejasz dane z Timocom / Trans.eu, aplikacja liczy koszty
+FastAPI + React (Symulator i Kalkulator) + Pandas + Leaflet. Wklejasz dane z Timocom / Trans.eu, aplikacja liczy koszty
 i podpowiada najbardziej zyskowne doładunki (TOP 10).
 
 ```
 pip install -r requirements-dev.txt
-streamlit run app.py
+cd web && npm ci && npm run build && cd ..
+uvicorn api.app:app --port 8502     # Symulator: /symulator, Kalkulator: /
 pytest
 ```
 
@@ -19,7 +20,6 @@ Uruchomienie na serwerze biurowym (Docker, hasło, kopie zapasowe): [DEPLOY.md](
 | `ltl/routing.py` | trasy po drogach dla ciężarówek: Valhalla (`truck`, bez klucza) lub OpenRouteService (HGV, klucz), fallback: linie proste |
 | `ltl/route_edit.py` | punkty pośrednie (via) i przeliczanie kosztów po edycji trasy |
 | `ltl/optimizer.py` | kombinacje do 4 zleceń, kontrola LDM/tonażu w każdym punkcie, limit odchylenia |
-| `ltl/mapview.py`, `ltl/map_component/` | interaktywna mapa Leaflet (komponent Streamlit): zielone = załadunek, czerwone = rozładunek; przeciągnięcie fragmentu trasy dodaje punkt pośredni, przeciągnięcie punktu przesuwa go, dwuklik usuwa |
 
 Odchylenie = dystans trasy − dystans najdłuższego zlecenia w kombinacji.
 Offline kody pocztowe są mapowane na środek kraju, więc odległości w obrębie jednego kraju są wtedy zawyżone/zaniżone.
@@ -125,20 +125,14 @@ wczytuje i usuwa się w kroku 1 („Zapisane tabele zleceń”), rankingi ogląd
   przeszły przez filtr duplikatów. Uwaga: osobne ładunki z tej samej okolicy do tej samej okolicy też się wtedy nie połączą.
 * Stratne warianty (zysk ≤ 0) są ukrywane.
 
-## Interfejs: Symulator (Streamlit) i Kalkulator (React)
+## Interfejs: Symulator i Kalkulator (React)
 
-Aplikacja ma dwie części, które łączą przyciski w nagłówkach (i wspólne logowanie kontami):
+Aplikacja ma dwie części (jeden proces, port 8502), które łączy przełącznik „Symulator | Kalkulator” w pasku i wspólne logowanie kontami:
 
-* **🧮 Symulator** (Streamlit, port 8501) - wyszukiwanie doładunków. Pięć zakładek: **1 · Dane**, **2 · Zlecenia**, **3 · Start i punkty**,
-  **4 · Warianty i trasa** (ranking i mapa w jednym miejscu: trasa wybranego wariantu jest niebieska, pozostałe szare i podpisane numerem z tabeli)
-  oraz **5 · Warianty FTL** (osobny ranking wariantów ze zleceniem FTL: typ FTL albo ponad 11,9 LDM; FTL nie dostaje cen szacunkowych). Po „Szukaj doładunków” widok sam przechodzi do zakładki Zlecenia, a przyciski „Dalej →” prowadzą do
-  kolejnych etapów. Panel „Ustawienia” (koszty, szukanie, terminy, trasy) zapisuje się automatycznie w formacie ustawień konta.
-  Wygląd ustawia `.streamlit/config.toml` oraz `ltl/ui.py`. Wymaga Streamlit ≥ 1.67.
-* **✨ Nowy Symulator (beta)** (React, adres `/symulator` w Kalkulatorze, przełącznik „Symulator | Kalkulator” w pasku) - Symulator przenoszony stopniowo ze Streamlita:
-  ustawienia (generowane ze schematu, koszty i kursy wspólne dla wszystkich kont), wczytanie ofert z tekstu i plików, tabela zleceń z kwalifikacją i poprawkami liczb,
-  ranking wariantów LTL i FTL po drogach z mapą (szare pozostałe warianty), start pojazdu, data wyjazdu, punkty dodatkowe i własne ładunki, zapisane tabele, historia ofert
-  oraz wysyłka wariantu do Kalkulatora. Wczytane oferty i poprawki zapisują się na serwerze (przeżywają odświeżenie, nową kartę i inne urządzenie). W Streamlicie zostają
-  jeszcze edycja przebiegu trasy na mapie i diagnostyka kodu pocztowego.
+* **🧮 Symulator** (React, adres `/symulator`; stary Symulator w Streamlicie został usunięty) - wyszukiwanie doładunków: ustawienia (generowane ze schematu; koszty i kursy walut wspólne dla wszystkich kont,
+  kursy z NBP co 12 godzin), wczytanie ofert z tekstu i plików, tabela zleceń z kwalifikacją i poprawkami, ranking wariantów LTL i FTL po drogach z mapą, edycją przebiegu i kolejności punktów,
+  start pojazdu, powrót, punkty dodatkowe i własne ładunki, statusy zleceń (Fix, Sprawdzone), zapisane tabele i rankingi, historia ofert oraz wysyłka wariantu do Kalkulatora.
+  Wczytane oferty i poprawki zapisują się na serwerze (przeżywają odświeżenie, nową kartę i inne urządzenie).
 * **🧰 Kalkulator** (React + API, port 8502, katalog `web/` i `api/`) - jedyny panel do układania tras. Lista „Trasy/Zlecenia”:
   tabela tras z rozwijanymi zleceniami (kolumny jak w arkuszu firmy: frachty, anulowanie, dodatkowe wynagrodzenie, płatności z listami
   rozwijanymi, km, stawki, marża zlecenia i trasy, koszty, prom/tunel), filtry pod nagłówkami, sortowanie, wybór kolumn, edycja w

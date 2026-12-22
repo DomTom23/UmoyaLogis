@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api } from "./api";
 import { fmtMoney } from "./format";
+import { badNumbers, badNumbersText, formatDecimal, numberIn } from "./num";
 import type { ParsedOffer, PoolOrder, RouteSheet, Scope } from "./types";
 
 interface Props {
@@ -27,8 +28,8 @@ const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 /** Pola formularza z oferty rozpoznanej z giełdy (to, czego w tekście nie było, zostaje puste - użytkownik dopisze). */
 function fromOffer(o: ParsedOffer): Record<string, string> {
   return { ...emptyManual, client: o.client, start_country: o.start_country, start_postal: o.start_postal, start_city: o.start_city,
-    end_country: o.end_country, end_postal: o.end_postal, end_city: o.end_city, ldm: str(o.ldm), weight_t: str(o.weight_t), price_eur: str(o.price_eur),
-    load_date: str(o.load_date), unload_date: str(o.unload_date), distance_km: str(o.distance_km), pay_term_days: str(o.pay_term_days),
+    end_country: o.end_country, end_postal: o.end_postal, end_city: o.end_city, ldm: formatDecimal(o.ldm), weight_t: formatDecimal(o.weight_t), price_eur: formatDecimal(o.price_eur),
+    load_date: str(o.load_date), unload_date: str(o.unload_date), distance_km: formatDecimal(o.distance_km), pay_term_days: str(o.pay_term_days),
     description: o.description, load_type: o.load_type, source: o.source, load_from: str(o.load_from), load_to: str(o.load_to),
     unload_from: str(o.unload_from), unload_to: str(o.unload_to) };
 }
@@ -76,14 +77,16 @@ export function AddDialog({ routes, fmt, defaultRouteId, payTerms, initialText, 
     const tgt = route ? { variantId: route.variant_id, version: route.version } : null;
     if (tab === "pool") onSubmit(tgt, [...picked], []);
     else {
-      const num = (s: string) => (s === "" ? 0 : Number(s.replace(",", ".")));
-      const orNull = (s: string) => (s === "" ? null : Number(s.replace(",", ".")));
-      onSubmit(tgt, [], [{ ...m, ldm: num(m.ldm), weight_t: num(m.weight_t), price_eur: num(m.price_eur), distance_km: orNull(m.distance_km),
+      const num = (s: string, max?: number) => numberIn(s, 0, max) ?? 0;
+      const orNull = (s: string, max?: number) => numberIn(s, 0, max) ?? null;
+      onSubmit(tgt, [], [{ ...m, ldm: num(m.ldm, 100), weight_t: num(m.weight_t, 200), price_eur: num(m.price_eur), distance_km: orNull(m.distance_km),
         pay_term_days: orNull(m.pay_term_days), load_date: m.load_date || null, unload_date: m.unload_date || null,
         load_from: m.load_from || null, load_to: m.load_to || null, unload_from: m.unload_from || null, unload_to: m.unload_to || null }]);
     }
   };
-  const manualOk = m.start_country.length === 2 && m.start_postal && m.end_country.length === 2 && m.end_postal;
+  const bad = badNumbers({ LDM: [m.ldm, 0, 100], waga: [m.weight_t, 0, 200], fracht: [m.price_eur, 0], dystans: [m.distance_km, 0] });
+  const datesBack = !!(m.load_date && m.unload_date && m.unload_date < m.load_date);
+  const manualOk = m.start_country.length === 2 && m.start_postal && m.end_country.length === 2 && m.end_postal && !bad.length && !datesBack;
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setM({ ...m, [k]: e.target.value });
   const offer = offers[sel];
   const need = (k: string, label: string) => tab === "paste" && !!offer && offer.missing.includes(label) && !m[k];    // pole, które trzeba dopisać
@@ -102,11 +105,12 @@ export function AddDialog({ routes, fmt, defaultRouteId, payTerms, initialText, 
       <label className="field">Rozładunek: kod pocztowy<input value={m.end_postal} onChange={set("end_postal")} /></label>
       <label className="field">Rozładunek: miejscowość<input value={m.end_city} onChange={set("end_city")} /></label>
       <label className={`field ${need("unload_date", "data rozładunku") ? "need" : ""}`}>Data rozładunku<input type="date" value={m.unload_date} onChange={set("unload_date")} /></label>
-      <label className="field">LDM<input type="number" step="0.1" value={m.ldm} onChange={set("ldm")} /></label>
-      <label className="field">Waga (t)<input type="number" step="0.1" value={m.weight_t} onChange={set("weight_t")} /></label>
-      <label className={`field ${need("price_eur", "fracht") ? "need" : ""}`}>Fracht (€)<input type="number" step="0.01" value={m.price_eur} onChange={set("price_eur")} />
+      <label className="field">LDM<input inputMode="decimal" value={m.ldm} onChange={set("ldm")} /></label>
+      <label className="field">Waga (t)<input inputMode="decimal" value={m.weight_t} onChange={set("weight_t")} /></label>
+      <label className={`field ${need("price_eur", "fracht") ? "need" : ""}`}>Fracht (€)<input inputMode="decimal" value={m.price_eur} onChange={set("price_eur")} />
         {need("price_eur", "fracht") && <span className="need-hint">dopisz</span>}</label>
-      <label className="field">Dystans (km)<input type="number" step="1" value={m.distance_km} onChange={set("distance_km")} placeholder="puste = szacunek z kodów" /></label>
+      <label className="field">Dystans (km)<input inputMode="decimal" value={m.distance_km} onChange={set("distance_km")} placeholder="puste = szacunek z kodów" /></label>
+      {(bad.length > 0 || datesBack) && <p className="small neg wide" role="alert">{[badNumbersText(bad), datesBack ? "Data rozładunku jest przed datą załadunku." : ""].filter(Boolean).join(" ")}</p>}
       <label className="field">Termin płatności
         <select value={m.pay_term_days} onChange={set("pay_term_days")}><option value="">— wybierz —</option>
           {payTerms.map((d) => <option key={d} value={d}>{d} dni</option>)}</select></label>

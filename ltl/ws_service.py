@@ -10,7 +10,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import cached_property
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Callable
 
 import pandas as pd
@@ -20,6 +20,7 @@ from . import order_db
 from . import quality
 from . import route_sheet as rsh
 from . import runtime
+from . import validate
 from . import workspace as ws
 from .geo import Geocoder
 from .routing import LRUCache
@@ -31,7 +32,7 @@ from . import nbp
 from . import archive as arch
 from .storage import Locked, PlanConflict, StatusConflict, Store
 from . import route_order
-from .ws_eval import Eval, calendar_days, end_point, evaluate_plan, make_route_fn
+from .ws_eval import Eval, calendar_days, end_point, evaluate_plan, make_route_fn, plan_points, stop_points, unlocated_points, unlocated_text
 
 class NeedsForce(Exception):
     """Zakończenie trasy wymaga potwierdzenia: trasy nie udało się dokładnie policzyć (do archiwum trafiłyby przybliżone liczby)."""
@@ -148,7 +149,10 @@ class WorkspaceService:
         if not vehicle:
             return []
         plan = self._plan(vrow)
-        return ws.validate(plan, vehicle["max_ldm"], vehicle["max_weight_t"]) if (plan["orders"] or plan["stops"]) else []
+        if not (plan["orders"] or plan["stops"]):
+            return []
+        return (ws.validate(plan, vehicle["max_ldm"], vehicle["max_weight_t"]) + ws.data_warnings(plan)
+                + [unlocated_text(u) for u in unlocated_points(plan_points(plan))])
 
     # ------------------------------------------------------------ arkusz wariantu i auta
     def _plan(self, vrow: dict) -> dict:
@@ -303,6 +307,7 @@ class WorkspaceService:
         assumptions = {"fuel_eur_l": v["s_fuel"], "cons_l_100km": v["s_cons"], "toll_eur_km": v["s_toll"], "day_cost_eur": v["s_day"],
                        "speed_kmh": v["s_speed"], "handling_h": v["s_hand"], "channel_eur": v["s_chan"], "tunnel_eur": v["s_tun"], "windows": bool(v["s_win"]),
                        "countries": v.get("s_countries") or []}
+        unlocated = [{"country": u["country"], "postal": u["postal"]} for u in unlocated_points(stop_points(e.v.stops))] if e is not None else []
         start_info = None                                 # skąd startuje trasa: własny punkt / koniec poprzedniej trasy / baza auta
         if e is not None:
             s0 = e.v.stops[0] if e.v.stops and e.v.stops[0].kind == "S" else None
@@ -313,7 +318,7 @@ class WorkspaceService:
         return jsonable({
             "variant_id": vrow["id"], "label": vrow["label"], "version": vrow["version"], "updated_by": vrow["updated_by"],
             "updated_at": vrow["updated_at"], "note": plan.get("note", ""), "start_at": plan.get("start_at"),
-            "row": route_row, "children": children, "evaluated": e is not None, "why": why, "problems": problems,
+            "row": route_row, "children": children, "evaluated": e is not None, "why": why, "problems": problems, "unlocated": unlocated,
             "route_info": info, "cost": cost, "by_country": by_country, "schedule": sched, "crossings": crossings,
             "paid_sections": plan.get("paid_sections", []), "end": end, "end_point": end_point(plan, ctx.geocode) if plan["orders"] else None,
             "assumptions": assumptions, "start": start_info, "estimated_orders": estimated,
@@ -375,6 +380,72 @@ class WorkspaceService:
             return [t() for t in tasks]
         with ThreadPoolExecutor(max_workers=min(self.FLEET_WORKERS, len(tasks))) as ex:
             return list(ex.map(lambda t: t(), tasks))
+
+    # ------------------------------------------------------------ pulpit (ekran startowy)
+    DUE_SOON_DAYS = 7        # „płatność za chwilę”: termin w tylu dniach
+
+    def dashboard(self, scope: str, owner: str, today: date | None = None) -> dict:
+        """Ekran startowy: trasy w trakcie, należności (po terminie i z bliskim terminem) oraz stan aut. Liczy się z samych zapisanych planów - bez
+        wyznaczania tras po drogach, więc otwiera się od razu. Płatności dotyczą tras w trakcie i zakończonych (robocze nie są jeszcze wykonane)."""
+        today = today or date.today()
+        active, vehicles, overdue, soon = [], [], [], []
+        open_total = 0.0
+        no_term = drafts = 0
+        for veh in self.vehicles():
+            state = {"id": veh["id"], "name": veh["name"], "busy": False, "last_place": "", "last_date": None, "next_code": "", "next_start": None,
+                     "base": " ".join(x for x in (veh.get("start_country"), veh.get("start_postal"), veh.get("start_city")) if x)}
+            for r in self.store.list_routes(scope, owner, veh["id"]):
+                row = self.store.get_variant(r["active_variant_id"]) if r["active_variant_id"] else None
+                if row is None:
+                    continue
+                plan = self._plan(row)
+                orders = {o["id"]: o for o in plan["orders"]}
+                first = next((orders.get(s.get("order_id")) for s in plan["stops"] if s["kind"] == "L"), None)
+                last = next((orders.get(s.get("order_id")) for s in reversed(plan["stops"]) if s["kind"] == "U"), None)
+                loads = [o["load_date"] for o in plan["orders"] if o.get("load_date")]
+                ends = [o["unload_date"] for o in plan["orders"] if o.get("unload_date")]
+                start = plan["start_at"][:10] if plan.get("start_at") else (min(loads) if loads else None)
+                end = max(ends) if ends else None
+                origin = rsh.place_label(first["start_country"], first["start_postal"], first["start_city"]) if first else "—"
+                target = rsh.place_label(last["end_country"], last["end_postal"], last["end_city"]) if last else "—"
+                if r["status"] == "draft":
+                    drafts += 1
+                    if plan["orders"] and not state["next_code"]:
+                        state["next_code"], state["next_start"] = r["code"], start
+                    continue
+                if r["status"] == "active":
+                    state["busy"] = True
+                    active.append({"route_id": r["id"], "vehicle_id": veh["id"], "vehicle": veh["name"], "code": r["code"], "driver": r.get("driver", ""),
+                                   "from": origin, "to": target, "start": start, "end": end, "n_orders": len(orders),
+                                   "revenue": round(sum(ws.order_revenue(o) for o in plan["orders"]), 2), "late": bool(end and end < today.isoformat())})
+                if last and (state["last_date"] is None or (end or "") >= state["last_date"]):
+                    state["last_place"], state["last_date"] = target, end
+                for o in plan["orders"]:
+                    amount = ws.order_revenue(o)
+                    status = o.get("pay_status") or ws.PAY_STATUSES[0]
+                    if amount <= 0 or status == "opłacone":
+                        continue
+                    open_total += amount
+                    due = None
+                    if o.get("unload_date") and o.get("pay_term_days"):
+                        due = date.fromisoformat(o["unload_date"]) + timedelta(days=int(o["pay_term_days"]))
+                    late = status == "przeterminowane" or (due is not None and due < today)
+                    item = {"route_id": r["id"], "vehicle_id": veh["id"], "vehicle": veh["name"], "code": r["code"], "order_id": o["id"],
+                            "client": o.get("client") or "", "amount": round(amount, 2), "due": due.isoformat() if due else None,
+                            "days": (today - due).days if due else None, "route_status": r["status"]}
+                    if late:
+                        overdue.append(item)
+                    elif due is not None and (due - today).days <= self.DUE_SOON_DAYS:
+                        soon.append(item)
+                    elif due is None:
+                        no_term += 1
+            vehicles.append(state)
+        active.sort(key=lambda x: x["end"] or "9999")
+        overdue.sort(key=lambda x: x["due"] or "")
+        soon.sort(key=lambda x: x["due"])
+        return {"today": today.isoformat(), "active": active, "vehicles": vehicles, "drafts": drafts,
+                "payments": {"overdue": overdue, "soon": soon, "overdue_total": round(sum(x["amount"] for x in overdue), 2),
+                             "soon_total": round(sum(x["amount"] for x in soon), 2), "open_total": round(open_total, 2), "no_term": no_term}}
 
     # ------------------------------------------------------------ mapa
     def map_data(self, ctx: WsCtx, vehicle: dict, vrow: dict, routes: list[dict] | None = None, route: dict | None = None) -> dict:
@@ -638,6 +709,7 @@ class WorkspaceService:
         """Edycja pól zleceń (zleceniodawca, cena, dyspozytor, płatności…) z kontrolą wersji. Zwraca (nowa wersja, ``{"pool": bool, "workspace": bool}``):
         zmiany wspólnych pól zapisują się też na liście zleceń (patrz ``sync_order_lists``)."""
         changes: list[tuple[dict, dict]] = []
+        edits = [validate.order_values(ed) for ed in edits]                     # ujemne, nieczytelne itp. = błąd zanim cokolwiek się zapisze
         row = self.store.get_variant(variant_id)
         done = row is not None and row["route_status"] == "done"
         if done and any(k != "order_id" and k not in arch.DONE_EDITABLE for ed in edits for k in ed):
@@ -770,6 +842,7 @@ class WorkspaceService:
         clean = {k: v for k, v in (fields or {}).items() if k in self.POOL_EDIT_FIELDS}
         if not clean:
             raise ValueError("Brak pól do zmiany.")
+        clean = validate.order_values(clean)
         after = dict(before)
         for k, v in clean.items():
             if k in ("client", "start_city", "end_city", "start_postal", "end_postal", "start_country", "end_country"):
@@ -808,11 +881,15 @@ class WorkspaceService:
         return {"order": fresh, "lists": lists, **result}
 
     def set_paid_sections(self, variant_id: int, version: int, sections: list[dict], user: str) -> int:
+        for s in sections:
+            validate.number(s.get("cost_eur"), "Koszt płatnego odcinka", validate.MAX_EUR)
         clean = rsh.clean_paid_sections(sections)
         return self.edit_variant(variant_id, version, lambda p: p.__setitem__("paid_sections", clean), user)
 
     def set_settings(self, variant_id: int, version: int, label: str | None, note: str | None, start_at: str | None,
                      user: str) -> int:
+        start_at = validate.stamp(start_at, "Data wyjazdu")
+
         def mutate(plan: dict) -> None:
             if note is not None:
                 plan["note"] = note
@@ -848,8 +925,7 @@ class WorkspaceService:
         trasy auta, a bez niej miejsce startu pojazdu); ``base`` = wymuś start z bazy (miejsca startu pojazdu) mimo poprzedniej trasy;
         ``start_at`` = data i godzina wyjazdu (puste = automatycznie, tak by zdążyć na pierwszy załadunek)."""
         new = self.start_point(ctx, start) if (start and not base) else None
-        if start_at:
-            datetime.fromisoformat(start_at)                      # zła data = ValueError (400)
+        start_at = validate.stamp(start_at, "Data wyjazdu")                # zła data = ValueError (400)
 
         def mutate(plan: dict) -> None:
             ws.apply_start(plan, new, base, start_at)
@@ -858,8 +934,9 @@ class WorkspaceService:
     @staticmethod
     def start_point(ctx: WsCtx, start: dict) -> dict:
         """Własny punkt startowy planu z kraju, kodu i miejscowości (współrzędne z kodu pocztowego); ValueError przy błędnym kraju lub kodzie."""
-        country, postal = str(start.get("country", "")).strip().upper(), str(start.get("postal", "")).strip()
-        if len(country) != 2 or not postal:
+        country = validate.country(start.get("country"), "Kraj punktu startowego")
+        postal = validate.postal(start.get("postal"), "Kod punktu startowego")
+        if not country or not postal:
             raise ValueError("Podaj dwuliterowy kod kraju i kod pocztowy punktu startowego.")
         lat, lon = ctx.geocode(country, postal)
         return {"country": country, "postal": postal, "city": str(start.get("city", "")).strip(), "lat": lat, "lon": lon}
@@ -1061,8 +1138,8 @@ class WorkspaceService:
             row = {**r, "price_eur": price, "price_estimated": r.get("price_kind") == "szacunek", "price_note": r.get("price_note") or "",
                    "price_rule": r.get("price_rule") or ""}
             ws.insert_order(p2, row, li, ui)
-            e, _w, problems = evaluate_plan(ctx, p2, vehicle, chain)
-            return item, e, problems
+            e, _w, _p = evaluate_plan(ctx, p2, vehicle, chain)
+            return item, e, ws.validate(p2, vehicle["max_ldm"], vehicle["max_weight_t"])     # odrzuca tylko błędy planu, nie ostrzeżenia o danych
 
         with ThreadPoolExecutor(max_workers=4) as ex:
             checked = list(ex.map(verify, top))
@@ -1108,8 +1185,8 @@ class WorkspaceService:
 
     def add_waypoint(self, ctx: WsCtx, variant_id: int, version: int, country: str, postal: str, city: str, note: str,
                      position: int | None, user: str) -> int:
-        country = country.strip().upper()
-        if len(country) != 2 or not postal.strip():
+        country, postal = validate.country(country, "Kraj punktu"), validate.postal(postal, "Kod punktu")
+        if not country or not postal:
             raise ValueError("Podaj dwuliterowy kod kraju i kod pocztowy.")
         lat, lon = ctx.geocode(country, postal.strip())
         return self.edit_variant(variant_id, version, lambda p: ws.add_waypoint(p, country, postal, city, lat, lon, note, position), user)
@@ -1142,6 +1219,7 @@ class WorkspaceService:
         Zmiany wspólnych pól zapisują się też na liście zleceń (``lists`` w odpowiedzi)."""
         result: dict = {}
         changes: list[tuple[dict, dict]] = []
+        fields = validate.order_values(fields)
 
         def mutate(plan: dict) -> None:
             if not any(o["id"] == order_id for o in plan["orders"]):

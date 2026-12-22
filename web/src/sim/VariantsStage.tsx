@@ -167,6 +167,12 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
         <div className="best-banner" role="note">
           <div className="big">🏆 Najlepszy wariant: {best.order_ids.length} {plural(best.order_ids.length, "zlecenie", "zlecenia", "zleceń")} ({best.order_ids.join(" + ")}) · zysk {eur(best.profit)} · {fmtDec1(best.days)} dnia · {eur(best.profit_per_day)}/dzień</div>
           <div className="small muted">naczepa {fmtDec1(best.ldm)}/{String(meta?.max_ldm ?? 15.6).replace(".", ",")} LDM, {fmtDec1(best.weight_t)}/{String(meta?.max_t ?? 26).replace(".", ",")} t{ranking?.estimated ? "" : " · trasa po drogach dla ciężarówek"}. Kliknij wiersz w tabeli, aby wybrać inny wariant.</div>
+          {best.profit_firm != null && (
+            <div className={`bb-est ${best.profit_firm < 0 ? "bad" : ""}`}>
+              ⚠ Ten zysk zawiera ceny szacunkowe ({best.estimated_ids.join(", ")}{best.estimated_revenue ? `: ${eur(best.estimated_revenue)}` : ""}), nie z ofert.
+              {" "}<b>Bez nich: {eur(best.profit_firm)}</b>{best.profit_firm < 0 ? " - wariant jest stratny, jeśli nie uzyskasz tych cen." : "."}
+            </div>
+          )}
         </div>
         <div className="card">
           <div className="sim-toolbar"><span className="small muted">{shown.length} {plural(shown.length, "wariant", "warianty", "wariantów")}, {view === "firm" ? "od największego zysku bez szacunków" : "od najbardziej zyskownego"} ({ranking?.estimated ? "szacunek: linie proste" : "po rzeczywistych trasach"}). Kliknij wiersz, aby zobaczyć trasę na mapie.</span>

@@ -75,7 +75,7 @@ Step "Czekam na gotowosc aplikacji"
 $ok = $false
 foreach ($i in 1..40) {
     try {
-        $r = Invoke-WebRequest -UseBasicParsing "http://localhost:$Port/_stcore/health" -TimeoutSec 3
+        $r = Invoke-WebRequest -UseBasicParsing "http://localhost:$WorkspacePort/api/session" -TimeoutSec 3
         if ($r.StatusCode -eq 200) { $ok = $true; break }
     } catch { }
     Start-Sleep -Seconds 3
@@ -99,6 +99,6 @@ Write-Host "Zadanie '$task' ustawione (kopie w $InstallDir\data\backups)."
 
 Step "Gotowe"
 $ip = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq "Up" } | Select-Object -First 1).IPv4Address.IPAddress
-Write-Host "Symulator na tym komputerze:  http://localhost:$Port      Kalkulator: http://localhost:$WorkspacePort" -ForegroundColor Green
-if ($ip) { Write-Host "Z innych komputerow w biurze:  Symulator http://${ip}:$Port   Kalkulator http://${ip}:$WorkspacePort   (nadaj serwerowi staly adres IP w routerze)" -ForegroundColor Green }
+Write-Host "Symulator na tym komputerze:  http://localhost:$WorkspacePort/symulator      Kalkulator: http://localhost:$WorkspacePort" -ForegroundColor Green
+if ($ip) { Write-Host "Z innych komputerow w biurze:  Symulator http://${ip}:$WorkspacePort/symulator   Kalkulator http://${ip}:$WorkspacePort   (nadaj serwerowi staly adres IP w routerze)" -ForegroundColor Green }
 Write-Host "Logi: docker compose logs -f app   |   Aktualizacja: ponownie uruchom ten skrypt"

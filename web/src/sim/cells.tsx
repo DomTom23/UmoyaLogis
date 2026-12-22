@@ -1,17 +1,9 @@
 import { useState } from "react";
+import { NumInput } from "../num";
 
 /** Komórka liczbowa do poprawienia: zmiana zatwierdza się po wyjściu z pola i uruchamia nową kwalifikację. */
 export function NumCell({ value, onCommit, label }: { value: number | null | undefined; onCommit: (v: number | null) => void; label: string }) {
-  const [text, setText] = useState<string | null>(null);
-  const shown = text ?? (value === null || value === undefined ? "" : String(value));
-  const commit = () => {
-    if (text === null) return;
-    const n = text.trim() === "" ? null : Number(text.replace(",", "."));
-    setText(null);
-    if (n === null || Number.isFinite(n)) { if (n !== (value ?? null)) onCommit(n); }
-  };
-  return <input className="cell-num" inputMode="decimal" value={shown} aria-label={label}
-                onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />;
+  return <NumInput className="cell-num" commit="blur" min={0} value={value} aria-label={label} onValue={onCommit} />;
 }
 
 /** Komórka tekstowa (zleceniodawca): zmiana zatwierdza się po wyjściu z pola. */

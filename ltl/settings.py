@@ -138,21 +138,6 @@ def sanitize(data: dict | None, default_bodies: tuple = (), all_bodies: tuple = 
     return out
 
 
-def snapshot(state, rules_records: list | None = None) -> dict:
-    """Ustawienia formatu (bez wspólnych) z `st.session_state` jako słownik do zapisu."""
-    return {k: state[k] for k in FORMAT_KEYS if k in state}
-
-
-def global_snapshot(state, rules_records: list | None) -> dict:
-    """Bieżące ustawienia wspólne z `st.session_state` (+ reguły cen) jako słownik do zapisu."""
-    snap = {k: state[k] for k in GLOBAL_KEYS if k in state}
-    if rules_records is not None:
-        snap[RULES_KEY] = rules_records
-    if state.get("s_countries_cur") is not None:                   # tabelę krajów edytuje się w React; Streamlit tylko ją przepisuje, żeby autozapis jej nie skasował
-        snap[COUNTRY_KEY] = state["s_countries_cur"]
-    return snap
-
-
 def global_part(values: dict) -> dict:
     """Z pełnych (sanityzowanych) ustawień zostawia tylko wspólne."""
     out = {k: values[k] for k in GLOBAL_KEYS if k in values}

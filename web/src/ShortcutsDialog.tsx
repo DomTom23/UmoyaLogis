@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 
 const KEYS: [string, string][] = [
   ["?", "Ta lista skrótów"], ["/", "Szukaj w trasach i zleceniach"], ["N", "Nowa trasa"], ["A", "Dodaj zlecenie"],
+  ["0", "Pulpit (ekran startowy)"],
   ["1 … 5", "Lista · Zlecenia z wyszukiwania · Kalendarz · Mapa · Archiwum"], ["Ctrl + Z", "Cofnij ostatnią zmianę (dodanie, usunięcie, przeniesienie, kolejność)"],
   ["Esc", "Zamknij okno albo szufladę"],
 ];
