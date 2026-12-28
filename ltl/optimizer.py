@@ -100,18 +100,19 @@ class Variant:
         return sorted(self.order_ids, key=lambda i: (first.get(i, len(self.stops)), list(self.order_ids).index(i)))
 
 
-def _best_route(idx, D, ldm, wt, max_ldm, max_wt, bound=float("inf"), d0=None, ok=None):
+def _best_route(idx, D, ldm, wt, max_ldm, max_wt, bound=float("inf"), d0=None, ok=None, longest=None):
     """Najkrótsza kolejność punktów (DFS z odcinaniem). Punkty zlecenia i: 2i (L), 2i+1 (U).
 
     Zwraca (dystans, [kolejność punktów]) lub None. `idx` to lista indeksów zleceń. `d0` (opcjonalnie) to
     odległości od miejsca startu pojazdu do punktów - wlicza dojazd do pierwszego załadunku.
+    `longest` (tylko dla dwóch zleceń): wynik dłuższy niż tyle i tak zostanie odrzucony, więc takich kolejności nie sprawdzamy w `ok`.
     `D` może być macierzą numpy albo listą list (ta druga jest ok. 3x szybsza przy odczycie pojedynczych komórek).
     """
     k = len(idx)
     if not isinstance(D, list):
         D = D.tolist()
     if k == 2 and bound == float("inf"):
-        return _best_route_pair(idx, D, ldm, wt, max_ldm, max_wt, d0, ok)
+        return _best_route_pair(idx, D, ldm, wt, max_ldm, max_wt, d0, ok, longest)
     best = [bound, None]
     order = []
     full = (1 << k) - 1
@@ -158,7 +159,7 @@ _PAIR_ORDERS = (((0, 0), (0, 1), (1, 0), (1, 1)),
                 ((1, 0), (1, 1), (0, 0), (0, 1)))
 
 
-def _best_route_pair(idx, D, ldm, wt, max_ldm, max_wt, d0, ok):
+def _best_route_pair(idx, D, ldm, wt, max_ldm, max_wt, d0, ok, longest=None):
     """To samo co DFS w `_best_route` dla dokładnie dwóch zleceń, bez rekurencji: sprawdza sześć układów w tej samej
     kolejności i wybiera pierwszy o najmniejszym dystansie (jak odcinanie `dist >= best` w DFS)."""
     o = (idx[0], idx[1])
@@ -181,7 +182,7 @@ def _best_route_pair(idx, D, ldm, wt, max_ldm, max_wt, d0, ok):
         dist = 0.0 if d0 is None else d0[pts[0]]
         for a, b in zip(pts, pts[1:]):
             dist += D[a][b]
-        if dist >= best_d:
+        if dist >= best_d or (longest is not None and dist > longest):
             continue
         if ok is not None and not ok(pts):
             continue
@@ -219,10 +220,11 @@ _T_J = np.array([[j for j, _ in seq] for seq in _TRIPLES])    # (90, 6): które 
 _T_U = np.array([[u for _, u in seq] for seq in _TRIPLES])    # (90, 6): 0 = załadunek, 1 = rozładunek
 
 
-def best_routes_triples(batch, D, ldm, wt, max_ldm, max_wt, d0=None, ok=None) -> list:
+def best_routes_triples(batch, D, ldm, wt, max_ldm, max_wt, d0=None, ok=None, longest=None) -> list:
     """To samo co `_best_route` dla wielu zestawów po TRZY zlecenia naraz (numpy zamiast rekurencji): wszystkie 90 kolejności każdego zestawu jest liczone razem,
     a wybór jest ten sam co w DFS - pierwsza w porządku DFS o najmniejszym dystansie (kolejność dodawania odległości taka sama, więc liczby są bitowo te same);
-    z ``ok`` (okna czasowe) bierzemy pierwszą, która ``ok`` przyjmuje. ``D`` to macierz numpy; zwraca listę ``(dystans, kolejność)`` albo ``None`` dla każdego zestawu."""
+    z ``ok`` (okna czasowe) bierzemy pierwszą, która ``ok`` przyjmuje; ``longest[t]`` = kolejność dłuższa niż tyle nie jest już potrzebna (zestaw ma krótszą), więc
+    dalej nie szukamy i wynikiem jest ``None``. ``D`` to macierz numpy; zwraca listę ``(dystans, kolejność)`` albo ``None`` dla każdego zestawu."""
     if not batch:
         return []
     idx = np.asarray(batch, dtype=np.int64)                    # (T, 3)
@@ -252,7 +254,7 @@ def best_routes_triples(batch, D, ldm, wt, max_ldm, max_wt, d0=None, ok=None) ->
             continue
         found = None
         for s in np.lexsort((np.arange(c.size), c)):           # rosnąco wg dystansu, remis = kolejność DFS
-            if not np.isfinite(c[s]):
+            if not np.isfinite(c[s]) or (longest is not None and c[s] > longest[t]):
                 break
             seq = [int(x) for x in pts[t, s]]
             if ok(seq):
@@ -279,11 +281,13 @@ def _seq_profile(seq, D, ldm, wt):
     return la_l, la_w, link
 
 
-def _insert(seq, j, D, ldm, wt, max_ldm, max_wt, ok=None, pre=None):
+def _insert(seq, j, D, ldm, wt, max_ldm, max_wt, ok=None, pre=None, useless=None):
     """Najtańsze dołożenie zlecenia j (punkty 2j, 2j+1) do istniejącej kolejności `seq`.
 
     Zwraca (nowa kolejność, przyrost dystansu) albo None, gdy nie mieści się na naczepie.
     Kolejność jest sprawdzana dla każdej pozycji załadunku i rozładunku (załadunek przed rozładunkiem).
+    `useless(przyrost)`: czy wynik z takim (i każdym większym) przyrostem i tak zostanie odrzucony - pozycje sprawdzamy od najtańszej, więc przy pierwszej
+    takiej kończymy bez sprawdzania okien czasowych pozostałych.
     Odległości łączące punkty `seq` z nowymi są liczone raz na punkt (a nie dla każdej pary pozycji).
     """
     if not isinstance(D, list):
@@ -325,6 +329,8 @@ def _insert(seq, j, D, ldm, wt, max_ldm, max_wt, ok=None, pre=None):
                 best = (delta, i, k)
     if cands is not None:
         for delta, i, k in sorted(cands):
+            if useless is not None and useless(delta):
+                return None
             new_seq = seq[:i] + [P] + seq[i:k] + [Q] + seq[k:]
             if ok(new_seq):
                 return new_seq, delta
@@ -503,7 +509,7 @@ def find_best_combinations(
         for j in market:
             if j == m or pos[j] < pos[m] or far[j] or not pair_ok(m, j):
                 continue
-            r = _best_route([m, j], Dl, ldm, wt, opt.max_ldm, opt.max_weight_t, ok=ok_seq)
+            r = _best_route([m, j], Dl, ldm, wt, opt.max_ldm, opt.max_weight_t, ok=ok_seq, longest=limit + single[m] + 1e-6)       # dłuższe odrzuca warunek poniżej
             if r and r[0] - single[m] <= opt.max_detour_km + slack:       # wstępne odsiewanie; limit sprawdza wiązka
                 lst.append((price[j] / (max(r[0] - single[m] - slack, 0.0) + 50.0), j))   # przychód za dodatkowy km
         lst.sort(reverse=True)
@@ -547,14 +553,16 @@ def find_best_combinations(
                     if evals > budget_end:        # budżet tego zlecenia głównego wyczerpany - idziemy do następnego
                         cut = stats["truncated"] = True
                         break
-                    ins = _insert(seq, j, Dl, ldm, wt, opt.max_ldm, opt.max_weight_t, ok_seq, pre)
+                    fk = key | {j}
+                    known = new[fk][1] if fk in new else float("inf")
+                    ins = _insert(seq, j, Dl, ldm, wt, opt.max_ldm, opt.max_weight_t, ok_seq, pre,
+                                  lambda d: total + d - seed[m][1] > opt.max_detour_km or known <= total + d)            # te same dwa warunki, które odrzucają wynik niżej
                     if ins is None:
                         continue
                     nseq, delta = ins
                     ntotal = total + delta
                     if ntotal - seed[m][1] > opt.max_detour_km:
                         continue
-                    fk = key | {j}
                     if fk in new and new[fk][1] <= ntotal:
                         continue
                     new[fk] = (nseq, ntotal)
@@ -565,13 +573,12 @@ def find_best_combinations(
             scored = []
             infeasible = []
             triple_keys = [fk for fk in new if len(fk) == 3]        # trójki: kolejności wszystkich naraz (numpy), wynik jak z DFS
-            triples = dict(zip(triple_keys, best_routes_triples([sorted(fk) for fk in triple_keys], D, ldm, wt, opt.max_ldm, opt.max_weight_t, d0=d0, ok=ok_seq))) if triple_keys else {}
+            fulls = {fk: (ntotal, 0.0) if plan.trivial else plan.length_and_hours(nseq) for fk, (nseq, ntotal) in new.items()}
+            # kolejność trójki przydaje się tylko, gdy cała trasa jest krótsza od już znanej; dojazd do punktów dodatkowych i powrót mogą ją jedynie wydłużyć
+            triples = dict(zip(triple_keys, best_routes_triples([sorted(fk) for fk in triple_keys], D, ldm, wt, opt.max_ldm, opt.max_weight_t, d0=d0, ok=ok_seq,
+                                                                longest=[fulls[fk][0] + 1e-6 for fk in triple_keys]))) if triple_keys else {}
             for fk, (nseq, ntotal) in new.items():
-                cal_h = 0.0
-                if plan.trivial:
-                    full = ntotal
-                else:
-                    full, cal_h = plan.length_and_hours(nseq)
+                full, cal_h = fulls[fk]
                 if len(fk) <= 3:  # małe zestawy: dokładna kolejność (z dojazdem ze startu)
                     r = triples[fk] if fk in triples else _best_route(sorted(fk), Dl, ldm, wt, opt.max_ldm, opt.max_weight_t, d0=d0, ok=ok_seq)
                     if r:
@@ -609,6 +616,7 @@ class _Planner:
     def __init__(self, D, lats, lons, d0, origin, waypoints, tctx=None, pspec=None, end=None, Dl=None):
         self.D, self.d0, self.origin, self.wps, self.end = D, d0, origin, waypoints, end
         self.tctx, self.pspec = tctx, pspec
+        self._timing: dict = {}
         if tctx is not None:
             self.Dl = D.tolist() if Dl is None else Dl
             hp = tctx.params
@@ -685,8 +693,20 @@ class _Planner:
             return True
         if self.surely_late(nodes):
             return False
-        legs, specs = self.legs_and_specs(nodes)
-        return simulate(legs, specs, self.tctx.params, fast=True).feasible
+        return self.timing(nodes)[0]
+
+    def timing(self, nodes) -> tuple:
+        """(czy mieści się w oknach, czas od wyjazdu do końca w godzinach) z pamięcią: ta sama kolejność wraca wielokrotnie - inna droga do tego samego zestawu,
+        dokładne ułożenie trójki, a potem liczenie zysku."""
+        key = tuple(nodes)
+        hit = self._timing.get(key)
+        if hit is None:
+            legs, specs = self.legs_and_specs(nodes)
+            r = simulate(legs, specs, self.tctx.params, fast=True)
+            if len(self._timing) >= 150_000:         # granica pamięci (ok. 40 MB)
+                self._timing.clear()
+            hit = self._timing[key] = (r.feasible, r.total_h)
+        return hit
 
     def seq_feasible(self, seq) -> bool:
         return self.feasible(([-1] if self.origin else []) + list(seq))
@@ -726,8 +746,7 @@ class _Planner:
         dist = sum(self.dist(a, b) for a, b in zip(nodes, nodes[1:]))
         if self.tctx is None:
             return dist, 0.0
-        legs, specs = self.legs_and_specs(nodes)
-        return dist, simulate(legs, specs, self.tctx.params, fast=True).total_h
+        return dist, self.timing(nodes)[1]
 
 
 def _build_variant(df, D, single, res, cost: CostParams, ldm=None, wt=None, plan=None, wp_h=0.0) -> Variant:

@@ -10,7 +10,7 @@ import { FIXED_LABEL, fixedState } from "./fixed";
 import { Mod } from "./Mod";
 import { STATUS_HELP, StatusSelect, statusOf, type OrderStatus } from "./status";
 import type { SimOrder, SimStop, SimVariant, Via, VariantDetail as Detail } from "./types";
-import { CHECKS, CheckBadges, checksOf } from "../checks";
+import { CHECKS, checkName, CheckBadges, checksOf } from "../checks";
 
 const SimMap = lazy(() => import("./SimMap").then((m) => ({ default: m.SimMap })));
 
@@ -99,15 +99,19 @@ function StepsTable({ rows, meta, orders, onReorder, onEditOrder, onEditMany }: 
                 <button className="mv" disabled={busy || i + 1 > hi} aria-label={`Krok ${n} niżej`} title="Przesuń niżej" onClick={() => void move(i, i + 1)}>▼</button></>}</td>
               {cols.map((c) => {
                 const raw = text(r[c]);
-                const v = ["Ładunek", "Na naczepie po", "Do następnego"].includes(c) ? raw.replace(/(\d)\.(\d)/g, "$1,$2") : raw;      // liczby po polsku (przecinek), daty dd.mm zostają
+                const v = ["Ładunek", "Na naczepie po", "Do następnego", "Status"].includes(c) ? raw.replace(/(\d)\.(\d)/g, "$1,$2") : raw;      // liczby po polsku (przecinek), daty dd.mm zostają
                 let cell: ReactNode = v;
-                if (c === "Zlecenie" && o) cell = <>{v} <CheckBadges items={checksOf(o)} /></>;
+                if (c === "Operacja" && /^(🟢|🔴)/u.test(v)) { const x = v.replace(/^(🟢|🔴)\s*/u, ""); cell = <><span className={`op-ar ${m?.kind ?? ""}`}>{x.slice(0, 1)}</span>{x.slice(1)}</>; }      // kolor niesie strzałka, jak na mapie
+                if (c === "Przyjazd" && /^\S+ \S+$/.test(v)) { const [a, b] = v.split(" "); cell = <>{a}<br />{b}</>; }
+                if (["Na naczepie po", "Do następnego"].includes(c) && v.includes(" · ")) cell = v.split(" · ").map((x, k) => <div key={k}>{x}</div>);      // jedna liczba w wierszu - tabela mieści się bez przewijania
+                if (c === "Okno" && v.includes(" – ")) { const [a, b] = v.split(" – "); cell = <>{a} –<br />{b}</>; }
+                if (c === "Zlecenie" && o) cell = <>{v}<div><CheckBadges items={checksOf(o)} /></div></>;
                 if (o) {
                   if (c === "Zleceniodawca") cell = <TextCell value={raw === "—" ? "" : raw} label={`Krok ${n} ${oid}: zleceniodawca`} onCommit={(x) => onEditOrder(oid, "client", x)} />;
                   else if (c === "Miejsce") cell = <PlaceDate o={o} side={side} onEdit={onEditOrder} onEditMany={onEditMany} labels={{ place: `Krok ${n} ${oid}: miejsce`, date: `Krok ${n} ${oid}: data` }} />;
-                  else if (c === "Ładunek") cell = <span className="load-cell"><NumCell value={Number(o.ldm)} label={`Krok ${n} ${oid}: LDM`} onCommit={(x) => onEditOrder(oid, "ldm", x)} /> LDM · <NumCell value={Number(o.weight_t)} label={`Krok ${n} ${oid}: tony`} onCommit={(x) => onEditOrder(oid, "weight_t", x)} /> t</span>;
+                  else if (c === "Ładunek") cell = <span className="load-cell"><NumCell value={Number(o.ldm)} label={`Krok ${n} ${oid}: LDM`} onCommit={(x) => onEditOrder(oid, "ldm", x)} /><i>LDM</i><NumCell value={Number(o.weight_t)} label={`Krok ${n} ${oid}: tony`} onCommit={(x) => onEditOrder(oid, "weight_t", x)} /><i>t</i></span>;
                 }
-                return <td key={c} className={`${c === "Krok" || c === "Zlecenie" ? "strong" : ""} ${c.includes("(km)") ? "r" : ""} ${c === "Status" && v.includes("⚠") ? "neg" : ""}`}>{cell}</td>;
+                return <td key={c} className={`${c === "Status" ? "st-cell" : c === "Okno" ? "win-cell" : ""} ${c === "Krok" || c === "Zlecenie" ? "strong" : ""} ${c.includes("(km)") ? "r" : ""} ${c === "Status" && v.includes("⚠") ? "neg" : ""}`}>{cell}</td>;
               })}
             </tr>
           );
@@ -357,7 +361,7 @@ export function VariantDetail({ v, aid, kind, orders, all, mandatory, fixed, fix
           <Mod id="alerty" title="Ostrzeżenia i przeprawy">
         {!!d?.checks?.length && (
           <div className="alert warn check-alert" role="alert">⚠ <b>Do sprawdzenia przez spedytora przed przyjęciem:</b>
-            <ul className="est-rules">{d.checks.map((c) => <li key={`${c.code}-${c.id}`}><b>{c.id || "Cały wariant"}</b> - {CHECKS[c.code].name.toLowerCase()}: {c.why}<div className="small">{CHECKS[c.code].advice}{c.code === "oversize" ? ` Opis: ${String(byId.get(c.id ?? "")?.description ?? "")}` : ""}</div></li>)}</ul></div>
+            <ul className="est-rules">{d.checks.map((c) => <li key={`${c.code}-${c.id}`}><b>{c.id || "Cały wariant"}</b> - {checkName(c.code)}: {c.why}<div className="small">{CHECKS[c.code].advice}{c.code === "oversize" ? ` Opis: ${String(byId.get(c.id ?? "")?.description ?? "")}` : ""}</div></li>)}</ul></div>
         )}
         {d?.late.length ? <div className="alert warn" role="alert">⏰ Ten wariant nie mieści się w oknach czasowych: {d.late.join("; ")}. Zmień datę wyjazdu, tolerancję spóźnienia albo wybierz inny wariant.</div> : null}
         {d && d.route.notes.length > 0 && <div className="alert info">Trasę wyznaczono po uproszczeniu zapytania ({d.route.notes.join("; ")}) - sprawdź przebieg na mapie.</div>}

@@ -32,5 +32,12 @@ export function CtrlWheelZoom() {
     host.addEventListener("wheel", onWheel, { capture: true, passive: true });
     return () => { host.removeEventListener("wheel", onWheel, { capture: true }); window.clearTimeout(timer); hint.remove(); };
   }, [map]);
+  useEffect(() => {                                                // mapa zmienia rozmiar razem z układem strony (zwinięte ustawienia, wyższy panel obok), a Leaflet sam tego nie widzi
+    const box = map.getContainer();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => map.invalidateSize({ animate: false }));
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [map]);
   return null;
 }

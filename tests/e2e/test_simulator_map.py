@@ -34,7 +34,7 @@ def test_map_pins_are_numbered_on_top_and_route_shows_info_on_hover(make_stack, 
     assert all(re.fullmatch(r"[SRW]\w*|\d+(,\d+)*", t) for t in texts), texts          # numery kroków jak w „Przebiegu krok po kroku”, w tym samym miejscu łączone („1,2”)
     # żaden punkt nie jest zakryty (ani przez podpis wariantu #, ani przez linię): w środku pinezki leży ona sama
     for i in range(pins.count()):
-        pins.nth(i).scroll_into_view_if_needed()                                            # elementFromPoint działa tylko w widocznej części strony
+        pins.nth(i).evaluate("e => e.scrollIntoView({ block: 'center' })")                                            # elementFromPoint działa tylko w widocznej części strony
         box = pins.nth(i).bounding_box()
         top = page.evaluate("([x, y]) => { const e = document.elementFromPoint(x, y); return e ? e.outerHTML.slice(0, 120) + ' | ' + (e.closest('.pin') ? 'PIN' : 'INNE') : 'BRAK'; }", [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2])
         assert top.endswith("PIN"), f"pinezka {texts[i]} jest zakryta: {top}"

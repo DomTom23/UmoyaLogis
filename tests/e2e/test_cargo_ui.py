@@ -79,6 +79,8 @@ def test_simulator_marks_heavy_orders_and_profit_column_is_red_only_when_negativ
     weight = page.get_by_label("Waga T4")
     weight.fill("8")
     weight.press("Enter")
+    page.get_by_role("button", name="dużo ton na 1 LDM 1").wait_for()
+    page.locator(".notes-help > summary").click()
     page.wait_for_selector(".alert.heavy")
     assert "nie są wykluczane" in page.locator(".alert.heavy").inner_text() and "LDM przeliczono" in page.locator(".alert.heavy").inner_text()
     row = page.locator(".sim-grid tbody tr").filter(has=page.get_by_label("Waga T4"))

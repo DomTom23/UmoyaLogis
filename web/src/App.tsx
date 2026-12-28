@@ -485,9 +485,9 @@ export default function App() {
         <div className="top-left">
           <nav className="seg modes" aria-label="Moduły">
             <button className={mode === "sim" ? "on" : ""} aria-current={mode === "sim" ? "page" : undefined} onClick={() => goMode("sim")}
-                    title="Symulator: wyszukiwanie doładunków z ofert giełdowych"><Calculator size={15} /> Symulator</button>
+                    title="Symulator: wyszukiwanie doładunków z ofert giełdowych"><Search size={15} /> Symulator</button>
             <button className={mode === "calc" ? "on" : ""} aria-current={mode === "calc" ? "page" : undefined} onClick={() => goMode("calc")}
-                    title="Kalkulator: układanie tras, warianty, koszty i marża"><Search size={15} /> Kalkulator</button>
+                    title="Kalkulator: układanie tras, warianty, koszty i marża"><Calculator size={15} /> Kalkulator</button>
           </nav>
         </div>
         <div className="top-right">
@@ -548,7 +548,7 @@ export default function App() {
               {vehicleList.map((v) => <option key={v.id} value={v.id}>{v.name} · tras: {v.n_routes} · zleceń: {v.n_orders}{v.n_done ? ` · zakończonych: ${v.n_done}` : ""}</option>)}
             </select>
           </label>
-          {vehicle && <span className="small muted">Limit {vehicle.max_ldm} LDM / {vehicle.max_weight_t} t · start: {[vehicle.start_country, vehicle.start_postal, vehicle.start_city].filter(Boolean).join(" ") || "—"}</span>}
+          {vehicle && <span className="small muted">Limit {String(vehicle.max_ldm).replace(".", ",")} LDM / {String(vehicle.max_weight_t).replace(".", ",")} t · start: {[vehicle.start_country, vehicle.start_postal, vehicle.start_city].filter(Boolean).join(" ") || "—"}</span>}
           <FleetFetching />
           {fleet.isError && fleet.data && <span className="small neg">Brak połączenia z serwerem - pokazuję ostatnio wczytane dane.</span>}
         </div>

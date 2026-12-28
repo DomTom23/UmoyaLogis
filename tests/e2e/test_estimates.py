@@ -29,6 +29,7 @@ def test_simulator_marks_and_describes_estimated_prices_and_follows_settings(mak
                                                     "points": [], "startManual": False, "startAt": ""}})
     page.goto(s.api_url + "/symulator")
     page.wait_for_selector(".sim-grid tbody tr td.strong")
+    page.locator(".notes-help > summary").click()
     legend = page.locator(".alert.est").first
     legend.wait_for()
     txt = legend.inner_text()
@@ -68,6 +69,7 @@ def test_workspace_calculator_keeps_estimate_mark_from_pool_to_route_table(make_
     page.wait_for_selector("tr.row-route")
     page.get_by_role("button", name="Zlecenia z wyszukiwania").click()
     page.wait_for_selector(".offers-grid tbody tr")
+    page.locator(".offers-notes > summary").click()
     assert "1 zleceń ma cenę szacunkową" in page.locator(".alert.est").inner_text() or "1 zleceń" in page.locator(".alert.est").inner_text()
     row = page.locator(".offers-grid tbody tr").filter(has_text="E1")
     assert "~300" in row.locator("td.est-cell").inner_text() and "szac." in row.inner_text()

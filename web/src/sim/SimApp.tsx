@@ -53,6 +53,11 @@ export function SimApp({ fmt, toast, onFormatChange, onCalculator }: {
   const [parsing, setParsing] = useState(false);
   const [sendFor, setSendFor] = useState<SimVariant | null>(null);
   const [transeuFor, setTranseuFor] = useState<SimOrder[] | null>(null);          // zlecenia do ponownego znalezienia na Trans.eu
+  const [hideSettings, setHideSettings] = useState(() => { try { return localStorage.getItem("ltl_sim_settings") === "hidden"; } catch { return false; } });      // szeroki ekran: więcej miejsca na tabele
+  const toggleSettings = (hide: boolean) => {
+    setHideSettings(hide);
+    try { localStorage.setItem("ltl_sim_settings", hide ? "hidden" : "shown"); } catch { /* brak dostępu do pamięci przeglądarki */ }
+  };
   const [settingsOpen, setSettingsOpen] = useState(false);          // wąski ekran: ustawienia w rozwijanym panelu
   const online = settings?.import.opt_online ?? true;
   const base = ws?.base ?? [];
@@ -321,11 +326,12 @@ export function SimApp({ fmt, toast, onFormatChange, onCalculator }: {
         <div><h1>Symulator</h1><p>Wklej oferty z giełdy, a aplikacja znajdzie najbardziej opłacalne doładunki: zestaw do {String(settings.values.s_maxldm ?? 15.6).replace(".", ",")} LDM / {String(settings.values.s_maxt ?? 26).replace(".", ",")} t, terminy i trasy po drogach.</p></div>
         <div className="head-actions">
           <button className="btn sim-settings-toggle" onClick={() => setSettingsOpen(!settingsOpen)} aria-expanded={settingsOpen}><SlidersHorizontal size={16} /> Ustawienia</button>
+          {hideSettings && <button className="btn sim-settings-show" onClick={() => toggleSettings(false)}><SlidersHorizontal size={16} /> Pokaż ustawienia</button>}
         </div>
       </div>
       {undoLabel && <button className="undo-bar" onClick={undoLast} title="Cofa ostatnią poprawkę wartości zlecenia (też w bazie zleceń). Skrót: Ctrl+Z poza polami tekstowymi."><Undo2 size={15} /> Cofnij zmianę {undoLabel}</button>}
-      <div className={`sim-layout ${settingsOpen ? "settings-open" : ""}`}>
-        <SettingsPanel settings={settings} saving={sim.saving} error={sim.error} onChange={(c) => sim.change(c)} onRules={(r) => sim.change({}, r)}
+      <div className={`sim-layout ${settingsOpen ? "settings-open" : ""} ${hideSettings ? "settings-hidden" : ""}`}>
+        <SettingsPanel onHide={() => toggleSettings(true)} settings={settings} saving={sim.saving} error={sim.error} onChange={(c) => sim.change(c)} onRules={(r) => sim.change({}, r)}
                        onCreateFormat={createFormat} onDeleteFormat={deleteFormat} canDelete={effFmt !== "Domyślny"} />
         <div className="sim-main">
           {ws.fromCalculator && <FromCalculatorBanner info={ws.fromCalculator} nBase={base.length} onGo={go} onCalculator={onCalculator} onClose={() => work.update({ fromCalculator: null }, false)} />}

@@ -167,3 +167,39 @@ def test_requirement_known_only_from_a_duplicate_is_shown_on_the_remaining_offer
     assert use.tolist() == [True, False] and out.loc[0, "needs"] == "w duplikacie T1: ADR"
     other, _, _ = _run([{"weight_t": 5.0, "ldm": 4.0}, {"weight_t": 15.0, "ldm": 10.0, "extras": "ADR"}])       # inna waga = inny ładunek
     assert other.loc[0, "needs"] == ""
+
+
+def test_near_zero_weight_and_ldm_are_flagged_but_small_parcels_are_not():
+    out, use, _ = _run([{"weight_t": 0.01, "ldm": 0.01, "price_eur": 800.0}, {"weight_t": 0.05, "ldm": 0.4, "end_postal": "69001"}, {"weight_t": 0.02, "ldm": 13.6, "end_postal": "33000"}])
+    assert use.all() and out["tiny"].tolist() == ["w ofercie 0,01 LDM i 0,01 t", "", "w ofercie 13,6 LDM i 0,02 t"]
+
+
+def test_analysis_summary_splits_missing_prices_and_reports_an_archival_set(tmp_path, monkeypatch):
+    from ltl import sim_service
+    from ltl.sim_service import SimService
+    from ltl.storage import Store
+    monkeypatch.setattr(sim_service, "Geocoder", lambda online=True: _SvcGeo())
+    svc = SimService(Store(str(tmp_path / "t.db")))
+    monkeypatch.setattr(SimService, "_analysis_key", lambda self, name, p, df, online, geo: f"{self.today()}")
+    base = {"source": "Trans.eu", "start_country": "DE", "start_postal": "10115", "end_country": "FR", "end_postal": "75001", "load_date": "2026-12-10", "unload_date": "2026-12-12",
+            "weight_t": 3.0, "ldm": 2.0, "distance_km": 1000.0, "price_eur": 1000.0, "client": "K", "load_type": "LTL"}
+    rows = [{**base, "id": "A"}, {**base, "id": "B", "load_type": "FTL", "ldm": 13.6, "price_eur": None, "end_postal": "69001"},
+            {**base, "id": "C", "ldm": 0.5, "price_eur": None, "end_postal": "33000", "load_date": "2026-12-20"}, {**base, "id": "D", "end_postal": "13001", "load_date": "2026-12-21", "unload_date": "2026-12-23"},
+            {**base, "id": "E", "end_postal": "59000", "load_date": "2026-12-21", "unload_date": "2026-12-23"}]
+    day = {"now": date(2026, 12, 1)}
+    monkeypatch.setattr(SimService, "today", staticmethod(lambda: day["now"]))
+    s = svc.analyze(None, rows, online=False)["summary"]
+    assert {x["label"]: x["count"] for x in s["no_price"]} == {"FTL bez ceny": 1, "szacunek poniżej minimum reguły": 1} and s["archival"] == 0
+    day["now"] = date(2026, 12, 15)                                  # A i B minęły (2 z 5): odpadają
+    s = svc.analyze(None, rows, online=False)["summary"]
+    assert {"reason": "data załadunku minęła", "count": 2} in s["reasons"] and s["archival"] == 0
+    day["now"] = date(2027, 1, 10)                                   # minęły wszystkie: zestaw archiwalny, nic nie odpada za datę
+    s = svc.analyze(None, rows, online=False)["summary"]
+    assert s["archival"] == 5 and not any(r["reason"].startswith("data") for r in s["reasons"])
+
+
+class _SvcGeo(Geo):
+    cache: dict = {}
+
+    def cache_report(self):
+        return {}

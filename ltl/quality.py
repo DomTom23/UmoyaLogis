@@ -88,6 +88,17 @@ def order_needs(order: dict) -> str:
     return "; ".join(x for x in (f"w opisie: {text}" if text else "", dup) if x)
 
 
+TINY = 0.05                 # t i LDM: tyle wpisuje się w pole wymagane przez giełdę, gdy prawdziwej wartości się nie podaje („0,01”)
+
+
+def tiny_load(ldm, weight) -> str:
+    """Opis podejrzanie małego ładunku (waga i LDM bliskie zera albo cała naczepa bez wagi); taka oferta jedzie w wariantach „za darmo”. Pusty tekst = w porządku."""
+    if ldm is None or weight is None or pd.isna(ldm) or pd.isna(weight) or weight > TINY or (TINY < ldm < 2):
+        return ""
+    g = lambda x: f"{float(x):.2f}".rstrip("0").rstrip(".").replace(".", ",")
+    return f"w ofercie {g(ldm)} LDM i {g(weight)} t"
+
+
 KM_BELOW_LINE = 0.95        # dystans z oferty krótszy niż 95% linii prostej między kodami jest niemożliwy (literówka w kodzie, km albo inne miejsce)
 
 
@@ -150,6 +161,7 @@ def flag_cargo_checks(orders: pd.DataFrame, rules: CargoRules) -> pd.DataFrame:
     precise = [r.get("distance_est_km") if r.get("geo_precise", True) else None for r in recs]
     df["needs"] = pd.Series([order_needs(r) for r in recs], index=df.index, dtype=object)
     df["bad_km"] = pd.Series([km_issue(r.get("distance_km"), e) for r, e in zip(recs, precise)], index=df.index, dtype=object)
+    df["tiny"] = pd.Series([tiny_load(r["ldm"], r["weight_t"]) for r in recs], index=df.index, dtype=object)
     df["over_std"] = pd.Series([over_std_reason(r.get("ldm"), r.get("weight_t"), rules) for r in recs], index=df.index, dtype=object)
     df["extra_points"] = pd.Series([extra_points_reason(r.get("distance_km"), r.get("distance_est_km") if r.get("geo_precise", True) else None,
                                                         r.get("description")) for r in recs], index=df.index, dtype=object)
@@ -169,6 +181,7 @@ def annotate_row(row: dict, rules: CargoRules | None = None) -> dict:
     row["over_std"] = over_std_reason(row.get("ldm"), row.get("weight_t"), rules)
     row["extra_points"] = order_extra_points(row)
     row["needs"] = order_needs(row)
+    row["tiny"] = tiny_load(row.get("ldm"), row.get("weight_t"))
     row["bad_km"] = km_issue(row.get("distance_km"), order_est_km(row))
     row["quality_note"] = " ".join(x for x in (SWAP_NOTE if swapped else "", date_issue_text(row.get("load_date"), row.get("unload_date"))) if x)
     return row

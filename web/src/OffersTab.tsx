@@ -8,7 +8,7 @@ import { dragHandle, getDrag, setDrag, useDrag } from "./dnd";
 import { fmtDec1, fmtInt, heavyTitle, plural } from "./format";
 import { PlaceEditor } from "./PlaceEditor";
 import type { PoolOrder, RouteSheet } from "./types";
-import { CheckNotes } from "./checks";
+import { CheckNotes, checksOf } from "./checks";
 
 type SortKey = "id" | "client" | "from" | "to" | "load" | "ldm" | "weight" | "price" | "km" | "ekm";
 interface Filters {
@@ -28,9 +28,11 @@ const day = (s?: string | null) => (s ? s.slice(0, 10) : "");
 const plDate = (s?: string | null) => { const d = day(s); return d ? `${d.slice(8, 10)}.${d.slice(5, 7)}` : "—"; };
 const place = (c: string, p: string, city?: string) => `${c} ${p}${city ? ` ${city}` : ""}`;
 
+const SHORT_KM = 30;
 const SORTERS: Record<SortKey, (o: PoolOrder) => string | number | null> = {
   id: (o) => o.id, client: (o) => (o.client ?? "").toLowerCase(), from: (o) => place(o.start_country, o.start_postal), to: (o) => place(o.end_country, o.end_postal),
-  load: (o) => day(o.load_date) || null, ldm: (o) => o.ldm, weight: (o) => o.weight_t, price: priceOf, km: kmOf, ekm: ekmOf,
+  load: (o) => day(o.load_date) || null, ldm: (o) => o.ldm, weight: (o) => o.weight_t, price: priceOf, km: kmOf,
+  ekm: (o) => ((kmOf(o) ?? 0) >= SHORT_KM ? ekmOf(o) : null),            // przy paru kilometrach stawka za km nic nie mówi (404 €/km): takie oferty są na końcu
 };
 
 /** Lista wszystkich zleceń z ostatniego wyszukiwania w Symulatorze: filtry, sortowanie i dodanie do trasy jednym kliknięciem. */
@@ -89,6 +91,9 @@ export function OffersTab({ routes, fmt, busy, onAdd, notify }: {
     });
   }, [orders, f, sort, where]);
 
+  const marks = ([["dużo ton na 1 LDM", (o) => !!o.heavy], ["rozładunek przed załadunkiem", (o) => !!o.date_issue], ["zamieniona waga i LDM", (o) => !!o.swapped],
+    ["cena szacunkowa", (o) => o.price_kind === "szacunek"], ["do sprawdzenia ⚠", (o) => checksOf(o).length > 0]] as [string, (o: PoolOrder) => boolean][])
+    .map(([t, test]) => [orders.filter(test).length, t] as [number, string]).filter(([n]) => n > 0);
   const set = <K extends keyof Filters>(k: K, v: Filters[K]) => { setF({ ...f, [k]: v }); setLimit(200); };
   const th = (key: SortKey, label: string, cls = "") => (
     <th className={cls} onClick={() => setSort(sort.key === key ? { key, desc: !sort.desc } : { key, desc: key === "ekm" || key === "price" })}
@@ -150,6 +155,8 @@ export function OffersTab({ routes, fmt, busy, onAdd, notify }: {
         <button className="btn-sm primary" disabled={!sel.length || adding || busy} onClick={() => add(sel)}>Dodaj zaznaczone ({sel.length}) do {targetCode}</button>
       </div>
       {orders.length > 0 && <div className="small muted offers-hint">Kliknij wartość w tabeli, aby ją poprawić (zleceniodawca, miejsca, daty, LDM, waga, fracht, km) - zmiana zapisuje się też w ofertach Symulatora. Zlecenia już dodane do tras poprawisz w tabeli tras.</div>}
+      {marks.length > 0 && (
+        <details className="notes-help offers-notes"><summary><b>Oznaczone oferty:</b> {marks.map(([n, t]) => `${t} - ${n}`).join(" · ")} <span className="link-btn">co to znaczy</span></summary>
       {orders.some((o) => o.heavy) && (
         <div className="alert heavy" role="note"><b>{orders.filter((o) => o.heavy).length} {plural(orders.filter((o) => o.heavy).length, "zlecenie ma", "zlecenia mają", "zleceń ma")} dużo ton na 1 LDM</b> (więcej niż norma z ustawień) -
           waga i LDM są zaznaczone jasną czerwienią. Takie zlecenia nie są wykluczane, tylko oznaczone.</div>
@@ -164,6 +171,8 @@ export function OffersTab({ routes, fmt, busy, onAdd, notify }: {
       {orders.some((o) => o.price_kind === "szacunek") && (
         <div className="alert est" role="note"><b>{orders.filter((o) => o.price_kind === "szacunek").length} zleceń ma cenę szacunkową</b> (<span className="badge est">szac.</span>, „~”, żółte tło) - to nie ceny z ofert, tylko wyliczenia
           wg reguł z Symulatora; najedź na cenę, aby zobaczyć opis. Po dodaniu do trasy zlecenie zachowuje oznaczenie, dopóki nie wpiszesz ceny ręcznie.</div>
+      )}
+        </details>
       )}
       <div className="offers-filters">
         <DebouncedInput className="search" placeholder="Szukaj: nr, klient, kod, miasto" value={f.q} onCommit={(v) => set("q", v)} />

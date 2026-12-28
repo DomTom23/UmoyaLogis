@@ -38,9 +38,10 @@ export function DataStage({ settings, busy, hasData, report, onChangeImport, onS
         </label>
         <div className="field">Pliki (txt, csv, tsv, xlsx)
           <div className="dropzone">
+            <span className="btn-sm pick-files" aria-hidden="true"><FilePlus2 size={14} /> Wybierz pliki</span>
             <input ref={input} type="file" multiple accept=".txt,.csv,.tsv,.xlsx,.xls" aria-label="Pliki z ofertami"
                    onChange={(e) => setFiles(Array.from(e.target.files ?? []))} />
-            <p className="small muted">Wklejony tekst i pliki są łączone; każde źródło może mieć inny format.</p>
+            <p className="small muted">Kliknij albo upuść pliki tutaj. Wklejony tekst i pliki są łączone; każde źródło może mieć inny format.</p>
             {files.length > 0 && <ul className="small files">{files.map((f) => <li key={f.name}><FilePlus2 size={13} /> {f.name}</li>)}</ul>}
           </div>
           <div className="sim-checks">
@@ -68,7 +69,7 @@ export function DataStage({ settings, busy, hasData, report, onChangeImport, onS
           <div className="sim-fold-body"><ol className="small">
             <li><b>Wklej oferty</b> z giełdy (lub kliknij „Wczytaj przykład”) i naciśnij <b>Szukaj doładunków</b>.</li>
             <li><b>Sprawdź zlecenia</b> - popraw błędy, uzupełnij brakujące ceny. Poprawki zapisują się w bazie zleceń.</li>
-            <li><b>Podaj start pojazdu</b> (kod pocztowy) i ewentualne <b>punkty dodatkowe</b> - lub pomiń (na górze zakładki „Warianty”).</li>
+            <li><b>Podaj start pojazdu</b> (kod pocztowy) i ewentualne <b>punkty dodatkowe</b> - lub pomiń (na dole zakładki „Warianty”).</li>
             <li><b>Wybierz wariant</b> z listy najlepszych doładunków: jego trasa jest na mapie niebieska, pozostałe szare. Dopracuj ją, przeciągając fragment linii - koszty przeliczą się same.</li>
           </ol></div>
         </details>

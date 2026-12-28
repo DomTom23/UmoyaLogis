@@ -799,11 +799,11 @@ input.invalid, input[aria-invalid="true"] { border-color: var(--bad) !important;
 
 /* TELEFON: lista tras jako karty (każdy wiersz = karta, pola w dwóch kolumnach z nazwą nad wartością) zamiast tabeli przewijanej w bok */
 @media (max-width: 700px) {
-  .table-scroll:has(> table.grid) { max-height: none; overflow: visible; }
-  table.grid, table.grid tbody { display: block; width: 100% !important; min-width: 0 !important; }
-  table.grid colgroup, table.grid thead, .legend-rows { display: none; }
-  table.grid tr { display: block; }
-  table.grid td { display: block; width: auto; border-right: 0; }
+  .table-scroll:has(> table.grid:not(.sim-grid):not(.offers-grid)) { max-height: none; overflow: visible; }
+  table.grid:not(.sim-grid):not(.offers-grid), table.grid:not(.sim-grid):not(.offers-grid) tbody { display: block; width: 100% !important; min-width: 0 !important; }
+  table.grid:not(.sim-grid):not(.offers-grid) colgroup, table.grid:not(.sim-grid):not(.offers-grid) thead, .legend-rows { display: none; }
+  table.grid:not(.sim-grid):not(.offers-grid) tr { display: block; }
+  table.grid:not(.sim-grid):not(.offers-grid) td { display: block; width: auto; border-right: 0; }
   table.grid tbody.sec-body tr.row-route, table.grid tbody.sec-body tr.row-variant, table.grid tbody.sec-body tr.row-child {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin: 8px; border: 1px solid var(--grid-strong); border-radius: 8px; overflow: hidden; }
   table.grid tbody.sec-body tr.row-variant { margin-left: 18px; }
@@ -818,3 +818,47 @@ input.invalid, input[aria-invalid="true"] { border-color: var(--bad) !important;
   table.grid .stack.r { justify-items: start; } table.grid .stack.r .line { justify-content: flex-start; }
   .sec-bar { flex-wrap: wrap; position: static; } .vhead-inner { flex-wrap: wrap; }
 }
+
+/* ---- uwagi do ofert: powody wykluczenia i znaczniki jako przyciski filtrujące tabelę (zamiast długich komunikatów nad nią) ---- */
+.order-notes { padding: 10px 14px; display: grid; gap: 8px; }
+.note-row { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; align-items: baseline; } .note-row > b { font-size: 13px; }
+.order-notes .chip b { margin-left: 3px; } .order-notes .chip.est:not(.on) { background: #fef3c7; border-color: #f6c85f; color: #78350f; }
+.order-notes .chip.flag:not(.on) { background: #ffedd5; border-color: #fb923c; color: #9a3412; } .order-notes .chip.red:not(.on) { background: #fdf2f2; border-color: #f1c0c0; color: #7f1d1d; }
+.notes-help > summary { cursor: pointer; font-size: 12.5px; color: var(--muted); } .focus-note { color: var(--blue); }
+.sim-orders > .alert { margin: 0; }
+@media (max-width: 640px) { .note-row { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
+/* zwijany panel ustawień (szeroki ekran); poniżej 1100 px działa dotychczasowy przycisk „Ustawienia” */
+.sim-settings-head { align-items: center; } .sim-settings-head h2 { flex: 1; }
+@media (min-width: 1101px) { .sim-layout.settings-hidden { grid-template-columns: minmax(0, 1fr); } .sim-layout.settings-hidden .sim-settings { display: none; } }
+@media (max-width: 1100px) { .sim-settings-hide, .sim-settings-show { display: none !important; } }
+.sim-group-body.formats { padding-top: 12px; }
+/* pliki: całe pole przyjmuje kliknięcie i upuszczenie (napis przeglądarki „Choose Files” był po angielsku) */
+.dropzone { position: relative; justify-items: start; } .dropzone:hover, .dropzone:focus-within { border-color: var(--blue); background: var(--blue-soft); }
+.dropzone input[type=file] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.dropzone p { margin: 0; } .pick-files { pointer-events: none; }
+.sim-data .how-it-works { margin: 0 16px 16px; }
+.route-card { flex: none; min-height: max-content; }
+/* ranking i przebieg: całe wiersze bez przewijania w bok przy 1440 px */
+.ranking { min-width: 0 !important; } .ranking td:nth-child(2) { white-space: normal; } .ranking td .nowrap { white-space: nowrap; }
+.detail-scroll:has(> .steps) { max-height: none; } .steps td:nth-child(n+5) { white-space: nowrap; }
+.steps th, .steps td { padding-left: 4px; padding-right: 4px; } .steps .op-ar { color: #15803d; } .steps .op-ar.U { color: #dc2626; } .steps .win-cell { font-size: 12px; } .steps .cell-text { min-width: 96px; width: 100%; } .steps .load-cell .cell-num { width: 46px; }
+.steps .chip-place { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.steps thead th { white-space: normal; line-height: 1.2; vertical-align: bottom; } .steps .cell-text { min-width: 84px; }
+.steps .st-cell { white-space: normal !important; min-width: 80px; max-width: 120px; } .steps td .badge.flag { margin-left: 0; } .steps .load-cell { display: inline-grid; grid-template-columns: auto auto; justify-content: start; align-items: center; gap: 2px 4px; }
+.steps .load-cell i { font-style: normal; font-size: 11px; color: var(--muted); }
+/* mapa wariantu tak wysoka jak kolumna obok - bez pustego miejsca pod nią */
+@media (min-width: 1280px) {
+  .vd-top { align-items: stretch; } .vd-map, .vd-map > .vm-body, .vd-map .map-wrap { display: flex; flex-direction: column; } .vd-map > .vm-body, .vd-map .map-wrap, .vd-map .sim-map { flex: 1 1 auto; }
+  .vd-map .sim-map { height: auto; }
+  .vd-map > .vm-body { max-height: max(720px, calc(100vh - 90px)); position: sticky; top: 76px; }          /* najwyżej wysokość okna; przy dłuższej kolumnie obok mapa jedzie razem z przewijaniem */
+}
+/* telefon: ranking wariantów jako karty (wszystkie liczby widać bez przewijania); szerokie tabele zleceń zostają tabelami przewijanymi w bok */
+@media (max-width: 700px) {
+  table.ranking, table.ranking tbody { display: block; } table.ranking thead { display: none; }
+  table.ranking tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 8px; border: 1px solid var(--grid-strong); border-radius: 8px; overflow: hidden; }
+  table.ranking tbody td { border-right: 0; text-align: left !important; min-width: 0 !important; padding: 6px 8px; max-width: none !important; }
+  table.ranking tbody td::before { content: attr(data-label); display: block; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  table.ranking tbody td:nth-child(1) { display: none; } table.ranking tbody td:nth-child(2), table.ranking tbody td.clients-col { grid-column: 1 / -1; }
+  table.ranking td .badge.est { margin-left: 0; }
+}
+.offers-notes { padding: 0 14px 10px; } .offers-notes > summary b { color: var(--ink); }
