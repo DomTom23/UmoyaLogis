@@ -26,7 +26,7 @@ export interface SimOrder {
   distance_est_km?: number | null; profit_single_eur?: number | null; geo_precise?: boolean;
   // ciężka oferta (więcej ton na 1 LDM niż norma z ustawień) jest tylko zaznaczana; LDM przeliczone z wagi ma w ``ldm_orig`` wartość z oferty
   heavy?: boolean; t_per_ldm?: number | null; ldm_orig?: number | null;
-  oversize?: string; over_std?: string; extra_points?: string;                                             // do sprawdzenia przez spedytora (patrz checks.tsx)
+  oversize?: string; over_std?: string; extra_points?: string; needs?: string; bad_km?: string;                                             // do sprawdzenia przez spedytora (patrz checks.tsx)
   // kontrola jakości danych: waga i LDM zamienione miejscami (poprawione) oraz rozładunek przed załadunkiem (data pomijana w oknach) - oferta zostaje, tylko zaznaczona
   swapped?: boolean; date_issue?: boolean; quality_note?: string;
   dup_also?: string;                       // ta sama oferta na drugiej giełdzie (wykluczone duplikaty: „Trans.eu T45”) - przy ofercie, która została

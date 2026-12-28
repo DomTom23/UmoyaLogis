@@ -209,7 +209,7 @@ def test_analysis_prices_low_offers_and_second_pass_uses_the_estimated_distance(
     plain, _, _ = _analyze(near, min_offer=0.0, short=ShortRule())
     assert plain.loc[0, "price_kind"] == "oferta" and plain.loc[0, "price_used_eur"] == 100.0
     # szacunek za drogi względem kosztu zlecenia: zostaje cena z oferty i oferta nie wypada z wyszukiwania
-    cheap, use2, _ = _analyze([{"price_eur": 100.0, "weight_t": 8.0, "ldm": 8.0, "distance_km": 50.0}], min_offer=250.0, est_ratio=2.0)
+    cheap, use2, _ = _analyze([{"price_eur": 100.0, "weight_t": 8.0, "ldm": 8.0, "distance_km": 170.0, "end_country": "PL", "end_postal": "66-400"}], min_offer=250.0, est_ratio=2.0, short=ShortRule(price_high=900.0))
     assert cheap.loc[0, "price_kind"] == "oferta" and cheap.loc[0, "price_used_eur"] == 100.0 and use2[0]
 
 

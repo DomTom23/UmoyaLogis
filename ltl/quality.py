@@ -12,6 +12,7 @@ import pandas as pd
 
 from .cargo import CargoRules, over_std_reason
 from .geo import COUNTRY_CENTROIDS, ROAD_FACTOR, haversine_km
+from .needs import to_ask
 from .offer_text import extra_stops_mention, oversize_reason
 
 EXTRA_KM_RATIO = 1.3        # km z oferty tyle razy większe niż wynika z kodów (i co najmniej o EXTRA_KM_MIN) = możliwe dodatkowe punkty
@@ -76,17 +77,69 @@ def extra_points_reason(offer_km, est_km, description="") -> str:
     return "; ".join(parts)
 
 
-def order_extra_points(order: dict) -> str:
-    """``extra_points_reason`` dla zapisanego zlecenia (plan trasy, pula): odległość z jego współrzędnych; punkt ze środka kraju nie jest podstawą."""
+def _text(x) -> str:
+    return x if isinstance(x, str) else ""
+
+
+def order_needs(order: dict) -> str:
+    """O co zapytać przed przyjęciem zlecenia (najazdy, HDS, wymiana palet, cło…) - z opisu i dodatków oferty."""
+    text = to_ask(_text(order.get("description")), _text(order.get("extras")))
+    dup = _text(order.get("needs_dup"))                 # wymaganie, o którym mówi tylko duplikat tej oferty na giełdzie (``pipeline.add_dup_needs``)
+    return "; ".join(x for x in (f"w opisie: {text}" if text else "", dup) if x)
+
+
+KM_BELOW_LINE = 0.95        # dystans z oferty krótszy niż 95% linii prostej między kodami jest niemożliwy (literówka w kodzie, km albo inne miejsce)
+
+
+def km_issue(offer_km, est_km) -> str:
+    """Opis niemożliwego dystansu z oferty (``est_km`` = linia prosta x ``ROAD_FACTOR``, tylko dla dokładnych położeń); pusty tekst = w porządku."""
+    if offer_km is None or est_km is None or pd.isna(offer_km) or pd.isna(est_km) or offer_km <= 0:
+        return ""
+    line = float(est_km) / ROAD_FACTOR
+    if line < 50 or float(offer_km) >= line * KM_BELOW_LINE:
+        return ""
+    return f"w ofercie {float(offer_km):.0f} km, a w linii prostej między kodami jest {line:.0f} km"
+
+
+def expired_day(row) -> date | None:
+    """Ostatni dzień, w którym można załadować (koniec okna załadunku albo data załadunku)."""
+    days = [d for d in (_day(row.get("load_to")), _day(row.get("load_date"))) if d]
+    return max(days) if days else None
+
+
+def flag_expired(orders: pd.DataFrame, today: date) -> pd.DataFrame:
+    """Kolumna ``expired``: powód „data załadunku minęła (18.12)” dla ofert, których już nie da się załadować.
+
+    Zlecenia ze statusem „Sprawdzone” / „Fix” (``prefer``) są pomijane - to nasze ładunki, także te już jadące. Gdy minęła większość wczytanych ofert, jest to
+    zestaw archiwalny (np. analiza historii ofert albo wczorajszej wklejki) i nic nie jest oznaczane - inaczej cała tabela byłaby pusta."""
+    df = orders.copy()
+    recs = df.to_dict("records")
+    late = []
+    for r in recs:
+        d = expired_day(r)
+        late.append(f"data załadunku minęła ({d:%d.%m})" if d and d < today and not (r.get("prefer") is True) else "")
+    if sum(1 for x in late if x) * 2 > len(late):
+        late = [""] * len(late)
+    df["expired"] = pd.Series(late, index=df.index, dtype=object)
+    return df
+
+
+def order_est_km(order: dict) -> float | None:
+    """Odległość drogowa szacowana ze współrzędnych zapisanego zlecenia; None, gdy ich brak albo punkt jest środkiem kraju (nieznany kod)."""
     pts = []
     for side in ("start", "end"):
         lat, lon = order.get(f"{side}_lat"), order.get(f"{side}_lon")
         c = COUNTRY_CENTROIDS.get(str(order.get(f"{side}_country") or "").upper(), (50.0, 10.0))
         if lat is None or lon is None or pd.isna(lat) or pd.isna(lon) or (abs(lat - c[0]) < 1e-6 and abs(lon - c[1]) < 1e-6):
-            return extra_points_reason(None, None, order.get("description"))
+            return None
         pts.append((float(lat), float(lon)))
-    est = float(haversine_km(pts[0][0], pts[0][1], pts[1][0], pts[1][1])) * ROAD_FACTOR
-    return extra_points_reason(order.get("distance_km"), round(est), order.get("description"))
+    return round(float(haversine_km(pts[0][0], pts[0][1], pts[1][0], pts[1][1])) * ROAD_FACTOR)
+
+
+def order_extra_points(order: dict) -> str:
+    """``extra_points_reason`` dla zapisanego zlecenia (plan trasy, pula): odległość z jego współrzędnych; punkt ze środka kraju nie jest podstawą."""
+    est = order_est_km(order)
+    return extra_points_reason(order.get("distance_km") if est is not None else None, est, order.get("description"))
 
 
 def flag_cargo_checks(orders: pd.DataFrame, rules: CargoRules) -> pd.DataFrame:
@@ -94,6 +147,9 @@ def flag_cargo_checks(orders: pd.DataFrame, rules: CargoRules) -> pd.DataFrame:
     potrzebne po ustaleniu położenia (``distance_est_km``, ``geo_precise``)."""
     df = orders.copy()
     recs = df.to_dict("records")
+    precise = [r.get("distance_est_km") if r.get("geo_precise", True) else None for r in recs]
+    df["needs"] = pd.Series([order_needs(r) for r in recs], index=df.index, dtype=object)
+    df["bad_km"] = pd.Series([km_issue(r.get("distance_km"), e) for r, e in zip(recs, precise)], index=df.index, dtype=object)
     df["over_std"] = pd.Series([over_std_reason(r.get("ldm"), r.get("weight_t"), rules) for r in recs], index=df.index, dtype=object)
     df["extra_points"] = pd.Series([extra_points_reason(r.get("distance_km"), r.get("distance_est_km") if r.get("geo_precise", True) else None,
                                                         r.get("description")) for r in recs], index=df.index, dtype=object)
@@ -112,5 +168,7 @@ def annotate_row(row: dict, rules: CargoRules | None = None) -> dict:
     row["oversize"] = oversize_reason(row.get("description"))
     row["over_std"] = over_std_reason(row.get("ldm"), row.get("weight_t"), rules)
     row["extra_points"] = order_extra_points(row)
+    row["needs"] = order_needs(row)
+    row["bad_km"] = km_issue(row.get("distance_km"), order_est_km(row))
     row["quality_note"] = " ".join(x for x in (SWAP_NOTE if swapped else "", date_issue_text(row.get("load_date"), row.get("unload_date"))) if x)
     return row

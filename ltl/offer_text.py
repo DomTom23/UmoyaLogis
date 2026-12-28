@@ -132,10 +132,16 @@ _MULTI_STOP = re.compile(
     r"|(?<![\d.,:])[2-9]\s*(?:x\s*)?(?:lade|entlade|belade|abladestell)\w*"
     r"|(?<![\d.,:])[2-9]\s*x\s*(?:loading|unloading|delivery|pick[- ]?up)"
     r"|(?:dodatkow\w+|drugi\w*)\s+(?:punkt\w*|za[łl]adun\w*|roz[łl]adun\w*|adres\w*)"
-    r"|multi[- ]?(?:drop|stop|pick)", re.IGNORECASE)
+    r"|multi[- ]?(?:drop|stop|pick)|\bzoll\s*stop\b"
+    r"|\+\s*(?:za[łl]\w*\.?\s*|roz[łl]\w*\.?\s*|(?:un)?load\w*\s*)?(?:AT|BE|CH|CZ|DE|DK|ES|FR|GB|HU|IT|LU|NL|PL|SK)[\s,-]{0,3}\d{4,5}\b", re.IGNORECASE)
+_STOP_RATIO = re.compile(r"(?<![\d:.,/])([1-9]):([1-9])(?![\d:.,/])")          # „2:3” = 2 załadunki i 3 rozładunki („1:1” to zwykłe zlecenie, „12:30” to godzina)
 
 
 def extra_stops_mention(text) -> str:
     """Fragment opisu mówiący o więcej niż jednym załadunku / rozładunku (np. „2 rozładunki”), pusty tekst = brak."""
-    m = _MULTI_STOP.search(str(text or ""))
-    return m.group(0) if m else ""
+    text = str(text or "")
+    m = _MULTI_STOP.search(text)
+    if m:
+        return m.group(0).strip()
+    ratio = next((r for r in _STOP_RATIO.finditer(text) if r.groups() != ("1", "1")), None)
+    return ratio.group(0) if ratio else ""

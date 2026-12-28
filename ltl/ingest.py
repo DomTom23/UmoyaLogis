@@ -8,8 +8,9 @@ from datetime import datetime
 
 import pandas as pd
 
-from .cargo import MAX_LDM, MAX_T, TOO_BIG
-from .parsers import COLUMNS, TEXT_COLUMNS, WINDOW_COLUMNS, parse_number, parse_orders
+from .cargo import MAX_LDM, MAX_T, T_PER_LDM, TOO_BIG
+from .parsers import (COLUMNS, FULL_TRUCK_LDM, FULL_TRUCK_TONS, PART_LOAD_NOTE, TEXT_COLUMNS, WINDOW_COLUMNS, parse_number, parse_orders,
+                      part_load_type)
 from .schedule import sync_windows
 from .tabular import has_header, rows_to_text
 
@@ -148,6 +149,10 @@ def _export_frame(rows: list) -> pd.DataFrame | None:
         out[c] = d.where(d.notna(), None)
     for c in WINDOW_COLUMNS:                           # godziny bez sekund i z sekundami w jednej kolumnie (bez tego część okien znikałaby po cichu)
         out[c] = pd.to_datetime(out[c].map(_export_when), errors="coerce")
+    for i in out.index:                                # „FTL” z opisem „doładunek” to zlecenie częściowe - tak samo jak przy wklejeniu z giełdy
+        if part_load_type(out.at[i, "load_type"], out.at[i, "ldm"], out.at[i, "description"]):
+            out.at[i, "load_type"] = "LTL"
+            out.at[i, "defaults_used"] = ", ".join(x for x in (str(out.at[i, "defaults_used"] or ""), PART_LOAD_NOTE) if x)
     return clean_edited(out)
 
 
@@ -250,8 +255,10 @@ def clean_edited(df: pd.DataFrame, max_ldm: float = MAX_LDM, max_weight_t: float
         df[c] = df[c].fillna("").astype(str)
     for c in ("weight_t", "ldm", "distance_km", "price_eur"):
         df[c] = pd.to_numeric(df[c], errors="coerce")
-    df["weight_t"] = df["weight_t"].fillna(24.0)
-    df["ldm"] = df["ldm"].fillna(13.6)
+    no_w, no_l = df["weight_t"].isna(), df["ldm"].isna()          # brak jednej wartości: z drugiej wg przelicznika (2 LDM bez wagi to nie 24 t), brak obu = pełna naczepa
+    df.loc[no_w & no_l, ["weight_t", "ldm"]] = [FULL_TRUCK_TONS, FULL_TRUCK_LDM]
+    df.loc[no_w & ~no_l, "weight_t"] = (df["ldm"] * T_PER_LDM).clip(upper=FULL_TRUCK_TONS).round(2)
+    df.loc[no_l & ~no_w, "ldm"] = (df["weight_t"] / T_PER_LDM).clip(upper=FULL_TRUCK_LDM).round(2)
     df.loc[df["price_eur"] <= 0, "price_eur"] = float("nan")
     df["id"] = [str(i) if isinstance(i, str) and i and i != "nan" else f"M{n}"
                 for n, i in enumerate(df["id"], start=1)]

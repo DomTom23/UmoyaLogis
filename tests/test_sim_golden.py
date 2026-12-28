@@ -5,6 +5,7 @@ LTL / FTL (skład, kolejność, zysk, przychód, koszty, dystans, czas). Dane: p
 import json
 import os
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -56,6 +57,7 @@ def snapshot(name: str, variant: str, tmp_path, monkeypatch) -> dict:
     text = SAMPLE_TEXT if SOURCES[name] is None else (ROOT / "tests" / "data" / SOURCES[name]).read_text(encoding="utf-8")
     monkeypatch.setattr(sim_service, "Geocoder", DeterministicGeo)
     monkeypatch.setenv("LTL_GEOCACHE_PATH", str(tmp_path / "geo.json"))
+    monkeypatch.setattr(SimService, "today", staticmethod(lambda: date(2026, 12, 1)))      # wynik nie zależy od dnia uruchomienia (filtr minionej daty załadunku)
     svc = SimService(Store(str(tmp_path / "t.db")))
     extras = FEATURES.get(variant, {})
     changes = {"s_provider": "Brak (linie proste)", "s_win": False, **SETTINGS.get(variant, {})}      # wspólne ustawienia: trasy liniami prostymi, bez okien czasowych (poza wariantem)

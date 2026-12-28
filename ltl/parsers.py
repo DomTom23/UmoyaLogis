@@ -21,6 +21,7 @@ from typing import Optional
 
 import pandas as pd
 
+from .needs import adr_state, is_part_load, lift_state
 from .offer_text import ldm_from_dimensions
 from .cargo import MAX_LDM, MAX_T, T_PER_LDM, TOO_BIG
 
@@ -109,6 +110,7 @@ class RawOrder:
     price_pos: Optional[int] = None         # numer fragmentu z ceną / kreską w miejscu ceny
     currency: str = "EUR"
     per_ton: bool = False                   # cena za tonę (nie za zlecenie)
+    ton_price: Optional[float] = None       # stawka za tonę (w walucie ``currency``): fracht = stawka x waga z oferty
     load_type: str = ""                     # FTL / LTL
     vehicles: str = ""
     body: str = ""
@@ -219,11 +221,21 @@ def parse_location(cell: str) -> Optional[tuple]:
 
 
 def _mk_date(d: int, m: int, y: Optional[str], today: date) -> Optional[date]:
-    year = today.year if not y else int(y) + (2000 if len(y) == 2 else 0)
-    try:
-        return date(year, m, d)
-    except ValueError:
-        return None
+    """Data z tekstu; bez roku - rok najbliższy dacie ``today`` („04.01” wklejone w grudniu to styczeń następnego roku)."""
+    if y:
+        years = [int(y) + (2000 if len(y) == 2 else 0)]
+    else:
+        years = [today.year, today.year + 1, today.year - 1]
+    out = []
+    for year in years:
+        try:
+            out.append(date(year, m, d))
+        except ValueError:                      # 29.02 w roku nieprzestępnym, 31.04…
+            continue
+    if y or not out:
+        return out[0] if out else None
+    near = [x for x in out if -120 <= (x - today).days <= 240]
+    return near[0] if near else out[0]
 
 
 def find_dates(text: str, today: Optional[date] = None) -> list[date]:
@@ -286,7 +298,7 @@ def _absorb(order: RawOrder, cell: str, *, phase: str) -> None:
         order.price_pos = order.seq
         amount, cur, per_ton = _price_info(m)
         if per_ton:
-            order.per_ton = True
+            order.per_ton, order.ton_price, order.currency = True, amount, cur
         elif order.price_eur is None:
             order.price_eur, order.currency = amount, cur
     if _PRICE_SLOT_RE.match(cell) or _PAYMENT_RE.match(cell):
@@ -423,7 +435,10 @@ def _fix_year(d: Optional[date], ref: date) -> Optional[date]:
     """Daty w ofertach nie mają roku: bierzemy rok publikacji, z korektą na przełom roku."""
     if d is None:
         return None
-    d = d.replace(year=ref.year)
+    try:
+        d = d.replace(year=ref.year)
+    except ValueError:                          # 29.02 w roku nieprzestępnym
+        return d
     delta = (d - ref).days
     if delta < -120:
         return d.replace(year=d.year + 1)
@@ -516,9 +531,9 @@ def _finish_card(o: RawOrder) -> None:
     if not o.client and (m := _EMAIL_RE.search(o.description)):          # np. kontakt: x@tirolia.at -> tirolia.at
         o.client = m.group(1).lower()
     desc, extras = o.description.lower(), [x for x in (o.extras.split(", ") if o.extras else []) if x]
-    if re.search(r"\badr\b", desc) and "ADR" not in extras:                  # ADR / winda bywają tylko w opisie
+    if adr_state(desc) and "ADR" not in extras:                              # ADR / winda bywają tylko w opisie („no ADR” to nie ADR)
         extras.append("ADR")
-    if re.search(r"tail\s*-?\s*lift|winda|\blift\b|innolift", desc) and not any(x.lower() == "winda" for x in extras):
+    if lift_state(desc) and not any(x.lower() == "winda" for x in extras):
         extras.append("Winda")
     o.extras = ", ".join(extras)
     if o.published:
@@ -591,8 +606,11 @@ def _parse_cards(text: str) -> list[RawOrder]:
                 if m:
                     amount, cur_code, per_ton = _price_info(m)
                     cur.per_ton = per_ton or bool(pm.group("t"))
-                    if not cur.per_ton:
-                        cur.price_eur, cur.currency = amount, cur_code
+                    cur.currency = cur_code
+                    if cur.per_ton:
+                        cur.ton_price = amount
+                    else:
+                        cur.price_eur = amount
             elif "/t" in line.lower():
                 cur.per_ton = True
             continue
@@ -696,7 +714,7 @@ def _parse_timocom_record(rec: list[str], ref: date) -> Optional[RawOrder]:
         elif m := _PRICE_RE.search(price):
             o.price_eur, o.currency, o.per_ton = (lambda a, c, t: (a, c, t))(*_price_info(m))
             if o.per_ton:
-                o.price_eur = None
+                o.ton_price, o.price_eur = o.price_eur, None
         else:
             tail.append(price)
     if tail and re.fullmatch(r"\d[\d\s.]*", tail[-1]):    # km
@@ -766,7 +784,7 @@ def _parse_timocom_record_dates_first(rec: list[str], ref: date, ci: list[int], 
     elif m := _PRICE_RE.search(price):
         o.price_eur, o.currency, o.per_ton = (lambda a, c, t: (a, c, t))(*_price_info(m))
         if o.per_ton:
-            o.price_eur = None
+            o.ton_price, o.price_eur = o.price_eur, None
     tail = rec[ri + 1:]
     nums = []
     while tail and len(nums) < 2 and _TC_NUM_RE.match(tail[0]):
@@ -875,6 +893,15 @@ def parse_transeu(text: str) -> list[RawOrder]:
 
 
 # --------------------------------------------------------------- DataFrame
+PART_LOAD_NOTE = "typ LTL z opisu (doładunek)"
+
+
+def part_load_type(load_type, ldm, description) -> bool:
+    """Oferta wpisana jako FTL, ale opis wprost mówi „doładunek / part load / LTL” i ładunek nie zajmuje całej naczepy: to zlecenie częściowe.
+    Rozstrzygane tylko przy wczytaniu, więc typ poprawiony później ręcznie w tabeli zostaje."""
+    from .eligibility import FTL_MIN_LDM
+    return str(load_type or "").strip().upper() == "FTL" and ldm is not None and 0 < ldm <= FTL_MIN_LDM and is_part_load(str(description or ""))
+
 
 def to_dataframe(
     raw: list[RawOrder],
@@ -922,13 +949,18 @@ def to_dataframe(
 
         price = None
         orig = cur = None                               # kwota i waluta z oferty (tylko waluty obce) - do przeliczenia po zmianie kursu
+        amount = o.price_eur
         if o.per_ton:
-            used.append("cena za tonę - pominięto")
-        elif o.price_eur and o.price_eur > 0:
-            price = o.price_eur * fx.get(o.currency, 1.0)
+            if o.ton_price and o.weight_t:              # stawka za tonę x waga podana w ofercie; bez jednej z nich fracht jest nieznany
+                amount = o.ton_price * o.weight_t
+                used.append(f"cena {o.ton_price:g} {o.currency}/t × {o.weight_t:g} t")
+            else:
+                used.append("cena za tonę - pominięto")
+        if amount and amount > 0:
+            price = amount * fx.get(o.currency, 1.0)
             if o.currency != "EUR":
-                orig, cur = float(o.price_eur), o.currency
-                used.append(f"cena z {o.currency}: {o.price_eur:,.0f} → {price:,.0f} EUR".replace(",", " "))
+                orig, cur = float(amount), o.currency
+                used.append(f"cena z {o.currency}: {amount:,.0f} → {price:,.0f} EUR".replace(",", " "))
             if price < MIN_REALISTIC_PRICE_EUR:
                 used.append(f"cena nierealna ({price:,.0f} EUR) - pominięto")
                 price = None
@@ -941,6 +973,10 @@ def to_dataframe(
             used.append(f"waga {weight:g} t > {max_weight_t:g} t")
         if ldm > max_ldm + 1e-9:
             used.append(f"LDM {ldm:g} > {max_ldm:g}")
+        load_type = o.load_type
+        if part_load_type(load_type, ldm, o.description):
+            load_type = "LTL"
+            used.append(PART_LOAD_NOTE)
         rows.append({
             "id": f"{source[0]}{i}",
             "source": source,
@@ -952,7 +988,7 @@ def to_dataframe(
             "distance_km": o.distance_km,
             "price_eur": price,
             "client": o.client,
-            "load_type": o.load_type, "vehicles": o.vehicles, "body": o.body, "extras": o.extras,
+            "load_type": load_type, "vehicles": o.vehicles, "body": o.body, "extras": o.extras,
             "description": o.description,
             "status": TOO_BIG if too_big else ("OK" if price is not None else "Do negocjacji"),
             "defaults_used": ", ".join(used),

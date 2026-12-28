@@ -33,6 +33,7 @@ STD_T = 24.0
 TOO_BIG = "Za duże dla naczepy"   # status oferty ponad limit zestawu
 EPS = 1e-9
 TOLERANCE = 0.02                  # rozbieżność wagi z LDM do 2% uznajemy za zgodną (pełna naczepa 24 t / 13,6 LDM to 1,76 t/LDM i zostaje bez zmian)
+MIN_GUESSED_LDM = 0.4             # ładunek bez podanego LDM zajmuje co najmniej jedną europaletę (60 kg to nie 0,03 LDM)
 MIN_T_PER_LDM = 0.5               # mniejszy przelicznik uznajemy za błąd ustawienia (reguła wyłączona)
 MAX_SANE_LDM = 100.0              # tabela zleceń nie przyjmuje większych LDM (patrz ``sim_service.sanitize_orders``)
 
@@ -67,9 +68,24 @@ def over_std_reason(ldm, weight_t, rules: "CargoRules | None" = None) -> str:
     return ", ".join(parts)
 
 
-def ldm_from_weight(weight_t: float, t_per_ldm: float = T_PER_LDM) -> float:
-    """LDM wynikające z wagi (tony / przelicznik), do 2 miejsc po przecinku jak w tabeli zleceń."""
-    return round(float(weight_t) / float(t_per_ldm), 2)
+def ldm_from_weight(weight_t: float, t_per_ldm: float = T_PER_LDM, cap: float = STD_LDM) -> float:
+    """LDM wynikające z wagi (tony / przelicznik), do 2 miejsc po przecinku jak w tabeli zleceń. Najwyżej ``cap`` (długość zwykłej naczepy): 24 t bez podanego
+    LDM to pełna naczepa 13,6 LDM, a nie 13,71 - przelicznik mówi o miejscu na podłodze, a nadwagę pilnuje osobno limit ton."""
+    return min(round(float(weight_t) / float(t_per_ldm), 2), float(cap))
+
+
+def described_ldm(description) -> tuple[float, str]:
+    """(LDM, skąd) z opisu: liczba palet („13 ep” x 0,4) albo wymiary sztuk; (0, "") = opis nic nie mówi."""
+    from .needs import PALLET_LDM, pallets
+    from .offer_text import ldm_from_dimensions
+    text = str(description or "")
+    if not text:
+        return 0.0, ""
+    n, dims = pallets(text), ldm_from_dimensions(text) or 0.0
+    by_pallets = min(round(n * PALLET_LDM, 2), STD_LDM)
+    if by_pallets >= dims and n:
+        return by_pallets, f"{n} pal. × {_g(PALLET_LDM)}"
+    return (min(dims, STD_LDM), "wymiary z opisu") if dims else (0.0, "")
 
 
 def weight_from_ldm(ldm: float, t_per_ldm: float = T_PER_LDM) -> float:
@@ -163,16 +179,32 @@ def apply_cargo_rules(orders: pd.DataFrame, rules: CargoRules) -> pd.DataFrame:
         df["weight_t"], df["ldm"] = wt, ldm
     df["swapped"] = swapped
     tpl = float(rules.t_per_ldm or 0.0)
+    guessed: dict = {}                                  # LDM, którego oferta nie podała (wczytanie wyliczyło go z samej wagi): (lepsza wartość, skąd)
     if tpl > 0:
-        by_weight = (wt / tpl).round(2)
+        notes0 = df["defaults_used"].fillna("").astype(str) if "defaults_used" in df.columns else pd.Series("", index=df.index)
+        desc0 = df["description"].fillna("") if "description" in df.columns else pd.Series("", index=df.index)
+        raw_by_weight = (wt / tpl).round(2)
+        for idx in df.index[(wt > 0) & (wt <= rules.max_weight_t + EPS) & ((ldm - raw_by_weight).abs() < 0.006)]:
+            value, src = described_ldm(desc0.at[idx])
+            low = float(ldm.at[idx])
+            if value > low * (1 + TOLERANCE) + EPS:
+                guessed[idx] = (value, src)
+            elif low > rules.std_ldm + EPS:             # 24 t bez LDM: zwykła, pełna naczepa (nie „13,71 LDM”, które wyglądałoby na ładunek ponad naczepę)
+                guessed[idx] = (float(rules.std_ldm), "pełna naczepa")
+            elif low < MIN_GUESSED_LDM and "LDM" in notes0.at[idx].split(", "):
+                guessed[idx] = (MIN_GUESSED_LDM, "najmniej jedna paleta")
+        by_weight = (wt / tpl).round(2).clip(upper=float(rules.std_ldm))
         need = wt.gt(0) & wt.le(rules.max_weight_t + EPS) & (ldm.isna() | ldm.le(0) | by_weight.gt(ldm.round(2) * (1 + TOLERANCE) + EPS))    # waga ponad limit (pomyłka?): bez przeliczania
         eff = ldm.where(~need, by_weight.clip(upper=MAX_SANE_LDM))        # górna granica jak przy czyszczeniu danych z przeglądarki (absurdalna waga)
         changed = need & eff.notna()
+        for idx, (value, _) in guessed.items():
+            eff.at[idx] = value
+            changed.at[idx] = True
     else:
         eff, changed = ldm, pd.Series(False, index=df.index)
     ratio = (wt / eff.where(eff > 0)).where(wt.notna())
     warn = float(rules.warn_t_per_ldm or 0.0)
-    df["ldm_orig"] = ldm.where(changed)
+    df["ldm_orig"] = ldm.where(changed & ~changed.index.isin(list(guessed)))       # wartość z oferty; LDM domyślony przy wczytaniu nią nie jest
     df["ldm"] = eff
     df["t_per_ldm"] = ratio.round(2)
     from .eligibility import is_ftl
@@ -182,7 +214,7 @@ def apply_cargo_rules(orders: pd.DataFrame, rules: CargoRules) -> pd.DataFrame:
     big = (wt > rules.max_weight_t + EPS) | (eff > rules.max_ldm + EPS)
     status = df["status"].tolist() if "status" in df.columns else [""] * len(df)
     notes = df["defaults_used"].fillna("").astype(str).tolist() if "defaults_used" in df.columns else [""] * len(df)
-    price =pd.to_numeric(df["price_eur"], errors="coerce") if "price_eur" in df.columns else pd.Series(float("nan"), index=df.index)
+    price = pd.to_numeric(df["price_eur"], errors="coerce") if "price_eur" in df.columns else pd.Series(float("nan"), index=df.index)
     quality = df["quality_note"].fillna("").astype(str).tolist() if "quality_note" in df.columns else [""] * len(df)
     for i, idx in enumerate(df.index):
         tokens = [t for t in notes[i].split(", ") if t and not _NOTE_WEIGHT.match(t) and not _NOTE_LDM.match(t) and not _NOTE_SWAP.match(t)]
@@ -190,7 +222,10 @@ def apply_cargo_rules(orders: pd.DataFrame, rules: CargoRules) -> pd.DataFrame:
             msg = swap_text(wt.at[idx], ldm.at[idx], rules)
             tokens.append(f"waga i LDM zamienione (z oferty: LDM {_g(float(wt.at[idx]))}, waga {_g(float(ldm.at[idx]))} t)")
             quality[i] = " ".join(x for x in (quality[i], msg) if x)
-        if bool(changed.at[idx]):
+        if idx in guessed:
+            tokens = [t for t in tokens if t != "LDM"]
+            tokens.append(f"LDM nie podany w ofercie: {_g(guessed[idx][0])} ({guessed[idx][1]})")
+        elif bool(changed.at[idx]):
             o = ldm.at[idx]
             tokens.append((f"LDM {_g(float(o))} → {_g(float(eff.at[idx]))}" if pd.notna(o) and o > 0 else f"LDM z wagi: {_g(float(eff.at[idx]))}")
                           + f" (waga {_g(float(wt.at[idx]))} t ÷ {_g(tpl)} t/LDM)")
