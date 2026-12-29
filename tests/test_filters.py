@@ -159,13 +159,23 @@ def test_when_one_duplicate_drops_out_the_whole_group_does():
     rows = [{"ldm": 9.0, "weight_t": 3.0, "price_eur": None, "distance_km": 1050.0}, {"ldm": 4.0, "weight_t": 3.0, "price_eur": None, "distance_km": 1050.0}]
     out, use, _ = _run(rows, ratio=1.2)
     assert "x koszt zlecenia" in out.loc[0, "exclusion"] and out.loc[1, "exclusion"] == "duplikat T0" and not use.any()
-    # odpada duplikat (ADR), także z inną wagą: oferta, która miała zostać, odpada razem z nim; inne trasy zostają
-    out, use, _ = _run([{"weight_t": 5.0, "ldm": 4.0}, {"weight_t": 15.0, "ldm": 10.0, "extras": "ADR"}, {"end_postal": "69001"}])
-    assert use.tolist() == [False, False, True] and out.loc[0, "exclusion"] == "odrzucone razem z duplikatem (T1: ADR)"
+    # odpada duplikat (nadwozie), także z inną wagą: oferta, która miała zostać, odpada razem z nim; inne trasy zostają
+    out, use, _ = _run([{"weight_t": 5.0, "ldm": 4.0}, {"weight_t": 15.0, "ldm": 10.0, "body": "chłodnia", "extras": "ADR"}, {"end_postal": "69001"}])
+    assert use.tolist() == [False, False, True] and out.loc[0, "exclusion"].startswith("odrzucone razem z duplikatem (T1: nadwozie")
     # miniona data jednej z kopii działa tak samo
     out, use, _ = _run([{"load_date": date(2026, 12, 15)}, {"load_date": date(2026, 12, 15), "load_to": pd.Timestamp("2026-12-18 23:59")},
                         {"load_date": date(2026, 12, 20), "end_postal": "69001"}, {"load_date": date(2026, 12, 21), "end_postal": "33000"}], today=date(2026, 12, 16))
     assert use.tolist() == [False, False, True, True] and "T0: data załadunku minęła" in out.loc[1, "exclusion"]
+
+
+def test_adr_in_some_of_the_duplicates_leaves_one_offer_without_it():
+    """Decyzja użytkownika: ADR ma tylko część kopii = zostaje jedna z tych bez ADR (z informacją do sprawdzenia); ADR we wszystkich = odpadają wszystkie."""
+    rows = [{"weight_t": 5.0, "ldm": 4.0, "price_eur": 1900.0, "extras": "ADR"}, {"weight_t": 5.0, "ldm": 4.0, "price_eur": 1500.0}, {"weight_t": 5.0, "ldm": 4.0, "price_eur": 1600.0}]
+    out, use, _ = _run(rows)
+    assert use.tolist() == [False, False, True] and out.loc[2, "needs"] == "w duplikacie T0: ADR"           # najlepsza z ofert bez ADR, choć ta z ADR płaci więcej
+    assert out.loc[0, "exclusion"] == "ADR, duplikat T2" and out.loc[1, "exclusion"] == "duplikat T2"
+    _, use, _ = _run([{**r, "extras": "ADR"} for r in rows])
+    assert not use.any()
 
 
 def test_a_copy_without_a_price_or_a_confirmed_order_does_not_drop_the_group():
