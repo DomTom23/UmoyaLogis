@@ -45,7 +45,7 @@ def add_dup_sources(orders: pd.DataFrame) -> pd.DataFrame:
 
 def add_dup_needs(orders: pd.DataFrame) -> pd.DataFrame:
     """Kolumna ``needs_dup``: wymaganie, które podaje tylko **duplikat** oferty, która została (np. druga giełda mówi „ADR” albo „winda” przy tej samej
-    wadze, a ta milczy). Dotyczy zleceń „Sprawdzone” / „Fix” - pozostałe odpadają razem z takim duplikatem (``drop_duplicate_groups``). Niczego nie wyklucza."""
+    wadze, a ta milczy). Dotyczy ADR i zleceń „Sprawdzone” / „Fix” - w pozostałych przypadkach oferta odpada razem z takim duplikatem (``drop_duplicate_groups``). Niczego nie wyklucza."""
     row = {r["id"]: r for r in orders[["id", "exclusion", "weight_t"]].to_dict("records")}
     excl = {i: r["exclusion"] for i, r in row.items()}
     hints: dict[str, list[str]] = {}
@@ -153,21 +153,23 @@ def _dup_root(exclusion: dict, oid: str) -> str:
 
 GROUP_OUT = "odrzucone razem z duplikatem"
 _PRICE_REASONS = ("bez ceny", "szacunek")               # brak ceny / za drogi szacunek mówi o ogłoszeniu, nie o ładunku: oferta z prawdziwą ceną zostaje mimo kopii bez ceny
+_COPY_ONLY_REASONS = ("ADR",)                           # odpada tylko kopia z tym powodem: gdy ADR ma część duplikatów, zostaje jedna z ofert bez ADR (decyzja użytkownika)
 
 
 def drop_duplicate_groups(orders: pd.DataFrame) -> pd.DataFrame:
-    """Duplikaty to jeden ładunek, więc **gdy odpada jedna z ofert, odpada cała grupa** (decyzja użytkownika): jeśli którakolwiek kopia ma ADR, windę, złe nadwozie,
-    minioną datę itd., oferta, która miała zostać, dostaje powód „odrzucone razem z duplikatem (T5: ADR)”. Wyjątki: powody dotyczące samej ceny (``_PRICE_REASONS``)
-    oraz zlecenia ze statusem „Sprawdzone” / „Fix” (``prefer``), które spedytor już potwierdził."""
+    """Duplikaty to jeden ładunek, więc **gdy odpada jedna z ofert, odpada cała grupa** (decyzja użytkownika): jeśli którakolwiek kopia ma windę, złe nadwozie,
+    minioną datę itd., oferta, która miała zostać, dostaje powód „odrzucone razem z duplikatem (T5: pojazd bez naczepy)”. Wyjątki: **ADR** (``_COPY_ONLY_REASONS``: zostaje najlepsza
+    kopia bez ADR, a ``add_dup_needs`` pokazuje przy niej ADR z duplikatu o tej samej wadze), powody dotyczące samej ceny (``_PRICE_REASONS``) oraz zlecenia ze statusem „Sprawdzone” / „Fix” (``prefer``), które spedytor już potwierdził."""
     excl = dict(zip(orders["id"], orders["exclusion"]))
     why: dict[str, str] = {}
     for oid, e in excl.items():
         parts = split_reasons(e)
         own = [r for r in parts if not r.startswith(("duplikat", *_PRICE_REASONS))]
-        if own and len(parts) > len(own):
+        blocking = [r for r in own if r not in _COPY_ONLY_REASONS]
+        if blocking and len(parts) > len(own):
             root = _dup_root(excl, oid)
             if root != oid:
-                why.setdefault(root, f"{GROUP_OUT} ({oid}: {own[0].split(' (')[0]})")
+                why.setdefault(root, f"{GROUP_OUT} ({oid}: {blocking[0].split(' (')[0]})")
     if not why:
         return orders
     ours = orders["prefer"].fillna(False).astype(bool) if "prefer" in orders.columns else pd.Series(False, index=orders.index)
