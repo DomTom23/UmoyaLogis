@@ -359,10 +359,10 @@ def test_timocom_wins_over_trans_eu_in_duplicates_and_takes_over_a_missing_price
     assert out["dup_also"].tolist() == ["", "Trans.eu T0", "", "Trans.eu T4", ""]
     off, off_use, _ = analyze_orders(df, DEFAULT_RULES, True, FleetProfile(), DupParams(enabled=False), CostParams(), 0.0, Geo(), cargo=CargoRules())
     assert off_use[0] and off.loc[1, "price_eur"] != 1200.0                                                  # duplikaty wyłączone: żadnych zmian
-    # Timocom wykluczony z innego powodu (nadwozie): wygrywa żywa oferta z Trans.eu
+    # Timocom wykluczony z innego powodu (nadwozie): to ten sam ładunek, więc kopia z Trans.eu odpada razem z nim (decyzja użytkownika)
     rows2 = [{"source": "Timocom", "price_eur": 1000.0, "body": "chłodnia"}, {"source": "Trans.eu", "price_eur": 800.0}]
     out2, use2, _ = analyze_orders(clean_edited(_frame(rows2)), DEFAULT_RULES, True, FleetProfile(), DupParams(enabled=True), CostParams(), 0.0, Geo(), cargo=CargoRules())
-    assert use2.tolist() == [False, True]
+    assert use2.tolist() == [False, False] and out2.loc[1, "exclusion"].startswith("odrzucone razem z duplikatem (T0: nadwozie")
 
 
 # ------------------------------------------------------------------ trasa powrotna: miejsce powrotu po ostatnim rozładunku

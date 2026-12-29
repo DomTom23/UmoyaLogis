@@ -45,7 +45,7 @@ def add_dup_sources(orders: pd.DataFrame) -> pd.DataFrame:
 
 def add_dup_needs(orders: pd.DataFrame) -> pd.DataFrame:
     """Kolumna ``needs_dup``: wymaganie, które podaje tylko **duplikat** oferty, która została (np. druga giełda mówi „ADR” albo „winda” przy tej samej
-    wadze, a ta milczy). Duplikat odpada, więc bez tego spedytor nie dowiedziałby się o nim. Niczego nie wyklucza."""
+    wadze, a ta milczy). Dotyczy zleceń „Sprawdzone” / „Fix” - pozostałe odpadają razem z takim duplikatem (``drop_duplicate_groups``). Niczego nie wyklucza."""
     row = {r["id"]: r for r in orders[["id", "exclusion", "weight_t"]].to_dict("records")}
     excl = {i: r["exclusion"] for i, r in row.items()}
     hints: dict[str, list[str]] = {}
@@ -151,32 +151,30 @@ def _dup_root(exclusion: dict, oid: str) -> str:
     return oid
 
 
-def revive_orphans(orders: pd.DataFrame, dup_params: DupParams, geocoder, cost, est_ratio: float) -> pd.DataFrame:
-    """Duplikaty rozstrzygamy przed ustaleniem położenia, a limit szacunku działa po nim - bywa więc, że wzorzec grupy potem odpada („szacunek ponad 2 x koszt”),
-    a jego duplikaty, wykluczone tylko z tego powodu, znikały razem z nim i ładunek przepadał. Tu wracają do gry: dostają położenie, przechodzą ten sam limit,
-    a z tych, które zostały, wybierany jest nowy wzorzec."""
-    for _ in range(5):
-        excl = dict(zip(orders["id"], orders["exclusion"]))
-        lone = [i for i, oid, e in zip(orders.index, orders["id"], orders["exclusion"])
-                if e and e.startswith("duplikat") and len(split_reasons(e)) == 1 and excl.get(_dup_root(excl, oid), "")]
-        if not lone:
-            break
-        orders = orders.copy()
-        orders.loc[lone, "exclusion"] = ""
-        sub = orders.loc[lone]
-        geocoder.prefetch([(c, p, t) for side in ("start", "end") for c, p, t in zip(sub[f"{side}_country"], sub[f"{side}_postal"], sub[f"{side}_city"])])
-        located = add_coordinates(sub, geocoder)
-        for col in ("start_lat", "start_lon", "end_lat", "end_lon", "start_geo", "end_geo", "geo_precise"):
-            orders.loc[lone, col] = located[col]
-        orders["geo_precise"] = orders["geo_precise"].astype(bool)
-        orders.loc[lone, "distance_est_km"] = (haversine_km(located.start_lat, located.start_lon, located.end_lat, located.end_lon) * ROAD_FACTOR).round(0)
-        checked = limit_estimates_by_cost(orders.loc[lone], distance_used(orders.loc[lone]), cost, est_ratio)
-        for col in ("price_used_eur", "price_kind", "price_note", "price_rule", "exclusion"):
-            if col in checked.columns:
-                orders.loc[lone, col] = checked[col]
-        alive = orders[orders["exclusion"] == ""]
-        orders = mark_duplicates(orders, find_duplicates(alive, dup_priority(alive), dup_params))
-    return orders
+GROUP_OUT = "odrzucone razem z duplikatem"
+_PRICE_REASONS = ("bez ceny", "szacunek")               # brak ceny / za drogi szacunek mówi o ogłoszeniu, nie o ładunku: oferta z prawdziwą ceną zostaje mimo kopii bez ceny
+
+
+def drop_duplicate_groups(orders: pd.DataFrame) -> pd.DataFrame:
+    """Duplikaty to jeden ładunek, więc **gdy odpada jedna z ofert, odpada cała grupa** (decyzja użytkownika): jeśli którakolwiek kopia ma ADR, windę, złe nadwozie,
+    minioną datę itd., oferta, która miała zostać, dostaje powód „odrzucone razem z duplikatem (T5: ADR)”. Wyjątki: powody dotyczące samej ceny (``_PRICE_REASONS``)
+    oraz zlecenia ze statusem „Sprawdzone” / „Fix” (``prefer``), które spedytor już potwierdził."""
+    excl = dict(zip(orders["id"], orders["exclusion"]))
+    why: dict[str, str] = {}
+    for oid, e in excl.items():
+        parts = split_reasons(e)
+        own = [r for r in parts if not r.startswith(("duplikat", *_PRICE_REASONS))]
+        if own and len(parts) > len(own):
+            root = _dup_root(excl, oid)
+            if root != oid:
+                why.setdefault(root, f"{GROUP_OUT} ({oid}: {own[0].split(' (')[0]})")
+    if not why:
+        return orders
+    ours = orders["prefer"].fillna(False).astype(bool) if "prefer" in orders.columns else pd.Series(False, index=orders.index)
+    out = orders.copy()
+    out["exclusion"] = [e if mine or oid not in why or any(not r.startswith(_PRICE_REASONS) for r in split_reasons(e)) else ", ".join(x for x in (e, why[oid]) if x)
+                        for oid, e, mine in zip(orders["id"], orders["exclusion"], ours)]
+    return out
 
 
 GEO_DUP_COLUMNS = ["id", "start_lat", "start_lon", "end_lat", "end_lon", "start_geo", "end_geo",
@@ -219,6 +217,8 @@ def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet
         orders = adopt_duplicate_prices(orders, dup_params)  # duplikat Timocom / Trans.eu: zostaje Timocom, a cena z Trans.eu nie przepada
     extra = (short, min_offer_eur) if min_offer_eur else ((short,) if short is not None else ())
     orders = classify(orders, price_rules, use_estimates, fleet, dup_params, *extra)
+    if cargo is not None:
+        orders = drop_duplicate_groups(orders)              # odpada jedna z kopii ładunku = odpadają wszystkie
     cand = short_rule_candidates(orders, use_estimates, short, min_offer_eur)          # oferty, którym krótka trasa może dać cenę po ustaleniu odległości
     use = orders["exclusion"] == ""
     subset = orders[use | cand]
@@ -239,9 +239,6 @@ def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet
         orders = apply_short_rule_by_distance(orders, cand, short, min_offer_eur)
     dist_used = distance_used(orders)
     orders = limit_estimates_by_cost(orders, dist_used, cost, est_ratio)
-    if cargo is not None:
-        orders = revive_orphans(orders, dup_params, geocoder, cost, est_ratio)
-        dist_used = distance_used(orders)
     prio = dup_priority(orders)
     use = orders["exclusion"] == ""
     geo_dup = (geo_dups or geo_duplicates)(orders[use], prio[use], dup_params)

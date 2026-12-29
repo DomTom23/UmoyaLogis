@@ -153,20 +153,32 @@ def test_offer_distance_shorter_than_a_straight_line_is_not_used():
     assert km_issue(300, None) == "" and km_issue(None, 900) == "" and km_issue(30, 60) == ""
 
 
-def test_duplicates_return_when_their_master_drops_out_later():
-    """Ten sam ładunek w dwóch wersjach bez ceny: lepsza (droższy szacunek) wypada przez limit szacunku, więc gra druga - dawniej znikały obie."""
-    rows = [{"ldm": 9.0, "weight_t": 3.0, "price_eur": None, "distance_km": 1050.0}, {"ldm": 4.0, "weight_t": 3.0, "price_eur": None, "distance_km": 1050.0},
-            {"ldm": 3.0, "weight_t": 3.0, "price_eur": None, "distance_km": 1050.0}]
+def test_when_one_duplicate_drops_out_the_whole_group_does():
+    """Decyzja użytkownika: duplikaty to jeden ładunek, więc gdy odpada jedna z ofert, odpadają wszystkie."""
+    # wzorzec odpada później (limit szacunku): jego duplikaty nie wracają
+    rows = [{"ldm": 9.0, "weight_t": 3.0, "price_eur": None, "distance_km": 1050.0}, {"ldm": 4.0, "weight_t": 3.0, "price_eur": None, "distance_km": 1050.0}]
     out, use, _ = _run(rows, ratio=1.2)
-    assert "x koszt zlecenia" in out.loc[0, "exclusion"]
-    assert use.tolist() == [False, True, False] and out.loc[2, "exclusion"] == "duplikat T1" and out.loc[1, "start_lat"] == 52.52
+    assert "x koszt zlecenia" in out.loc[0, "exclusion"] and out.loc[1, "exclusion"] == "duplikat T0" and not use.any()
+    # odpada duplikat (ADR), także z inną wagą: oferta, która miała zostać, odpada razem z nim; inne trasy zostają
+    out, use, _ = _run([{"weight_t": 5.0, "ldm": 4.0}, {"weight_t": 15.0, "ldm": 10.0, "extras": "ADR"}, {"end_postal": "69001"}])
+    assert use.tolist() == [False, False, True] and out.loc[0, "exclusion"] == "odrzucone razem z duplikatem (T1: ADR)"
+    # miniona data jednej z kopii działa tak samo
+    out, use, _ = _run([{"load_date": date(2026, 12, 15)}, {"load_date": date(2026, 12, 15), "load_to": pd.Timestamp("2026-12-18 23:59")},
+                        {"load_date": date(2026, 12, 20), "end_postal": "69001"}, {"load_date": date(2026, 12, 21), "end_postal": "33000"}], today=date(2026, 12, 16))
+    assert use.tolist() == [False, False, True, True] and "T0: data załadunku minęła" in out.loc[1, "exclusion"]
 
 
-def test_requirement_known_only_from_a_duplicate_is_shown_on_the_remaining_offer():
-    out, use, _ = _run([{"weight_t": 5.0, "ldm": 4.0}, {"weight_t": 5.0, "ldm": 4.0, "extras": "ADR"}])
-    assert use.tolist() == [True, False] and out.loc[0, "needs"] == "w duplikacie T1: ADR"
-    other, _, _ = _run([{"weight_t": 5.0, "ldm": 4.0}, {"weight_t": 15.0, "ldm": 10.0, "extras": "ADR"}])       # inna waga = inny ładunek
-    assert other.loc[0, "needs"] == ""
+def test_a_copy_without_a_price_or_a_confirmed_order_does_not_drop_the_group():
+    out, use, _ = _run([{"price_eur": None, "load_type": "FTL", "ldm": 13.6, "weight_t": 20.0}, {"load_type": "FTL", "ldm": 13.6, "weight_t": 20.0, "price_eur": 1500.0}])
+    assert use.tolist() == [False, True] and out.loc[0, "exclusion"].startswith("bez ceny")               # brak ceny w jednym ogłoszeniu to nie wada ładunku
+    ours = clean_edited(_frame([{"weight_t": 5.0, "ldm": 4.0}, {"weight_t": 5.0, "ldm": 4.0, "extras": "ADR"}])).assign(prefer=[True, False])
+    out, use, _ = analyze_orders(ours, DEFAULT_RULES, True, FleetProfile(), DupParams(), CostParams(), 2.0, Geo(), cargo=CargoRules())
+    assert use.tolist() == [True, False] and out.loc[0, "needs"] == "w duplikacie T1: ADR"                 # „Sprawdzone” zostaje, ale z informacją do sprawdzenia
+
+
+def test_ftl_offer_on_the_same_route_replaces_the_part_load():
+    out, use, _ = _run([{"weight_t": 5.0, "ldm": 4.0, "price_eur": 700.0}, {"load_type": "FTL", "ldm": 13.6, "weight_t": 24.0, "price_eur": 1500.0}])
+    assert use.tolist() == [False, True] and out.loc[0, "exclusion"] == "duplikat T1"
 
 
 def test_near_zero_weight_and_ldm_are_flagged_but_small_parcels_are_not():
