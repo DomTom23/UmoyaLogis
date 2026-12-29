@@ -11,7 +11,7 @@ import { downloadCsv } from "./csv";
 import { NumCell, TextCell, WindowCell } from "./cells";
 import { codeMatch, parseCodes } from "./filters";
 import type { AnalyzeResult, PointRow, SimOrder, Unlocated } from "./types";
-import { CheckNotes } from "../checks";
+import { CheckNotes, checksOf } from "../checks";
 
 type Notify = (level: "ok" | "warn" | "err", text: string) => void;
 type SortKey = "id" | "client" | "from" | "to" | "load_date" | "ldm" | "weight_t" | "dist" | "price_eur" | "used" | "profit";
@@ -61,6 +61,38 @@ function UnlocatedPanel({ codes, onRetry, onSaved, notify }: { codes: Unlocated[
   );
 }
 
+interface NoteChip { key: string; label: string; count: number; why?: boolean; cls?: string; test: (o: SimOrder) => boolean }
+/** Powód zaczynający się od podanego tekstu (powody w ``exclusion`` rozdziela przecinek). */
+const hasReason = (o: SimOrder, start: string) => { const x = o.exclusion ?? ""; return x.startsWith(start) || x.includes(`, ${start}`); };
+
+function noteChips(s: AnalyzeResult["summary"] | undefined, orders: SimOrder[]): NoteChip[] {
+  if (!s) return [];
+  const why: NoteChip[] = s.reasons.flatMap((r) => (r.reason === "bez ceny" && s.no_price?.length
+    ? s.no_price.map((p) => ({ key: `w:${p.label}`, label: p.label, count: p.count, why: true,
+        test: (o: SimOrder) => hasReason(o, p.match) && (p.match !== "bez ceny" || !s.no_price!.some((x) => x !== p && hasReason(o, x.match))) }))
+    : [{ key: `w:${r.reason}`, label: r.reason, count: r.count, why: true, test: (o: SimOrder) => hasReason(o, r.reason) }]));
+  const marks: Omit<NoteChip, "count">[] = [
+    { key: "m:est", label: "cena szacunkowa", cls: "est", test: (o) => o.price_kind === "szacunek" },
+    { key: "m:check", label: "do sprawdzenia ⚠", cls: "flag", test: (o) => !o.exclusion && checksOf(o).length > 0 },
+    { key: "m:heavy", label: "dużo ton na 1 LDM", cls: "red", test: (o) => !!o.heavy },
+    { key: "m:recalc", label: "LDM przeliczone z wagi", test: (o) => o.ldm_orig != null },
+    { key: "m:dates", label: "rozładunek przed załadunkiem", cls: "red", test: (o) => !!o.date_issue },
+    { key: "m:swap", label: "zamieniona waga i LDM", cls: "red", test: (o) => !!o.swapped },
+  ];
+  return [...why.sort((a, b) => b.count - a.count), ...marks.map((m) => ({ ...m, count: orders.filter(m.test).length })).filter((m) => m.count > 0)];
+}
+
+function NoteChips({ title, hint, chips, focus, onFocus }: { title: string; hint: string; chips: NoteChip[]; focus: string; onFocus: (key: string) => void }) {
+  if (!chips.length) return null;
+  return (
+    <div className="note-row" role="group" aria-label={title}>
+      <b title={hint}>{title}</b>
+      <div className="chips">{chips.map((c) => (
+        <button key={c.key} className={`chip ${c.cls ?? ""} ${focus === c.key ? "on" : ""}`} aria-pressed={focus === c.key} title={hint} onClick={() => onFocus(c.key)}>{c.label} <b>{c.count}</b></button>))}</div>
+    </div>
+  );
+}
+
 export function OrdersStage({ result, loading, progress, removed, source, fxNotice, tpl, points, onPoints, maxLdm = 15.6, maxT = 26, fixed, checked, onStatus, onReparse, onEdit, onEditMany, onRemove, onDelete, onRestore, onAdd, onSaveTable, onRetryGeo, onTranseu, onNext, notify }: {
   result: AnalyzeResult | undefined; loading: boolean; progress?: string; removed: string[]; source: string; tpl?: number;
   points: PointRow[]; onPoints: (p: PointRow[]) => void; maxLdm?: number; maxT?: number;
@@ -82,12 +114,16 @@ export function OrdersStage({ result, loading, progress, removed, source, fxNoti
   const [overwrite, setOverwrite] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "id", desc: false });
   const [limit, setLimit] = useState(PAGE);
-  useEffect(() => setLimit(PAGE), [q, show, noPrice, clients, fromCodes, toCodes]);
+  const [focus, setFocus] = useState("");                                   // powód wykluczenia albo znacznik wybrany w „Uwagach do ofert”
+  useEffect(() => setLimit(PAGE), [focus, q, show, noPrice, clients, fromCodes, toCodes]);
   const orders = useMemo(() => result?.orders ?? [], [result]);
+  const s = result?.summary;
+  const chips = useMemo(() => noteChips(s, orders), [s, orders]);
+  const focused = chips.find((c) => c.key === focus);                       // po poprawkach powód może zniknąć - wtedy filtr przestaje działać
   const allClients = useMemo(() => [...new Set(orders.map((o) => o.client).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pl")), [orders]);
   const rows = useMemo(() => {
     const t = q.trim().toLowerCase(), fc = parseCodes(fromCodes), tc = parseCodes(toCodes);
-    const list = orders.filter((o) =>
+    const list = orders.filter((o) => (!focused || focused.test(o)) &&
       (show === "all" || (show === "used") === !o.exclusion) && (!noPrice || o.price_eur === null || o.price_eur === undefined) &&
       (!clients.length || clients.includes(o.client)) && codeMatch(o.start_country, o.start_postal, fc) && codeMatch(o.end_country, o.end_postal, tc) &&
       (!t || [o.id, o.client, o.start_country, o.start_postal, o.start_city, o.end_country, o.end_postal, o.end_city].join(" ").toLowerCase().includes(t)));
@@ -99,8 +135,8 @@ export function OrdersStage({ result, loading, progress, removed, source, fxNoti
       if (y === null) return -1;                       // puste zawsze na końcu
       return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "pl", { numeric: true })) * dir;
     });
-  }, [orders, q, show, noPrice, clients, fromCodes, toCodes, sort]);
-  const s = result?.summary;
+  }, [orders, q, show, noPrice, clients, fromCodes, toCodes, sort, focused]);
+  const pick = (k: string) => { setFocus((f) => (f === k ? "" : k)); setShow("all"); };
   const nHeavy = useMemo(() => orders.filter((o) => o.heavy).length, [orders]);
   const nRecalc = useMemo(() => orders.filter((o) => o.ldm_orig != null).length, [orders]);
   const nSwap = useMemo(() => orders.filter((o) => o.swapped).length, [orders]);
@@ -127,40 +163,49 @@ export function OrdersStage({ result, loading, progress, removed, source, fxNoti
         <div className="sim-cards">
           <div className="kpi"><span>Wczytane oferty</span><b>{s.total}</b><em>źródło: {source || "—"}</em></div>
           <div className="kpi accent"><span>Weszło do wyszukiwania</span><b>{s.used}</b><em>{s.total ? Math.round((100 * s.used) / s.total) : 0}% ofert</em></div>
-          <div className="kpi"><span>Wykluczone</span><b>{s.excluded}</b><em>powody poniżej</em></div>
+          <div className="kpi"><span>Wykluczone</span><b>{s.excluded}</b><em>kliknij powód poniżej</em></div>
           <div className="kpi est"><span>Ceny szacunkowe</span><b>{s.estimated}</b><em>oferty bez ceny z regułą</em></div>
         </div>
       )}
-      {s && s.estimated > 0 && (
-        <div className="alert est" role="note">
-          <b>Ceny szacunkowe</b> są oznaczone <span className="badge est">szac.</span>, znakiem „~” i żółtym tłem - to nie są ceny z ofert, tylko wyliczenia wg reguł
-          z ustawień („Koszty i ceny” → „Ceny szacunkowe”). Najedź na cenę, aby zobaczyć dokładny opis wyliczenia.
-          {!!s.est_rules?.length && <ul className="est-rules">{s.est_rules.map((r) => <li key={r.rule}><b>{r.rule}</b> - {r.count} {plural(r.count, "oferta", "oferty", "ofert")}</li>)}</ul>}
-        </div>
+      {!!s?.archival && (
+        <div className="alert info" role="note"><Info size={14} /> <b>{s.archival} z {s.total} ofert ma minioną datę załadunku</b>, więc traktuję cały zestaw jako archiwalny i nie odrzucam ofert za datę.
+          Po wczytaniu bieżących ofert minione odpadną same.</div>
       )}
-      {nHeavy > 0 && (
-        <div className="alert heavy" role="note">
-          <b>{nHeavy} {plural(nHeavy, "oferta ma", "oferty mają", "ofert ma")} dużo ton na 1 LDM</b> (więcej niż norma z ustawień „Ładunek i limity naczepy”) - waga i LDM są zaznaczone jasną czerwienią,
-          najedź na komórkę po opis. <b>Takie oferty nie są wykluczane</b>, tylko oznaczone.
-          {nRecalc > 0 && <> W {nRecalc} {plural(nRecalc, "ofercie", "ofertach", "ofertach")} waga nie zgadzała się z LDM, więc LDM przeliczono (1 LDM = 1,75 t: LDM = tony ÷ 1,75); wartość z oferty widać pod liczbą.</>}
-        </div>
-      )}
-      {(nSwap > 0 || nDate > 0) && (
-        <div className="alert heavy" role="note">
-          {nDate > 0 && <div><b>{nDate} {plural(nDate, "oferta ma", "oferty mają", "ofert ma")} datę rozładunku przed datą załadunku</b> - to najpewniej błąd danych z giełdy (data jest zaznaczona jasną czerwienią). 
-            Oferta <b>wchodzi do zleceń</b>, a jej data rozładunku jest pomijana przy sprawdzaniu okien czasowych; sprawdź daty w ofercie.</div>}
-          {nSwap > 0 && <div><b>{nSwap} {plural(nSwap, "oferta miała", "oferty miały", "ofert miało")} zamienioną wagę i LDM</b> (LDM ponad limit zestawu, a waga mieści się w limicie LDM - np. „24 LDM / 13,6 t”). 
-            Wartości zamieniono miejscami i zaznaczono jasną czerwienią; najedź na komórkę po opis. Wyłączysz to w ustawieniach „Ładunek i limity naczepy”.</div>}
+      {s && chips.length > 0 && (
+        <div className="card order-notes">
+          <NoteChips title="Wykluczone" hint="Kliknij powód, żeby zobaczyć te oferty; jedna oferta może mieć kilka powodów. Warunki zmienisz w ustawieniach („Zestaw i oferty”, „Koszty i ceny”)."
+                     chips={chips.filter((c) => c.why)} focus={focus} onFocus={pick} />
+          <NoteChips title="Oznaczone" hint="Te oferty zostają w wyszukiwaniu - kliknij, żeby je przejrzeć." chips={chips.filter((c) => !c.why)} focus={focus} onFocus={pick} />
+          <details className="notes-help"><summary>Co oznaczają kolory i znaczniki</summary>
+            {s.estimated > 0 && (
+              <div className="alert est" role="note">
+                <b>Ceny szacunkowe</b> są oznaczone <span className="badge est">szac.</span>, znakiem „~” i żółtym tłem - to nie są ceny z ofert, tylko wyliczenia wg reguł
+                z ustawień („Koszty i ceny” → „Ceny szacunkowe”). Najedź na cenę, aby zobaczyć dokładny opis wyliczenia.
+                {!!s.est_rules?.length && <ul className="est-rules">{s.est_rules.map((r) => <li key={r.rule}><b>{r.rule}</b> - {r.count} {plural(r.count, "oferta", "oferty", "ofert")}</li>)}</ul>}
+              </div>
+            )}
+            {nHeavy > 0 && (
+              <div className="alert heavy" role="note">
+                <b>{nHeavy} {plural(nHeavy, "oferta ma", "oferty mają", "ofert ma")} dużo ton na 1 LDM</b> (więcej niż norma z ustawień „Ładunek i limity naczepy”) - waga i LDM są zaznaczone jasną czerwienią,
+                najedź na komórkę po opis. <b>Takie oferty nie są wykluczane</b>, tylko oznaczone.
+                {nRecalc > 0 && <> W {nRecalc} {plural(nRecalc, "ofercie", "ofertach", "ofertach")} waga nie zgadzała się z LDM, więc LDM przeliczono (1 LDM = 1,75 t: LDM = tony ÷ 1,75); wartość z oferty widać pod liczbą.</>}
+              </div>
+            )}
+            {(nSwap > 0 || nDate > 0) && (
+              <div className="alert heavy" role="note">
+                {nDate > 0 && <div><b>{nDate} {plural(nDate, "oferta ma", "oferty mają", "ofert ma")} datę rozładunku przed datą załadunku</b> - to najpewniej błąd danych z giełdy (data jest zaznaczona jasną czerwienią). 
+                  Oferta <b>wchodzi do zleceń</b>, a jej data rozładunku jest pomijana przy sprawdzaniu okien czasowych; sprawdź daty w ofercie.</div>}
+                {nSwap > 0 && <div><b>{nSwap} {plural(nSwap, "oferta miała", "oferty miały", "ofert miało")} zamienioną wagę i LDM</b> (LDM ponad limit zestawu, a waga mieści się w limicie LDM - np. „24 LDM / 13,6 t”). 
+                  Wartości zamieniono miejscami i zaznaczono jasną czerwienią; najedź na komórkę po opis. Wyłączysz to w ustawieniach „Ładunek i limity naczepy”.</div>}
+              </div>
+            )}
+          </details>
         </div>
       )}
       {fxNotice && (
         <div className="alert warn"><RefreshCw size={14} /> {fxNotice}{" "}
           {onReparse ? <><button className="link-btn" onClick={onReparse}>Przelicz oferty ponownie</button> <span className="muted">(ręczne poprawki w tabeli zostaną zastąpione)</span></>
             : <span className="muted">Oferty z tego źródła trzeba wczytać od nowa (zakładka „Dane”).</span>}</div>
-      )}
-      {s && s.reasons.length > 0 && (
-        <div className="alert info"><Info size={14} /> Wykluczone (oferta może mieć kilka powodów): {s.reasons.map((r) => `${r.reason} - ${r.count}`).join("; ")}.
-          Warunki zmienisz w ustawieniach („Zestaw i oferty”, „Koszty i ceny”).</div>
       )}
       {s && s.unlocated.length > 0 && <UnlocatedPanel codes={s.unlocated} onRetry={onRetryGeo} onSaved={onRetryGeo} notify={notify} />}
       {removed.length > 0 && (
@@ -184,7 +229,7 @@ export function OrdersStage({ result, loading, progress, removed, source, fxNoti
           <label className="check-l"><input type="checkbox" checked={details} onChange={(e) => setDetails(e.target.checked)} />Szczegóły ofert</label>
         </div>
         <div className="sim-toolbar">
-          <span className="small muted">{rows.length} z {orders.length} zleceń{loading ? ` · przeliczanie…${progress ? ` ${progress}` : ""}` : ""}. Zleceniodawcę, daty, LDM, wagę, dystans i cenę można poprawić w tabeli; filtry zmieniają tylko widok.</span>
+          <span className="small muted">{focused && <b className="focus-note">Tylko: {focused.label} <button className="link-btn" onClick={() => setFocus("")}>pokaż wszystkie</button> · </b>}{rows.length} z {orders.length} zleceń{loading ? ` · przeliczanie…${progress ? ` ${progress}` : ""}` : ""}. Zleceniodawcę, daty, LDM, wagę, dystans i cenę można poprawić w tabeli; filtry zmieniają tylko widok.</span>
           <span className="toolbar">
             <button className="btn-sm" onClick={() => setAdding(true)}><Plus size={14} /> Dodaj zlecenie</button>
             <button className="btn-sm" onClick={() => setAddingPoint(true)} title="Miejsce, które trasa musi zahaczyć po drodze (kraj i kod pocztowy); opcjonalnie z ładunkiem."><Plus size={14} /> Dodaj punkt dodatkowy{points.length ? ` (${points.length})` : ""}</button>
@@ -261,7 +306,7 @@ export function OrdersStage({ result, loading, progress, removed, source, fxNoti
             <button className="btn-sm" onClick={() => setLimit((l) => l + PAGE)}>Pokaż więcej</button></div>
         )}
         <div className="sim-actions next-step"><button className="btn primary" onClick={onNext}>Dalej: najlepsze warianty →</button>
-          <span className="small muted">Start pojazdu i punkty dodatkowe ustawisz na górze zakładki „Warianty” (krok jest opcjonalny).</span></div>
+          <span className="small muted">Start pojazdu i punkty dodatkowe ustawisz na dole zakładki „Warianty” (krok jest opcjonalny).</span></div>
         <div className="sim-actions save-table">
           <label className="field grow-field">Nazwa tabeli (zapisuje tabelę z Twoimi poprawkami; wczytasz ją w zakładce „Dane”)
             <input value={tableName} onChange={(e) => setTableName(e.target.value)} placeholder="np. Tydzień 42 - Francja → UK" aria-label="Nazwa tabeli" /></label>

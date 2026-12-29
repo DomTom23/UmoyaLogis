@@ -5,5 +5,6 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   plugins: [react()],
   server: { port: 5173, proxy: { "/api": "http://127.0.0.1:8502" } },
-  build: { outDir: "dist", sourcemap: false },
+  // biblioteki osobno: zmieniają się rzadko, więc po aktualizacji aplikacji przeglądarka pobiera tylko jej kod
+  build: { outDir: "dist", sourcemap: false, rolldownOptions: { output: { codeSplitting: { groups: [{ name: "vendor", test: /node_modules[\\/](react|react-dom|scheduler|@tanstack)[\\/]/ }] } } } },
 });

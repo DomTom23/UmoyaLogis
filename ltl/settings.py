@@ -29,7 +29,7 @@ SPEC: dict[str, tuple] = {
     "s_wk_on": (True, "bool"), "s_wk_drive": (9.0, "num", 4.5, 10.0), "s_wk_ext": (2, "num", 0, 2), "s_wk_work": (12.0, "num", 6.0, 13.0),     # zasady czasu pracy kierowcy (ltl/worktime.py)
     "s_wk_short": (0, "num", 0, 3),
     "s_semi": (True, "bool"), "s_adr": (False, "bool"), "s_lift": (False, "bool"), "s_cab": (True, "bool"),
-    "s_ftl": (True, "bool"), "s_oversize": (False, "bool"), "s_deposit": (True, "bool"),
+    "s_ftl": (True, "bool"), "s_oversize": (False, "bool"), "s_deposit": (True, "bool"), "s_expired": (True, "bool"),
     "s_dup": (True, "bool"), "s_dpre": (3, "num", 2, 5), "s_dgeo2": (10.0, "num", 0.0, 50.0), "s_dvar": (50.0, "num", 0.0, 100.0), "s_dagg": (True, "bool"), "s_dtwin": (200.0, "num", 0.0, 500.0),      # s_dtwin = identyczny ładunek (waga, LDM, cena, daty) w tym promieniu = duplikat; s_dgeo2 zastąpiło s_dgeo (3 km)
     "s_est": (True, "bool"), "s_avoidch": (True, "bool"),
     "s_sh_on": (True, "bool"), "s_sh_km": (300.0, "num", 0.0, 1000.0), "s_sh_from": (1.0, "num", 0.0, 13.6), "s_sh_split": (4.0, "num", 0.1, 13.6),
@@ -259,17 +259,22 @@ def settings_ui(admin: bool = True) -> list[dict]:
         {"id": "fleet", "title": "Zestaw i oferty", "shared": False, "open": False,
          "note": "Oferty niespełniające warunków nie trafiają do wariantów (powód widać w tabeli).",
          "fields": [
-             _bool("s_semi", "Tylko oferty dopuszczające naczepę", "Oferty tylko dla busa lub „solo” (bez „z naczepą”) odpadają."),
+             _bool("s_semi", "Tylko oferty dopuszczające naczepę", "Oferty tylko dla busa lub „solo” (bez „z naczepą”) odpadają, także gdy mówi o tym opis "
+                   "(np. „tylko solówka”, „duże auto nie wjedzie”)."),
              {"key": "s_bodies", "label": "Nadwozia naszego zestawu", "kind": "multi", "when": None,
               "options": [{"value": b, "label": b} for b in ALL_BODIES],
-              "help": "Oferta musi dopuszczać któreś z nich (brak informacji = pasuje)."},
-             _bool("s_adr", "Mamy uprawnienia ADR"), _bool("s_lift", "Mamy windę załadowczą"),
+              "help": "Oferta musi dopuszczać któreś z nich (brak informacji = pasuje). „Plandeka” z Timocom to to samo co „standard” z Trans.eu. "
+                      "Bez „chłodni” odpadają też oferty z zakresem temperatury w opisie (np. „Temp 2-8C”)."},
+             _bool("s_adr", "Mamy uprawnienia ADR", "Wyłączone: odpadają oferty z zaznaczonym ADR albo z ADR / numerem UN w opisie („no ADR” nie odpada)."),
+             _bool("s_lift", "Mamy windę załadowczą", "Wyłączone: odpadają oferty z windą w dodatkach albo w opisie (winda, tail lift, Hebebühne)."),
              _bool("s_cab", "Wyklucz kabotaż", "Oferty, w których załadunek i rozładunek są w jednym obcym kraju (np. DE → DE), nie trafiają "
                    "do wariantów. PL → PL to dla nas zwykły transport krajowy i zostaje."),
              _bool("s_ftl", "Łącz też oferty FTL", f"FTL to oferta typu FTL albo powyżej {FTL_MIN_LDM:g} LDM (cały pojazd dla jednego "
                    "zleceniodawcy). Wyłączone: takie oferty odpadają także z rankingu FTL."),
              _bool("s_oversize", "Wyklucz ładunki ponadgabarytowe", "Wg wymiarów z opisu oferty: szerokość ponad 2,55 m, wysokość ponad 3 m albo "
                    "długość ponad 13,6 m. Domyślnie zostają w wariantach, oznaczone ⚠ (sprawdź naczepę i zezwolenia)."),
+             _bool("s_expired", "Wyklucz oferty z minioną datą załadunku", "Oferta, której okno załadunku już się skończyło, nie trafia do wariantów (zlecenia „Sprawdzone” i „Fix” "
+                   "zostają). Gdy minęła większość wczytanych ofert, traktujemy je jako zestaw archiwalny i nic nie odpada."),
              _bool("s_deposit", "Wyklucz oferty żądające wpłaty", "Opis mówi o kaucji albo pieniądzach do zapłacenia przez przewoźnika - "
                    "to typowy sposób oszustwa na giełdzie."),
          ]},

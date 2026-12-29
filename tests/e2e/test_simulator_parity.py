@@ -216,7 +216,7 @@ def test_real_timocom_paste_in_react_matches_the_parser_and_quality_rules(make_s
     page.get_by_label("Wklejone oferty").fill(txt)
     page.get_by_role("button", name="Szukaj doładunków").click()
     page.wait_for_selector(".sim-grid tbody tr")
-    page.get_by_role("tab", name="2 · Zlecenia (7/56)").wait_for()                 # 56 różnych ofert, 7 spełnia warunki floty (reszta: chłodnie, FTL bez ceny, kabotaż…)
+    page.get_by_role("tab", name="2 · Zlecenia (8/56)").wait_for()                 # 56 różnych ofert, 8 spełnia warunki floty (reszta: chłodnie, FTL bez ceny, kabotaż…)
     assert page.locator(".sim-grid tbody tr").count() == 56
     assert page.locator(".heavy-cell").count() >= 3 and page.locator(".warn-cell").count() == 0   # ciężkie (t/LDM) zaznaczone; żadnego „rozładunku przed załadunkiem” (parser czyta układ poprawnie)
     assert s.api("/api/sim/history/count")["total"] == 56                                           # historia dostaje oferty bez powtórzeń

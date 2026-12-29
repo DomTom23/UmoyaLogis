@@ -10,7 +10,7 @@ import { QuickPointDialog } from "./QuickPointDialog";
 import { SavedRankings } from "./SavedRankings";
 import { VariantDetail } from "./VariantDetail";
 import type { AnalyzeResult, Origin, OwnedRow, PointRow, Ranking, SearchResult, SimOrder, SimStop, SimVariant, Via } from "./types";
-import { CHECKS, CheckBadges } from "../checks";
+import { CHECKS, checkName, CheckBadges } from "../checks";
 
 type Notify = (level: "ok" | "warn" | "err", text: string) => void;
 const KIND_ARROW: Record<SimStop["kind"], string> = { L: "▲", U: "▼", S: "●", W: "◆", R: "⌂" };
@@ -114,7 +114,7 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
   const estIds = useMemo(() => new Set(orders.filter((o) => o.price_kind === "szacunek").map((o) => o.id)), [orders]);
   const cols: Col[] = [
     { id: "#", head: "#", cell: (v) => v.rank, cls: () => "strong" },
-    { id: "zlecenia", head: "Zlecenia", cell: (v) => <>{v.manual ? <span title="Wariant zmieniony ręcznie: zostaje w rankingu (także poza pierwszymi pozycjami i gdy jest stratny).">✏️ </span> : null}{v.order_ids.join(" + ")}{!v.feasible && <span className="neg" title={`Poza oknami czasowymi: ${v.schedule}`} aria-label="Poza oknami czasowymi"> ⏰</span>}<CheckBadges items={v.checks} withId /></>, cls: () => "strong" },
+    { id: "zlecenia", head: "Zlecenia", cell: (v) => <>{v.manual ? <span title="Wariant zmieniony ręcznie: zostaje w rankingu (także poza pierwszymi pozycjami i gdy jest stratny).">✏️ </span> : null}<span className="nowrap">{v.order_ids.join(" + ")}</span>{!v.feasible && <span className="neg" title={`Poza oknami czasowymi: ${v.schedule}`} aria-label="Poza oknami czasowymi"> ⏰</span>}<CheckBadges items={v.checks} withId /></>, cls: () => "strong" },
     { id: "liczba", head: "Liczba", title: "Ile zleceń jedzie na naczepie.", all: true, r: true, cell: (v) => v.order_ids.length },
     { id: "klienci", head: "Zleceniodawcy", cls: () => "clients-col", tip: (v) => v.clients.join(", "), cell: (v) => v.clients.join(", ") || "—", skip: (vs) => vs.every((v) => !v.clients.length) },
     { id: "szac", head: "Ceny szac.", title: "Zlecenia, których cena jest szacunkowa (oferta bez ceny).", all: true, cell: (v) => v.estimated_ids.join(", ") || "—", skip: (vs) => vs.every((v) => !v.estimated_ids.length) },
@@ -173,7 +173,7 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
           <div className="big">🏆 Najlepszy wariant: {best.order_ids.length} {plural(best.order_ids.length, "zlecenie", "zlecenia", "zleceń")} ({best.order_ids.join(" + ")}) · zysk {eur(best.profit)}{empty ? ` (${signed(best.profit - floor)} € wobec pustego powrotu)` : ""} · {fmtDec1(best.days)} dnia · {eur(best.profit_per_day)}/dzień</div>
           <div className="small muted">naczepa {fmtDec1(best.ldm)}/{String(meta?.max_ldm ?? 15.6).replace(".", ",")} LDM, {fmtDec1(best.weight_t)}/{String(meta?.max_t ?? 26).replace(".", ",")} t{ranking?.estimated ? "" : " · trasa po drogach dla ciężarówek"}. Kliknij wiersz w tabeli, aby wybrać inny wariant.</div>
           {!!best.checks?.length && (
-            <div className="bb-est bb-check">⚠ <b>Do sprawdzenia przez spedytora:</b> {best.checks.map((c) => `${CHECKS[c.code].name.toLowerCase()}${c.id ? ` ${c.id}` : ""} (${c.why})`).join("; ")}.</div>
+            <div className="bb-est bb-check">⚠ <b>Do sprawdzenia przez spedytora:</b> {best.checks.map((c) => `${checkName(c.code)}${c.id ? ` ${c.id}` : ""} (${c.why})`).join("; ")}.</div>
           )}
           {best.profit_firm != null && (
             <div className={`bb-est ${best.profit_firm < 0 ? "bad" : ""}`}>
@@ -229,7 +229,7 @@ export function VariantsStage({ kind, ranking, meta, loading, progress, error, a
                           if (next) { setSelKey(next.key); sib?.focus(); }
                         }
                       }}>
-                    {visible.map((c) => <td key={c.id} className={`${c.r ? "r" : ""} ${c.cls?.(v) ?? ""}`} title={c.tip?.(v)}>{c.cell(v)}</td>)}
+                    {visible.map((c) => <td key={c.id} data-label={c.head} className={`${c.r ? "r" : ""} ${c.cls?.(v) ?? ""}`} title={c.tip?.(v)}>{c.cell(v)}</td>)}
                   </tr>
                 ))}
               </tbody>

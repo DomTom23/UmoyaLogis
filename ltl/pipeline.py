@@ -14,8 +14,8 @@ from .duplicates import DupParams, find_duplicates, find_geo_duplicates, find_tw
 from .eligibility import FleetProfile, check_eligibility, is_ftl
 from .costs import profit
 from .geo import ROAD_FACTOR, add_coordinates, haversine_km
-from .pricing import ShortRule, apply_price_rules, apply_short_rule_by_distance, limit_estimates_by_cost, short_rule_candidates
-from .quality import flag_cargo_checks, flag_date_issues, flag_oversize
+from .pricing import ShortRule, apply_price_rules, apply_short_rule_by_distance, limit_estimates_by_cost, short_rule_candidates, split_reasons
+from .quality import KM_BELOW_LINE, flag_cargo_checks, flag_date_issues, flag_expired, flag_oversize
 
 
 def mark_duplicates(orders: pd.DataFrame, dup_of: dict) -> pd.DataFrame:
@@ -40,6 +40,26 @@ def add_dup_sources(orders: pd.DataFrame) -> pd.DataFrame:
             also.setdefault(m.group(1), []).append(f"{src.get(oid, '')} {oid}".strip())
     out = orders.copy()
     out["dup_also"] = [", ".join(dict.fromkeys(also.get(i, []))) for i in out["id"]]
+    return out
+
+
+def add_dup_needs(orders: pd.DataFrame) -> pd.DataFrame:
+    """Kolumna ``needs_dup``: wymaganie, które podaje tylko **duplikat** oferty, która została (np. druga giełda mówi „ADR” albo „winda” przy tej samej
+    wadze, a ta milczy). Dotyczy zleceń „Sprawdzone” / „Fix” - pozostałe odpadają razem z takim duplikatem (``drop_duplicate_groups``). Niczego nie wyklucza."""
+    row = {r["id"]: r for r in orders[["id", "exclusion", "weight_t"]].to_dict("records")}
+    excl = {i: r["exclusion"] for i, r in row.items()}
+    hints: dict[str, list[str]] = {}
+    for oid, r in row.items():
+        reasons = split_reasons(r["exclusion"])
+        why = [x.split(" (")[0] for x in reasons if x == "ADR" or x.startswith(("wymaga", "żąda wpłaty"))]
+        if not why or not any(x.startswith("duplikat") for x in reasons):
+            continue
+        root = row.get(_dup_root(excl, oid))
+        if root is None or root["exclusion"] or not (r["weight_t"] > 0) or abs(r["weight_t"] - root["weight_t"]) > 0.1 * max(r["weight_t"], root["weight_t"]):
+            continue                                    # inna waga = inny ładunek na tej samej trasie, jego wymagania nic nie mówią
+        hints.setdefault(root["id"], []).append(f"w duplikacie {oid}: {', '.join(why)}")
+    out = orders.copy()
+    out["needs_dup"] = ["; ".join(hints.get(i, [])) for i in out["id"]]
     return out
 
 
@@ -94,8 +114,13 @@ def adopt_duplicate_prices(orders: pd.DataFrame, dup_params: DupParams) -> pd.Da
 
 
 def distance_used(orders: pd.DataFrame) -> pd.Series:
-    """Dystans zlecenia do kosztów i filtra szacunku: z oferty, a gdy go nie ma (puste albo 0 km) - szacunek z położenia kodów."""
-    return orders["distance_km"].where(orders["distance_km"] > 0).fillna(orders["distance_est_km"])
+    """Dystans zlecenia do kosztów i filtra szacunku: z oferty, a gdy go nie ma (puste albo 0 km) albo jest niemożliwy (krótszy niż linia prosta
+    między dokładnie znanymi kodami, ``quality.km_issue``) - szacunek z położenia kodów."""
+    km, est = orders["distance_km"].where(orders["distance_km"] > 0), orders["distance_est_km"]
+    exact = orders["geo_precise"].fillna(True).astype(bool) if "geo_precise" in orders.columns else pd.Series(True, index=orders.index)
+    line = est / ROAD_FACTOR
+    impossible = exact & (line >= 50) & (km < line * KM_BELOW_LINE)
+    return km.where(~impossible).fillna(est)
 
 
 def classify_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet: FleetProfile,
@@ -107,9 +132,49 @@ def classify_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, flee
     orders = apply_price_rules(orders, price_rules, use_estimates, short, min_offer_eur)
     orders["load_type"] = ["FTL" if f else (t if isinstance(t, str) else "") for f, t in zip(is_ftl(orders), orders.get("load_type", [""] * len(orders)))]
     fleet_why = check_eligibility(orders, fleet)
+    if "expired" in orders.columns:                     # data załadunku minęła (``quality.flag_expired``)
+        fleet_why = pd.Series([", ".join(x for x in (e, w) if x) for e, w in zip(orders["expired"], fleet_why)], index=orders.index)
     orders["exclusion"] = [w or ("bez ceny: " + note if kind == "brak" else "")
                            for w, kind, note in zip(fleet_why, orders["price_kind"], orders["price_note"])]
     return mark_duplicates(orders, find_duplicates(orders, dup_priority(orders), dup_params))
+
+
+def _dup_root(exclusion: dict, oid: str) -> str:
+    """Wzorzec, na którym kończy się łańcuch „duplikat Tn”."""
+    seen = set()
+    while oid not in seen:
+        seen.add(oid)
+        m = next((_DUP_ID_RE.match(x) for x in split_reasons(exclusion.get(oid)) if x.startswith("duplikat")), None)
+        if not m:
+            return oid
+        oid = m.group(1)
+    return oid
+
+
+GROUP_OUT = "odrzucone razem z duplikatem"
+_PRICE_REASONS = ("bez ceny", "szacunek")               # brak ceny / za drogi szacunek mówi o ogłoszeniu, nie o ładunku: oferta z prawdziwą ceną zostaje mimo kopii bez ceny
+
+
+def drop_duplicate_groups(orders: pd.DataFrame) -> pd.DataFrame:
+    """Duplikaty to jeden ładunek, więc **gdy odpada jedna z ofert, odpada cała grupa** (decyzja użytkownika): jeśli którakolwiek kopia ma ADR, windę, złe nadwozie,
+    minioną datę itd., oferta, która miała zostać, dostaje powód „odrzucone razem z duplikatem (T5: ADR)”. Wyjątki: powody dotyczące samej ceny (``_PRICE_REASONS``)
+    oraz zlecenia ze statusem „Sprawdzone” / „Fix” (``prefer``), które spedytor już potwierdził."""
+    excl = dict(zip(orders["id"], orders["exclusion"]))
+    why: dict[str, str] = {}
+    for oid, e in excl.items():
+        parts = split_reasons(e)
+        own = [r for r in parts if not r.startswith(("duplikat", *_PRICE_REASONS))]
+        if own and len(parts) > len(own):
+            root = _dup_root(excl, oid)
+            if root != oid:
+                why.setdefault(root, f"{GROUP_OUT} ({oid}: {own[0].split(' (')[0]})")
+    if not why:
+        return orders
+    ours = orders["prefer"].fillna(False).astype(bool) if "prefer" in orders.columns else pd.Series(False, index=orders.index)
+    out = orders.copy()
+    out["exclusion"] = [e if mine or oid not in why or any(not r.startswith(_PRICE_REASONS) for r in split_reasons(e)) else ", ".join(x for x in (e, why[oid]) if x)
+                        for oid, e, mine in zip(orders["id"], orders["exclusion"], ours)]
+    return out
 
 
 GEO_DUP_COLUMNS = ["id", "start_lat", "start_lon", "end_lat", "end_lon", "start_geo", "end_geo",
@@ -129,7 +194,7 @@ def geo_duplicates(located: pd.DataFrame, prio: pd.Series, dup_params: DupParams
 
 def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet: FleetProfile, dup_params: DupParams, cost,
                    est_ratio: float, geocoder, progress=None, classify=None, geo_dups=None, short: ShortRule | None = None,
-                   cargo: CargoRules | None = None, min_offer_eur: float = 0.0):
+                   cargo: CargoRules | None = None, min_offer_eur: float = 0.0, today=None):
     """Cała kwalifikacja zleceń bez interfejsu (to samo, co robi krok 2 Symulatora w Streamlicie): ceny z oferty lub szacunkowe,
     dopasowanie do zestawu, duplikaty po kodach, położenie, limit szacunku (przychód <= ``est_ratio`` x koszt zlecenia), duplikaty
     po położeniu i zysk pojedynczych zleceń. ``progress(done, total)`` raportuje ustalanie położenia kodów.
@@ -140,15 +205,20 @@ def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet
     ``cargo`` (``cargo.CargoRules``): reguły ładunku stosowane **przed** wyceną - LDM = max(LDM, tony / 1,75), zaznaczenie ciężkich ofert (kolumny
     ``heavy``, ``t_per_ldm``, ``ldm_orig``, ``swapped`` = waga i LDM zamienione miejscami, ``quality_note``; niczego nie wyklucza) i limity zestawu (status „Za duże dla naczepy”); bez niego tabela zostaje taka,
     jaka jest. ``min_offer_eur`` > 0: oferty z ceną poniżej tej kwoty wyceniamy szacunkiem (przy włączonych szacunkach).
+    ``today`` (data): oferty, których okno załadunku już minęło, odpadają (``quality.flag_expired``); None = bez sprawdzania.
     Zwraca ``(tabela, maska zleceń wchodzących do wyszukiwania, statystyki położenia)``."""
     classify = classify or classify_orders
     if cargo is not None:
         orders = apply_cargo_rules(orders, cargo)
         orders = flag_date_issues(orders)                   # rozładunek przed załadunkiem: oferta zostaje, tylko zaznaczona (data pomijana w oknach czasowych)
+        if today is not None:
+            orders = flag_expired(orders, today)
         orders = flag_oversize(orders)                      # ponadgabaryt: oferta zostaje (chyba że ustawienie ją wyklucza), tylko zaznaczona
         orders = adopt_duplicate_prices(orders, dup_params)  # duplikat Timocom / Trans.eu: zostaje Timocom, a cena z Trans.eu nie przepada
     extra = (short, min_offer_eur) if min_offer_eur else ((short,) if short is not None else ())
     orders = classify(orders, price_rules, use_estimates, fleet, dup_params, *extra)
+    if cargo is not None:
+        orders = drop_duplicate_groups(orders)              # odpada jedna z kopii ładunku = odpadają wszystkie
     cand = short_rule_candidates(orders, use_estimates, short, min_offer_eur)          # oferty, którym krótka trasa może dać cenę po ustaleniu odległości
     use = orders["exclusion"] == ""
     subset = orders[use | cand]
@@ -178,6 +248,7 @@ def analyze_orders(orders: pd.DataFrame, price_rules, use_estimates: bool, fleet
     orders["profit_single_eur"] = [round(profit(p, d, 2, cost)["profit"], 0) if (pd.notna(p) and pd.notna(d)) else None
                                    for p, d in zip(orders["price_used_eur"], dist_used)]
     if cargo is not None:
+        orders = add_dup_needs(orders)
         orders = flag_cargo_checks(orders, cargo)           # ponad zwykłą naczepę / możliwe dodatkowe punkty: tylko znaczniki dla spedytora
         use = orders["exclusion"] == ""
     if cargo is not None:                                   # (tak samo jak ostrzeżenia o jakości danych: bez ``cargo`` tabela jest identyczna jak we wzorcu ``ref_analysis``)

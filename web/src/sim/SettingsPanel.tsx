@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { simApi } from "../api";
-import { ChevronDown, ChevronRight, HelpCircle, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, HelpCircle, Plus, Trash2, PanelLeftClose } from "lucide-react";
 import { formatDecimal, numberIn, NumInput, parseDecimal } from "../num";
 import type { CountryRate, FieldWhen, Rule, SettingValue, SimField, SimGroup, SimSettings } from "./types";
 
@@ -233,7 +233,8 @@ function Group({ g, settings, open, onToggle, onChange, onRules }: {
   );
 }
 
-export function SettingsPanel({ settings, saving, error, onChange, onRules, onCreateFormat, onDeleteFormat, canDelete }: {
+export function SettingsPanel({ settings, saving, error, onChange, onRules, onCreateFormat, onDeleteFormat, canDelete, onHide }: {
+  onHide: () => void;
   settings: SimSettings; saving: boolean; error: string;
   onChange: (changes: Record<string, unknown>) => void; onRules: (r: Rule[]) => void;
   onCreateFormat: (name: string) => void; onDeleteFormat: () => void; canDelete: boolean;
@@ -245,6 +246,7 @@ export function SettingsPanel({ settings, saving, error, onChange, onRules, onCr
       <div className="sim-settings-head">
         <h2>Ustawienia</h2>
         <span className="small muted" role="status">{error ? <span className="neg">{error}</span> : saving ? "Zapisywanie…" : "Zapisują się same"}</span>
+        <button className="icon-btn sm sim-settings-hide" title="Ukryj ustawienia, żeby tabele miały więcej miejsca" aria-label="Ukryj ustawienia" onClick={onHide}><PanelLeftClose size={15} /></button>
       </div>
       {settings.groups.map((g) => (
         <Group key={g.id} g={g} settings={settings} open={!!open[g.id]} onToggle={() => setOpen((o) => ({ ...o, [g.id]: !o[g.id] }))}

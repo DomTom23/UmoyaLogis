@@ -29,6 +29,7 @@ def test_simulator_marks_swapped_weight_ldm_and_unload_before_load_but_keeps_the
     assert "przed datą załadunku" in (x.locator("td.warn-cell").get_attribute("title") or "")
     assert "zamienione miejscami" in (x.locator("td.heavy-cell").first.get_attribute("title") or "")
     assert x.locator("input[aria-label^='Waga']").input_value() == "24" and x.locator("input[aria-label^='LDM']").input_value() in ("13.6", "13,6")
+    page.locator(".notes-help > summary").click()                                    # opisy znaczników są zwinięte, żeby nie spychały tabeli
     page.get_by_text("datę rozładunku przed datą załadunku").first.wait_for()
     page.get_by_text("zamienioną wagę i LDM").first.wait_for()
     # to samo trafia do Kalkulatora (pula zleceń z wyszukiwania)

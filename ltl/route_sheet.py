@@ -18,7 +18,7 @@ import pandas as pd
 from .cargo import is_heavy
 from .offer_text import oversize_reason
 from .cargo import over_std_reason
-from .quality import order_extra_points
+from .quality import order_extra_points, order_needs, tiny_load
 from .geo import ROAD_FACTOR, haversine_km
 from .workspace import PAY_STATUSES, PAY_TERMS, order_revenue
 
@@ -163,7 +163,7 @@ def build_sheet(code: str, plan: dict, ev: dict | None, km: float | None, calend
             "Frachty (€)": o["price_eur"], "Anulowane": bool(o.get("cancelled")),
             "Dodatkowe wynagrodzenie (€)": o.get("extra_pay_eur") or 0.0, "Łącznie (€)": line,
             **payment_cells(o),
-            "oversize": oversize_reason(o.get("description", "")), "over_std": over_std_reason(o["ldm"], o["weight_t"], cargo), "extra_points": order_extra_points(o),
+            "oversize": oversize_reason(o.get("description", "")), "over_std": over_std_reason(o["ldm"], o["weight_t"], cargo), "extra_points": order_extra_points(o), "needs": order_needs(o), "tiny": tiny_load(o.get("ldm"), o.get("weight_t")),
             "price_estimated": bool(o.get("price_estimated")), "price_note": o.get("price_note", ""), "price_rule": o.get("price_rule", ""),
             "heavy": is_heavy(o["weight_t"], o["ldm"], heavy_warn, o.get("load_type", "")), "t_per_ldm": round(o["weight_t"] / o["ldm"], 2) if o["ldm"] and o["weight_t"] else None,
             "Km": round(k) if k else None, "Stawka €/km": _ratio(line, k), "LDM": o["ldm"] or None,

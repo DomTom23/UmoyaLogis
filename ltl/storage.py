@@ -1350,7 +1350,7 @@ class Store:
                    "start_lat", "start_lon", "end_lat", "end_lon", "load_date", "unload_date", "load_from", "load_to",
                    "unload_from", "unload_to", "weight_t", "ldm", "price_eur", "price_used_eur", "distance_km", "distance_est_km",
                    "profit_single_eur", "price_kind", "price_note", "price_rule",
-                   "load_type", "description", "note", "swapped")
+                   "load_type", "extras", "description", "note", "swapped", "needs_dup")
 
     def save_pool(self, owner: str, orders: pd.DataFrame) -> int:
         """Zapamiętuje zlecenia z ostatniego wyszukiwania danego użytkownika (formatu) - Kalkulator dodaje z nich zlecenia do tras.

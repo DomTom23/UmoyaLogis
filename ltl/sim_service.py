@@ -10,6 +10,7 @@ import base64
 import dataclasses
 import hashlib
 import json
+import os
 import threading
 import uuid
 from collections import OrderedDict
@@ -34,6 +35,7 @@ from .ordertable import filter_orders
 from .ownpoints import build_extra_points, build_owned_orders
 from .pipeline import analyze_orders
 from .parsers import COLUMNS, FX_COLUMNS, UID_COLUMN, reprice_foreign
+from . import quality
 from .pricing import DEFAULT_RULES, DIRECTION_LABELS, RULE_COLUMNS, ShortRule, frame_to_rules, rules_to_frame, split_reasons
 from .ranking import Ranked, crossing_text, rank_by_real_routes, ranked_to_frame, schedule_text
 from .route_edit import Via, apply_edit, evaluate_route, route_for_variant
@@ -177,7 +179,7 @@ def _checks_of(ids: list, by_id: pd.DataFrame, peak_ldm, peak_weight_t, cargo) -
     for i in ids:
         if i not in by_id.index:
             continue
-        for code in ("oversize", "extra_points"):
+        for code in ("oversize", "extra_points", "needs", "bad_km", "tiny"):
             why = by_id.at[i, code] if code in by_id.columns else ""
             if isinstance(why, str) and why:
                 out.append({"id": i, "code": code, "why": why})
@@ -186,6 +188,11 @@ def _checks_of(ids: list, by_id: pd.DataFrame, peak_ldm, peak_weight_t, cargo) -
 def _route_days(ev: dict) -> float:
     """Dni, przez które pojazd jest na trasie (``evaluate_route``): przy oknach czasowych także dni czekania, za które naliczamy koszt."""
     return ev.get("route_days", ev["days"])
+
+
+# rozbicie powodu „bez ceny” w podsumowaniu: (nazwa, początek powodu w kolumnie ``exclusion``); ostatni = pozostałe
+NO_PRICE_PARTS = (("FTL bez ceny", "bez ceny: FTL"), ("szacunek ponad limit kosztów", "bez ceny: szacunek"), ("szacunek poniżej minimum reguły", "bez ceny: Reguła"),
+                  ("bez ceny i bez reguły szacunku", "bez ceny"))
 
 
 class SimService:
@@ -199,7 +206,7 @@ class SimService:
         self._progress: OrderedDict[str, dict] = OrderedDict()      # postęp długich obliczeń (ustalanie położenia, trasy po drogach) - przeglądarka go odpytuje
 
     # kolumny zleceń, które NIE wpływają na wyszukiwanie (tylko na opisy w tabelach): ich zmiana nie unieważnia wyniku
-    SEARCH_NEUTRAL = ("prefer", "client", "uid", "description", "vehicles", "body", "extras", "defaults_used", "status", "dup_also", "quality_note", "oversize", "over_std", "extra_points", "price_note", "price_rule", "source")
+    SEARCH_NEUTRAL = ("prefer", "client", "uid", "description", "vehicles", "body", "extras", "defaults_used", "status", "dup_also", "quality_note", "oversize", "over_std", "extra_points", "needs", "needs_dup", "bad_km", "tiny", "expired", "price_note", "price_rule", "source")
 
     def _search_key(self, p: SimParams, opt_orders: pd.DataFrame, start, waypoints, forced, fixed, banned, manual, end, sched) -> str:
         """Odcisk wszystkiego, od czego zależy ranking: ustawienia, dane zleceń (bez opisów), start, punkty dodatkowe, obowiązkowe i zafixowane zlecenia, usunięte warianty,
@@ -213,6 +220,11 @@ class SimService:
         return hashlib.sha1((frame + extra).encode()).hexdigest()
 
     @staticmethod
+    def today() -> date:
+        """Dzisiejsza data; testy mają oferty z ustalonymi datami, więc ustawiają ją zmienną ``LTL_TODAY`` (rrrr-mm-dd)."""
+        return date.fromisoformat(os.environ["LTL_TODAY"]) if os.environ.get("LTL_TODAY") else date.today()
+
+    @staticmethod
     def _analysis_key(name: str, p: SimParams, df: pd.DataFrame, online: bool, geocoder) -> str:
         """Odcisk wszystkiego, od czego zależy kwalifikacja zleceń: dane (po przeliczeniu walut i usunięciach), ustawienia, reguły cen, tryb online, ręcznie wpisane
         współrzędne kodów i data podmiany lokalnej bazy kodów. Dzięki temu to samo wczytanie (odświeżenie strony, druga karta) nie ustala położenia kodów od nowa."""
@@ -222,7 +234,7 @@ class SimService:
             db_stamp = geocoder.db.path.stat().st_mtime_ns
         except (AttributeError, OSError):
             db_stamp = None
-        extra = json.dumps([name, bool(online), p.values, repr(p.rules), manual, db_stamp], sort_keys=True, default=str)
+        extra = json.dumps([name, bool(online), p.values, repr(p.rules), manual, db_stamp, SimService.today() if p.values.get("s_expired") else None], sort_keys=True, default=str)
         return hashlib.sha1((frame + extra).encode()).hexdigest()
 
     # ------------------------------------------------------------------ postęp długich obliczeń (jak paski postępu w Streamlicie)
@@ -494,15 +506,20 @@ class SimService:
             self.store.save_pool(name, hit["orders"][hit["use"]].assign(price_eur=hit["orders"].loc[hit["use"], "price_used_eur"]))      # pula Kalkulatora = ostatnia analiza
             return {**hit["out"], "analysis_id": aid, **per_call(), "summary": {**hit["out"]["summary"], "repriced": len(repriced), "fx_legacy": fx_legacy}}
         orders, use, geo_stats = analyze_orders(df, p.rules, p.use_est, p.fleet, p.dup, p.cost, p.est_ratio, geocoder, short=p.short,
-                                                cargo=p.cargo, min_offer_eur=p.min_offer_eur, progress=self.progress_cb(progress_id, "geo"))
+                                                cargo=p.cargo, min_offer_eur=p.min_offer_eur, today=self.today() if p.values.get("s_expired") else None, progress=self.progress_cb(progress_id, "geo"))
         opt_orders = orders[use].assign(price_eur=orders.loc[use, "price_used_eur"])
         self.store.save_pool(name, opt_orders)                   # Kalkulator dodaje stąd zlecenia do tras; pula to zawsze ostatnia analiza (także pusta,
                                                                   # inaczej w Kalkulatorze zostawały zlecenia, które po zmianie ustawień już nie przechodzą)
         reasons: dict[str, int] = {}
+        parts: dict[str, tuple[str, int]] = {}                  # „bez ceny” to cztery różne sytuacje - każda wymaga czegoś innego
         for why in orders.loc[~use, "exclusion"]:
             for r in split_reasons(why):
-                key = r.split(":")[0] if r.startswith("bez ceny") else "duplikat" if r.startswith("duplikat") else r
+                key = r.split(":")[0] if r.startswith("bez ceny") else "duplikat" if r.startswith("duplikat") else \
+                    r.split(" (")[0] if r.startswith(("pojazd bez", "wymaga chłodni", "data załadunku", "ponadgabaryt")) else r      # bez szczegółów pojedynczej oferty
                 reasons[key] = reasons.get(key, 0) + 1
+                if key == "bez ceny":
+                    label, match = next((x for x in NO_PRICE_PARTS if r.startswith(x[1])), NO_PRICE_PARTS[-1])
+                    parts[label] = (match, parts.get(label, (match, 0))[1] + 1)
         bad = orders[use & ~orders["geo_precise"]] if use.any() else orders.iloc[0:0]
         found: dict[tuple, dict] = {}                           # kody bez dokładnej lokalizacji: czym zastąpiono i których zleceń dotyczą
         for side in ("start", "end"):
@@ -519,10 +536,13 @@ class SimService:
             self._analyses[aid] = {"fmt": name, "orders": orders, "use": use, "online": online, "searches": {}}
             while len(self._analyses) > MAX_ANALYSES:
                 self._analyses.popitem(last=False)
+        n_past = sum(1 for r in orders[["load_to", "load_date"]].to_dict("records") if (d := quality.expired_day(r)) and d < self.today())
         summary = {"total": len(orders), "used": int(use.sum()), "excluded": int((~use).sum()),
                    "reasons": sorted(({"reason": k, "count": n} for k, n in reasons.items()), key=lambda x: -x["count"]),
                    "estimated": int((orders["price_kind"] == "szacunek").sum()), "unlocated": unlocated,
                    "est_rules": [{"rule": r or "—", "count": int(n)} for r, n in orders.loc[orders["price_kind"] == "szacunek", "price_rule"].value_counts().items()],
+                   "no_price": [{"label": k, "match": m, "count": n} for k, (m, n) in sorted(parts.items(), key=lambda x: -x[1][1])],
+                   "archival": n_past if p.values.get("s_expired") and n_past * 2 > len(orders) else 0,
                    "geo_missing": int(geo_stats.get("missing", 0)), "repriced": len(repriced), "fx_legacy": fx_legacy}
         out = {"analysis_id": aid, "orders": frame_to_rows(orders.drop(columns=["start_geo", "end_geo"], errors="ignore")), "summary": summary, **per_call()}
         with self._lock:
@@ -864,7 +884,7 @@ class SimService:
         otab = order_table(v, orders, est_ids)
         flags: dict[str, list[str]] = {}                          # znaczniki jakości danych tylko dla zleceń tego wariantu (nie całej analizy)
         mine = orders[orders["id"].isin(set(v.order_ids))]
-        for col in ("heavy", "swapped", "date_issue", "oversize", "over_std", "extra_points"):
+        for col in ("heavy", "swapped", "date_issue", "oversize", "over_std", "extra_points", "needs", "bad_km", "tiny"):
             if col in mine.columns:
                 for i in mine.loc[mine[col].fillna(False).astype(bool), "id"]:
                     flags.setdefault(i, []).append(col)

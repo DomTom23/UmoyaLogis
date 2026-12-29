@@ -67,6 +67,7 @@ class Stack:
         self.env = {**os.environ, "HOME": str(tmp), "LTL_DB_PATH": self.db, "LTL_GEOCACHE_PATH": str(tmp / "geo.json"),
                     "VALHALLA_URL": fake_url, "PYTHONPATH": str(ROOT), "STREAMLIT_BROWSER_GATHER_USAGE_STATS": "false"}
         self.env.pop("APP_PASSWORD", None)
+        self.env["LTL_TODAY"] = "2026-10-01"                                  # oferty w testach mają stałe daty - filtr minionej daty załadunku nie może zależeć od dnia uruchomienia
         self.env["LTL_NBP"] = "0"                                              # testy nie odpytują NBP (kursy z atrapą: ``env={"LTL_NBP_URL": ...}`` i ręczne „Pobierz teraz”)
         self.env.update(env or {})
         if password:

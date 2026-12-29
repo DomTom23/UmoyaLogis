@@ -59,7 +59,7 @@ def test_whole_search_is_identical_with_the_batch_and_with_the_scalar_dfs(monkey
     start = Stop(order_id="START", kind="S", country="PL", postal="62-800", city="", lat=51.9, lon=17.6)
     wp = (Stop(order_id="W1", kind="W", country="DE", postal="60311", city="", lat=50.1, lon=8.7),)
 
-    def scalar(batch, D, ldm, wt, max_ldm, max_wt, d0=None, ok=None):                          # wzorzec: ten sam kod z DFS dla każdej trójki osobno
+    def scalar(batch, D, ldm, wt, max_ldm, max_wt, d0=None, ok=None, longest=None):                          # wzorzec: ten sam kod z DFS dla każdej trójki osobno
         Dl = D.tolist()
         return [_best_route(idx, Dl, ldm, wt, max_ldm, max_wt, d0=d0, ok=ok) for idx in batch]
     for case in range(6):
@@ -82,7 +82,7 @@ def test_search_with_time_windows_is_identical_with_the_batch_and_with_the_scala
     from ltl.optimizer import TimeCtx
     rng = random.Random(9)
 
-    def scalar(batch, D, ldm, wt, max_ldm, max_wt, d0=None, ok=None):
+    def scalar(batch, D, ldm, wt, max_ldm, max_wt, d0=None, ok=None, longest=None):
         Dl = D.tolist()
         return [_best_route(idx, Dl, ldm, wt, max_ldm, max_wt, d0=d0, ok=ok) for idx in batch]
     start = Stop(order_id="START", kind="S", country="PL", postal="62-800", city="", lat=51.9, lon=17.6)
@@ -170,6 +170,41 @@ def test_search_with_time_windows_is_identical_without_the_quick_lateness_check(
         new, st_new = find_best_combinations(df, CostParams(), opt, **kwargs)
         with monkeypatch.context() as m:
             m.setattr(optimizer._Planner, "surely_late", lambda self, nodes: False)
+            old, st_old = find_best_combinations(df, CostParams(), opt, **kwargs)
+        assert new and _key(new) == _key(old), case
+        assert st_new == st_old
+
+
+def test_search_with_time_windows_is_identical_without_the_shortcuts(monkeypatch):
+    """Pomijanie kolejności, które i tak odpadną (za długi objazd, znana już krótsza trasa), i pamięć harmonogramów nie zmieniają wyniku - tylko czas."""
+    from datetime import date, datetime, timedelta
+
+    from ltl.optimizer import TimeCtx
+    from ltl.schedule import ScheduleParams, order_windows, simulate
+    from ltl.worktime import WorkRules
+    rng = random.Random(29)
+    start = Stop(order_id="START", kind="S", country="PL", postal="62-800", city="", lat=51.9, lon=17.6)
+    back = Stop(order_id="RETURN", kind="R", country="PL", postal="46-200", city="", lat=50.97, lon=18.22)
+    wp = (Stop(order_id="W1", kind="W", country="DE", postal="60311", city="", lat=50.1, lon=8.7),)
+    insert, triples, pair = optimizer._insert, optimizer.best_routes_triples, optimizer._best_route_pair
+
+    def timing(self, nodes):
+        r = simulate(*self.legs_and_specs(nodes), self.tctx.params, fast=True)
+        return r.feasible, r.total_h
+    for case in range(6):
+        df = _orders(rng, 45)
+        base = date(2026, 12, 14)
+        df["load_date"] = [base + timedelta(days=rng.randint(0, 2)) for _ in range(len(df))]
+        df["unload_date"] = [d + timedelta(days=rng.randint(1, 4)) for d in df["load_date"]]
+        p = ScheduleParams(rules=WorkRules() if case % 2 else None, start_at=datetime(2026, 12, 14, 6, 0) if case in (2, 3) else None)
+        kwargs = dict(origin=None if case == 1 else start, waypoints=wp if case in (2, 5) else (), time_ctx=TimeCtx(p, order_windows(df, p)), end=back if case in (3, 5) else None)
+        opt = OptimizerParams(max_detour_km=(300, 700)[case % 2], top_n=12)
+        new, st_new = find_best_combinations(df, CostParams(), opt, **kwargs)
+        with monkeypatch.context() as m:
+            m.setattr(optimizer, "_insert", lambda *a: insert(*a[:9]))
+            m.setattr(optimizer, "best_routes_triples", lambda *a, **k: triples(*a, **{**k, "longest": None}))
+            m.setattr(optimizer, "_best_route_pair", lambda *a: pair(*a[:8]))
+            m.setattr(optimizer._Planner, "timing", timing)
             old, st_old = find_best_combinations(df, CostParams(), opt, **kwargs)
         assert new and _key(new) == _key(old), case
         assert st_new == st_old
